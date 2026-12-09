@@ -110,18 +110,20 @@ try {
   const legacyCtx = createFakeCtx()
   memoryPlugin.apply(legacyCtx, { dataDir: legacyDir })
   const legacyMemory = legacyCtx.get('brainMemory')
-  check('schema 6 → 7 迁移保留旧事实并按 global 标记', () => {
+  check('schema 6 → 10 迁移保留旧事实并归到默认角色（character/self）', () => {
     const facts = legacyMemory.facts('user')
     assert.equal(facts.length, 1, `迁移后事实条数 ${facts.length}`)
     assert.equal(facts[0].text, '用户在准备季度报告')
-    assert.equal(facts[0].scopeKind, 'global', `旧事实 scope=${facts[0].scopeKind}`)
-    assert.equal(facts[0].scopeId, '')
+    // v2.3.5：新语义不再有"跨角色全局画像"——旧 global 事实迁到默认单角色 'self'。
+    assert.equal(facts[0].scopeKind, 'character', `旧事实 scope=${facts[0].scopeKind}`)
+    assert.equal(facts[0].scopeId, 'self')
+    assert.equal(facts[0].characterId, 'self')
     assert.equal(facts[0].hits, 3)
   })
-  check('迁移后 schema_version = 7', () => {
+  check('迁移后 schema_version = 10', () => {
     const snapshot = legacyMemory.snapshot()
     assert.ok(snapshot !== undefined)
-    assert.equal(legacyMemory.snapshot().counts.factsByScope.global, 1)
+    assert.ok(legacyMemory.snapshot().counts.factsByScope.character >= 1)
   })
   legacyCtx.disposeAll()
 
@@ -156,7 +158,7 @@ try {
     ],
     undefined,
   )
-  check('规则抽取：事件归会话、偏好归全局', () => {
+  check('规则抽取：事件归会话、长期画像归默认角色', () => {
     const rows = memory.facts('user')
     const event = rows.find((fact) => fact.text.includes('面试'))
     const preference = rows.find((fact) => fact.text.includes('吃辣'))
@@ -165,7 +167,9 @@ try {
     assert.equal(event.scopeId, 'sess-a')
     assert.equal(event.sourceSession, 'sess-a')
     assert.ok(preference !== undefined, '偏好事实没写进去')
-    assert.equal(preference.scopeKind, 'global', `偏好 scope=${preference.scopeKind}`)
+    // v2.3.5：长期画像从 global 改成 character（默认单角色 'self'）。
+    assert.equal(preference.scopeKind, 'character', `偏好 scope=${preference.scopeKind}`)
+    assert.equal(preference.scopeId, 'self')
   })
 
   // -------------------------------------------------------------------------
@@ -237,7 +241,8 @@ try {
   // -------------------------------------------------------------------------
   check('counts().factsByScope 汇总正确', () => {
     const byScope = memory.snapshot().counts.factsByScope
-    assert.ok(byScope.global >= 1, JSON.stringify(byScope))
+    // v2.3.5：global 只留给 U 层白名单，抽取不再写 global（此库应为 0）。
+    assert.equal(byScope.global, 0, JSON.stringify(byScope))
     assert.ok(byScope.session >= 1, JSON.stringify(byScope))
     assert.ok(byScope.entity >= 1, JSON.stringify(byScope))
     assert.ok(byScope.character >= 1, JSON.stringify(byScope))
@@ -246,11 +251,12 @@ try {
   // -------------------------------------------------------------------------
   // 7. 旧签名兼容（外部调用方用 userTexts/selfTexts 的老写法）
   // -------------------------------------------------------------------------
-  check('applyFacts 旧签名仍能写入（按 global）', () => {
+  check('applyFacts 旧签名仍能写入（归默认角色）', () => {
     memory.applyFacts(['我最近在写小说'], ['好的'], undefined)
     const rows = memory.facts('user').filter((fact) => fact.text.includes('小说'))
     assert.ok(rows.length >= 1, '旧签名没写入事实')
-    assert.equal(rows[0].scopeKind, 'global', `旧签名 scope=${rows[0].scopeKind}`)
+    assert.equal(rows[0].scopeKind, 'character', `旧签名 scope=${rows[0].scopeKind}`)
+    assert.equal(rows[0].scopeId, 'self')
   })
   liveCtx.disposeAll()
 } finally {

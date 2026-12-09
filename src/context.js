@@ -28,6 +28,7 @@ import {
 import { buildRoleText, roleSummary, ROLE_SECTION_NAME } from './role.js'
 import { renderCharacterSection, runCharacterStep } from './character.js'
 import { renderEntitySection } from './entities.js'
+import { USER_PROFILE_LABELS } from './memory.js'
 import { classifyMessage } from './roles.js'
 import { oneLine } from './store.js'
 
@@ -68,6 +69,46 @@ export function factWording(fact) {
   if (low) return '（没把握）'
   if (inferred) return '（推测）'
   return ''
+}
+
+/**
+ * v2.3.5（P0.5）：U 层（设备级用户档案）注入段。
+ *
+ * 只渲染 `shareable=1` 或 `safety/pinned` 的字段；调用方已把它的长度从预算里预留，
+ * 所以它**不参与配额/冷却，也不会被预算挤掉**（过敏/禁忌这类必须 100% 注入）。
+ * 超长按整行裁（保留标题），不做字符级切半句。
+ *
+ * @param {Array<{field: string, value: string}>} rows `memory.userProfileForPrompt()` 的结果。
+ * @param {{maxChars?: number}} [options]
+ * @returns {string}
+ */
+export function renderUserProfileSection(rows, { maxChars = 400 } = {}) {
+  if (!Array.isArray(rows) || rows.length === 0) return ''
+  const lines = ['【用户档案（设备级）】']
+  for (const row of rows) {
+    const label = USER_PROFILE_LABELS[row?.field] ?? String(row?.field ?? '')
+    const value = oneLine(String(row?.value ?? ''), 60)
+    if (label.length === 0 || value.length === 0) continue
+    lines.push(`- ${label}：${value}`)
+  }
+  if (lines.length <= 1) return ''
+  const text = lines.join('\n')
+  if (text.length <= maxChars) return text
+  const kept = lines.slice()
+  while (kept.length > 1 && kept.join('\n').length > maxChars) kept.pop()
+  return kept.join('\n')
+}
+
+/**
+ * v2.3.5（P0.5）：当前角色 + 叙事态那一行（常驻可见；切角色必须显式）。
+ * @param {string} characterId
+ * @param {'work'|'simulation'|string} narrativeLevel
+ * @returns {string}
+ */
+export function renderCharacterLine(characterId, narrativeLevel) {
+  const id = typeof characterId === 'string' ? characterId.trim() : ''
+  if (id.length === 0) return ''
+  return `当前角色：${id}（叙事态：${narrativeLevel === 'simulation' ? '是' : '否'}）`
 }
 
 /** 取一层服务；不存在返回 undefined。 */
@@ -189,12 +230,23 @@ export function buildContextText(input) {
     recallState,
     // v2.3.1：预览（`/brain`）传 false —— 只算文本，不推进冷却轮次、不写 `seen`。
     advanceState = true,
+    // v2.3.5（P0.5）：当前会话绑定的角色 / 叙事态 / U 层字段（由 context 服务注入）。
+    characterId = '',
+    narrativeLevel = 'work',
+    userProfile = [],
   } = input ?? {}
   const maxChars = Math.max(200, Number(config.maxChars ?? 1800))
   const factLimit = Number(config.factLimit ?? 6)
   const recallLimit = Math.max(0, Number(config.recallLimit ?? 3))
   const turnRecallLimit = Math.max(0, Number(config.turnRecallLimit ?? 2))
   const cooldownTurns = Math.max(0, Number(config.recallCooldownTurns ?? 3))
+  const scopedCharacter = typeof characterId === 'string' ? characterId.trim() : ''
+  const scopedNarrative = narrativeLevel === 'simulation' ? 'simulation' : 'work'
+  /** v2.3.5：角色 / narrative 过滤参数（拿不到会话时不按角色过滤，保持旧行为）。 */
+  const memoryScopeOptions = {
+    ...(scopedCharacter.length > 0 ? { characterId: scopedCharacter } : {}),
+    narrativeLevel: scopedNarrative,
+  }
   const stats = {
     facts: { user: 0, self: 0 },
     hasSummary: false,
@@ -206,6 +258,9 @@ export function buildContextText(input) {
     // v2.3.4（P0a）：本轮注入的事实 id（下一轮用户确认/否定计数用）+ explain 明细。
     injectedFactIds: [],
     explain: [],
+    // v2.3.5（P0.5）：角色 + narrative（explain 日志与 /brain 观测用）。
+    character: scopedCharacter || null,
+    narrativeLevel: scopedNarrative,
   }
   /** v2.3.4：注入行 id（`fact:<id>`）→ explain 条目（含 conf / sourceKind）。 */
   const factExplain = new Map()
@@ -252,8 +307,8 @@ export function buildContextText(input) {
   // 手机端多角色时传 `characterId`，就会额外带上该角色作用域的事实。
   const factScope = {
     sessionId: typeof input?.sessionId === 'string' && input.sessionId.length > 0 ? input.sessionId : undefined,
-    characterId:
-      typeof input?.characterId === 'string' && input.characterId.length > 0 ? input.characterId : undefined,
+    // v2.3.5：优先用调用方显式给的角色；否则由 context 服务从会话绑定注入。
+    characterId: scopedCharacter.length > 0 ? scopedCharacter : undefined,
     entityIds: entityProfiles
       .map((item) => item?.id)
       .filter((id) => typeof id === 'string' && id.length > 0),
@@ -297,7 +352,8 @@ export function buildContextText(input) {
   // ---- 候选：相关情节（episodes）----
   let episodeCandidates = []
   if (memory && typeof memory.recallEpisodes === 'function' && queryGrams.size > 0 && recallLimit > 0) {
-    episodeCandidates = memory.recallEpisodes(query, { limit: Math.max(1, recallLimit * 2) }) ?? []
+    episodeCandidates =
+      memory.recallEpisodes(query, { limit: Math.max(1, recallLimit * 2), ...memoryScopeOptions }) ?? []
   }
   const affection = Number(moodState?.self?.affection ?? 0.5)
   const featureWeights =
@@ -324,6 +380,7 @@ export function buildContextText(input) {
           limit: Math.max(recallLimit, turnRecallLimit),
           recentTexts: (Array.isArray(recentUserTexts) ? recentUserTexts : []).join(' '),
           topicShiftEnabled: config.topicShiftEnabled !== false,
+          ...memoryScopeOptions,
         }) ?? []
     } catch {
       oldTurns = []
@@ -487,7 +544,14 @@ export function buildContextText(input) {
     turnLimit: Math.max(1, Number(config.entityTurnLimit ?? 3)),
     related: entityRelated,
   })
-  const reserved = entitySection.length > 0 ? entitySection.length + 2 : 0
+  // v2.3.5（P0.5）：U 层安全/共享字段先注入（预留预算、不参与配额/冷却），
+  // 再加一行「当前角色 + 叙事态」——切换角色必须显式、且常驻可见。
+  const profileSection = renderUserProfileSection(userProfile)
+  const characterLine = renderCharacterLine(scopedCharacter, scopedNarrative)
+  const reserved =
+    (entitySection.length > 0 ? entitySection.length + 2 : 0) +
+    (profileSection.length > 0 ? profileSection.length + 2 : 0) +
+    (characterLine.length > 0 ? characterLine.length + 2 : 0)
 
   // ---- 预算裁剪：按 tier 从高优先级到低优先级装箱 ----
   const budget = Math.max(0, maxChars - PROMPT_HINT.length - reserved)
@@ -514,6 +578,8 @@ export function buildContextText(input) {
 
   // ---- 渲染：先按段拼，再整段丢弃（不做字符级 slice）----
   const parts = []
+  // v2.3.5：U 层（设备级）在最前 —— 安全字段必须 100% 注入，不参与丢段。
+  if (profileSection.length > 0) parts.push({ kind: 'profile', text: profileSection, ids: [] })
   // v2.3.0：实体优先（本轮提到的对象档案）放在最前面 —— 预算不够时最后丢它。
   if (entitySection.length > 0) parts.push({ kind: 'entity', text: entitySection, ids: [] })
   const workItems = included.work
@@ -539,6 +605,8 @@ export function buildContextText(input) {
     })
   }
   if (parts.length === 0) return { text: '', sections: [], stats }
+  // v2.3.5：有内容注入时才附「当前角色」行（空注入保持旧行为：返回空串）。
+  if (characterLine.length > 0) parts.push({ kind: 'character', text: characterLine, ids: [] })
   // v2.3.4（P0a）：元认知 —— 只有「真正被注入的低置信或推测事实」才加一句短约束；
   // 因为随段丢弃动态变化，所以放到 renderParts 里按当前 parts 现算。
   const needsUncertainHint = () => {
@@ -573,6 +641,14 @@ export function buildContextText(input) {
       break
     }
     entityPart.text = rows.slice(0, -1).join('\n')
+  }
+  // 极端预算下只剩 U 层 + 角色行：U 层按整行裁（标题保留），绝不字符级切半句。
+  while (renderParts().length > maxChars) {
+    const profilePart = parts.find((part) => part.kind === 'profile')
+    if (profilePart === undefined) break
+    const rows = profilePart.text.split('\n')
+    if (rows.length <= 1) break
+    profilePart.text = rows.slice(0, -1).join('\n')
   }
   if (parts.length === 0) return { text: '', sections: [], stats }
 
@@ -868,6 +944,28 @@ export function createContextService({ ctx, config, log }) {
     }
   }
 
+  /**
+   * v2.3.5（P0.5）：取当前会话的角色 / 叙事态 / U 层可注入字段。
+   * 任何一层不可用都静默降级（空角色 = 旧行为）。
+   */
+  function characterContextFor(sessionId, memory) {
+    let characterId = ''
+    let narrativeLevel = 'work'
+    let userProfile = []
+    try {
+      if (memory && typeof memory.characterOf === 'function' && typeof sessionId === 'string' && sessionId.length > 0) {
+        characterId = memory.characterOf(sessionId) || ''
+        if (typeof memory.narrativeOf === 'function') narrativeLevel = memory.narrativeOf(sessionId) || 'work'
+      }
+      if (memory && typeof memory.userProfileForPrompt === 'function') {
+        userProfile = memory.userProfileForPrompt() ?? []
+      }
+    } catch {
+      /* 角色/U 层不可用不影响注入 */
+    }
+    return { characterId, narrativeLevel, userProfile }
+  }
+
   /** 现算一次注入文本（异常返回 ''）。 */
   function sectionText(sessionId) {
     let memory
@@ -891,6 +989,7 @@ export function createContextService({ ctx, config, log }) {
         recentUserTexts,
         recallState,
         sessionId: effectiveSession,
+        ...characterContextFor(effectiveSession, memory),
       })
       noteInjection(memory, sessionId, result)
       // v2.3.4（P0a）：记住本轮注入的事实 —— 下一轮用户文本命中确认/否定词时给它计数。
@@ -914,6 +1013,8 @@ export function createContextService({ ctx, config, log }) {
         log('recall-explain', {
           instanceId,
           sessionId: effectiveSession ?? null,
+          character: result.stats.character ?? null,
+          narrativeLevel: result.stats.narrativeLevel ?? 'work',
           items: result.stats.explain ?? [],
           hint: result.text.includes('没把握/是猜的'),
         })
@@ -965,6 +1066,7 @@ export function createContextService({ ctx, config, log }) {
       recallState,
       sessionId,
       advanceState,
+      ...characterContextFor(sessionId, memory),
     })
     if (advanceState) noteInjection(memory, sessionId, result)
     // v2.3.4（P0a）：只有真实注入（advanceState）才记待反馈事实；预览不污染。
@@ -1289,6 +1391,8 @@ export function buildCommandDefinition({ ctx, config, log }) {
     const sessionId = typeof invocation?.agent?.id === 'string' ? invocation.agent.id : ''
     try {
       const args = String(rawInput ?? '').trim().toLowerCase().split(/\s+/u).filter((item) => item.length > 0)
+      // v2.3.5：角色 id 可能带大小写，命令关键字用小写 args，取值用原始 rawArgs。
+      const rawArgs = String(rawInput ?? '').trim().split(/\s+/u).filter((item) => item.length > 0)
       const command = args[0] ?? ''
       const memory = layer(ctx, 'brainMemory')
       const mood = layer(ctx, 'brainMood')
@@ -1312,7 +1416,17 @@ export function buildCommandDefinition({ ctx, config, log }) {
         return whoView({ ctx, memory, config, log, args: args.slice(1) })
       }
       if (command === 'patient' || command === 'entity' || command === '对象') {
-        return patientView({ memory, args: args.slice(1) })
+        return patientView({ memory, args: args.slice(1), sessionId })
+      }
+      // v2.3.5（P0.5）：角色隔离相关命令。
+      if (command === 'character' || command === 'card' || command === '角色卡') {
+        return characterView({ memory, sessionId, args, rawArgs })
+      }
+      if (command === 'narrative' || command === '叙事') {
+        return narrativeView({ memory, sessionId, args })
+      }
+      if (command === 'user' || command === '用户档案') {
+        return userProfileView({ memory, args, rawArgs })
       }
       if (command === 'consolidate' || command === '整理') {
         return consolidateView({ context, sessionId })
@@ -1325,7 +1439,7 @@ export function buildCommandDefinition({ ctx, config, log }) {
       }
       return {
         kind: 'error',
-        text: '用法：/brain [memory|recall|learn|mood|persona|profile|who|patient|consolidate|reset confirm]',
+        text: '用法：/brain [memory|recall|learn|mood|persona|profile|who|patient|character|narrative|user|consolidate|reset confirm]',
       }
     } catch (error) {
       log('command-failed', { message: error?.message ?? String(error) })
@@ -1335,8 +1449,11 @@ export function buildCommandDefinition({ ctx, config, log }) {
 
   return {
     name: 'brain',
-    description: '查看/整理 DSH 助手大脑（双向记忆、情绪、人格、域角色、角色自我定义、工作记忆、召回学习）',
-    input: { hint: '[memory|recall|learn|mood|persona|profile|who|patient|consolidate|reset confirm]' },
+    description:
+      '查看/整理 DSH 助手大脑（双向记忆、情绪、人格、域角色、角色自我定义、工作记忆、召回学习、角色隔离、用户档案）',
+    input: {
+      hint: '[memory|recall|learn|mood|persona|profile|who|patient|character|narrative|user|consolidate|reset confirm]',
+    },
     handler: (invocation) => execute(invocation),
   }
 }
@@ -1715,16 +1832,131 @@ async function whoView({ ctx, memory, config, log, args }) {
 }
 
 /**
+ * `/brain character [set <id>]`（v2.3.5 P0.5）：当前会话绑定的角色与叙事态。
+ *
+ * 切角色必须显式（= 换一个人）；旧角色的记忆留在旧 character_id 下，新角色读不到。
+ */
+function characterView({ memory, sessionId, args, rawArgs }) {
+  if (!memory || typeof memory.characterOf !== 'function') return { kind: 'error', text: missing('记忆') }
+  const hasSession = typeof sessionId === 'string' && sessionId.length > 0
+  const sub = args?.[1] ?? ''
+  if (sub === 'set' || sub === '切换') {
+    if (!hasSession) return { kind: 'error', text: '拿不到当前会话 id，无法绑定角色。' }
+    // 角色 id 用原始大小写（args 被小写化过）。
+    const next = String(rawArgs?.[2] ?? '').trim()
+    if (next.length === 0) return { kind: 'error', text: '用法：/brain character set <角色 id>' }
+    const result = memory.setCharacter(sessionId, next)
+    if (!result) return { kind: 'error', text: '绑定失败：拿不到会话 id。' }
+    return {
+      kind: 'success',
+      text: [
+        `已切换角色：${result.characterId}（显式切换，旧角色的记忆不会带过来）`,
+        `叙事态：${result.narrativeLevel === 'simulation' ? '开（simulation）' : '关（work）'}`,
+      ].join('\n'),
+    }
+  }
+  if (!hasSession) return { kind: 'error', text: '拿不到当前会话 id，看不到绑定的角色。' }
+  const characterId = memory.characterOf(sessionId) || 'self'
+  const narrativeLevel = typeof memory.narrativeOf === 'function' ? memory.narrativeOf(sessionId) : 'work'
+  const lines = [
+    `当前角色：${characterId}`,
+    `叙事态：${narrativeLevel === 'simulation' ? '开（simulation）' : '关（work）'}`,
+    '',
+    '切换角色：/brain character set <角色 id>（显式，切角色=换一个人）',
+    '叙事态：/brain narrative on|off',
+  ]
+  return { kind: 'success', text: lines.join('\n') }
+}
+
+/** `/brain narrative on|off`（v2.3.5 P0.5）：显式切叙事态，并画一行声明。 */
+function narrativeView({ memory, sessionId, args }) {
+  if (!memory || typeof memory.setNarrative !== 'function') return { kind: 'error', text: missing('记忆') }
+  const sub = args?.[1] ?? ''
+  const on = sub === 'on' || sub === '开'
+  const off = sub === 'off' || sub === '关'
+  if (!on && !off) return { kind: 'error', text: '用法：/brain narrative on|off（开=叙事态 simulation，关=工作态 work）' }
+  if (typeof sessionId !== 'string' || sessionId.length === 0) {
+    return { kind: 'error', text: '拿不到当前会话 id，无法切换叙事态。' }
+  }
+  const result = memory.setNarrative(sessionId, on ? 'simulation' : 'work')
+  if (!result) return { kind: 'error', text: '切换失败：拿不到会话 id。' }
+  return {
+    kind: 'success',
+    text: [
+      on ? '已进入叙事态（simulation）：这一轮写入的记忆会标 narrative=1，工作态检索默认不读。' : '已回到工作态（work）：叙事态写入的记忆默认不再注入。',
+      `当前角色：${result.characterId}（叙事态：${on ? '是' : '否'}）`,
+      on ? '提示：出戏时请说明"刚才是角色的话"。' : '',
+    ]
+      .filter((line) => line.length > 0)
+      .join('\n'),
+  }
+}
+
+/** `/brain user [set <field> <value> ...]`（v2.3.5 P0.5）：U 层（设备级用户档案）。 */
+function userProfileView({ memory, args, rawArgs }) {
+  if (!memory || typeof memory.listUserProfile !== 'function') return { kind: 'error', text: missing('记忆') }
+  const sub = args?.[1] ?? ''
+  if (sub === 'set') {
+    const field = String(rawArgs?.[2] ?? '').trim()
+    const values = (rawArgs ?? []).slice(3)
+    const flags = {}
+    const words = []
+    for (const item of values) {
+      const match = /^(share|safety|pinned|confirmed)=([01])$/iu.exec(item)
+      if (match) {
+        flags[match[1].toLowerCase()] = Number(match[2])
+        continue
+      }
+      words.push(item)
+    }
+    const value = words.join(' ').trim()
+    if (field.length === 0 || value.length === 0) {
+      return { kind: 'error', text: '用法：/brain user set <field> <value> [share=1|0] [safety=1|0]' }
+    }
+    const result = memory.upsertUserProfile({ field, value, ...flags })
+    if (!result?.ok) {
+      const reason = result?.reason === 'unknown-field' ? `不认识的字段「${field}」` : '值不能为空'
+      return {
+        kind: 'error',
+        text: `${reason}。可写字段：name / language / timezone / allergy / contraindication / medical_warning / emergency_contact`,
+      }
+    }
+    return { kind: 'success', text: `已写入用户档案：${field} = ${value}（设备级，所有角色共享）` }
+  }
+  const rows = memory.listUserProfile()
+  if (rows.length === 0) {
+    return {
+      kind: 'info',
+      text: '用户档案（U 层）还是空的。只有你显式声明或安全字段会写这里；自动抽取不会写。\n写：/brain user set name 小林',
+    }
+  }
+  const lines = ['用户档案（设备级，所有角色共享）：']
+  for (const row of rows) {
+    const flags = []
+    if (row.safety === 1) flags.push('安全')
+    if (row.pinned === 1) flags.push('固定注入')
+    if (row.shareable === 1) flags.push('共享')
+    if (row.confirmed === 1) flags.push('已确认')
+    const label = USER_PROFILE_LABELS[row.field] ?? row.field
+    lines.push(`- ${label}：${row.value}${flags.length > 0 ? `（${flags.join(' · ')}）` : ''}`)
+  }
+  lines.push('', '写：/brain user set <field> <value> [share=1|0] [safety=1|0]')
+  return { kind: 'success', text: lines.join('\n') }
+}
+
+/**
  * `/brain patient [名字]`（v2.3.0 实体层）。
  *
  * - 不带参数：列出已知对象（类型、被聊过的轮数）
  * - 带名字：这个对象的档案（带时间要点 + 最近聊到的原文片段）
+ * - v2.3.5：都限定在当前会话绑定的角色内。
  */
-function patientView({ memory, args }) {
+function patientView({ memory, args, sessionId }) {
   if (!memory || typeof memory.entityList !== 'function') return { kind: 'error', text: missing('记忆') }
+  const scope = { sessionId }
   const query = String(args?.join(' ') ?? '').trim()
   if (query.length === 0) {
-    const items = memory.entityList(20)
+    const items = memory.entityList(20, scope)
     if (items.length === 0) {
       return {
         kind: 'info',
@@ -1733,13 +1965,13 @@ function patientView({ memory, args }) {
     }
     const lines = [`已知对象 ${items.length} 个：`]
     for (const entity of items) {
-      const profile = memory.entityProfile(entity.id, { factLimit: 0, turnLimit: 0 })
+      const profile = memory.entityProfile(entity.id, { factLimit: 0, turnLimit: 0, ...scope })
       lines.push(`- ${entity.name}（${labelOfKind(entity.kind)}，聊过 ${profile?.turnCount ?? 0} 轮）`)
     }
     lines.push('', '看详情：/brain patient <名字>')
     return { kind: 'success', text: lines.join('\n') }
   }
-  const profile = memory.entityProfile(query, { factLimit: 8, turnLimit: 4 })
+  const profile = memory.entityProfile(query, { factLimit: 8, turnLimit: 4, ...scope })
   if (!profile) return { kind: 'error', text: `没有找到对象「${query}」。` }
   const lines = [`${profile.name}（${labelOfKind(profile.kind)}）· 关联 ${profile.turnCount} 轮`]
   if (profile.facts.length > 0) {

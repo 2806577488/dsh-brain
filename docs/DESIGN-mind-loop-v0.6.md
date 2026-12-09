@@ -215,7 +215,7 @@ U 无 conf（只有 `confirmed`）；措辞五档只约束"记忆类断言"。
 | 版本 | 内容 | 状态 |
 |---|---|---|
 | **9** | P0a：`memory_facts + source_kind/n_plus/n_minus` | ✅ 已发布 v2.3.4 |
-| **10** | P0.5：`character_id` 必填（基线默认 self）+ `session_character` + U 表（含 safety/pinned/confirmed）+ `narrative` 标记 + 索引 | 待做 |
+| **10** | P0.5：`character_id` 必填（基线默认 self）+ `session_character` + U 表（含 safety/pinned/confirmed）+ `narrative` 标记 + 索引 | ✅ 已实现 v2.3.5 |
 | **11** | P0.6：`user_competence` + `guardrail_log` + 分级护栏策略 | 待做 |
 | **12** | P1/P2：`goals` / `experience` / `confidence`（多类型）/ `inhibition` / `episode.felt` | 待做 |
 
@@ -246,7 +246,7 @@ App：设置页"能力声明/当前档位"、角色切换角标、narrative 开�
 | 阶段 | 内容 | 状态 |
 |---|---|---|
 | **P0a** | source_kind + conf + 两条元认知 + explain（schema 9） | ✅ v2.3.4 |
-| **P0.5** | 角色隔离（character_id 必填）+ 会话绑定 + U 白名单（含 pinned）+ narrative 标记（schema 10） | 下一步 |
+| **P0.5** | 角色隔离（character_id 必填）+ 会话绑定 + U 白名单（含 pinned）+ narrative 标记（schema 10） | ✅ v2.3.5 |
 | **P0.6** | 能力档案 K + 三级护栏（硬安全不分级）+ 护栏日志（schema 11） | 待做 |
 | **P0b** | 确认/否定反馈 → conf ±（按角色） | 小 |
 | **P1** | access（shadow→active）+ 配额 + 抑制 + supersession | 中 |

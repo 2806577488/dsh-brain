@@ -33,6 +33,7 @@ function createDb() {
      attrs TEXT NOT NULL DEFAULT '{}',
      source TEXT NOT NULL DEFAULT 'rule',
      session_id TEXT,
+     character_id TEXT NOT NULL DEFAULT 'self',
      created_at TEXT NOT NULL,
      updated_at TEXT
    )`)
@@ -59,7 +60,9 @@ function createDb() {
      seq INTEGER,
      at TEXT NOT NULL,
      user_text TEXT NOT NULL,
-     assistant_text TEXT NOT NULL
+     assistant_text TEXT NOT NULL,
+     character_id TEXT NOT NULL DEFAULT 'self',
+     narrative INTEGER NOT NULL DEFAULT 0
    )`)
   db.exec(`CREATE TABLE wm_state(
      session_id TEXT PRIMARY KEY,
