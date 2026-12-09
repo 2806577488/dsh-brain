@@ -33,7 +33,7 @@ export const FELT_MAX_LABELS = 2
 /** 标签低于该强度视为"不够格"（全部不够格 → 说不上来）。 */
 export const FELT_MIN_INTENSITY = 0.2
 
-/** 默认阈值（先手调，之后用对话样本回归）。 */
+/** 默认阈值（先手调，之后用对话样本回归）。v2.3.8 起可被 `config.feltThresholds` 覆盖。 */
 export const FELT_THRESHOLDS = Object.freeze({
   /** 拿不准：置信度低于它。 */
   uncertain: 0.5,
@@ -46,6 +46,65 @@ export const FELT_THRESHOLDS = Object.freeze({
   /** 平静：|valence−0.5| 小于它时不描写情绪。 */
   calmValence: 0.15,
 })
+
+/** 可配置的阈值键（顺序固定，供 config 归一化 / 版本串使用）。 */
+export const FELT_THRESHOLD_KEYS = Object.freeze([
+  'uncertain',
+  'curiosityEnergy',
+  'tiredEnergy',
+  'tiredTurns',
+  'calmValence',
+])
+
+/** 各阈值的合法区间（非法值回落默认，不抛错）。 */
+const THRESHOLD_RANGES = Object.freeze({
+  uncertain: [0, 1],
+  curiosityEnergy: [0, 1],
+  tiredEnergy: [0, 1],
+  tiredTurns: [1, 1000],
+  calmValence: [0, 0.5],
+})
+
+/**
+ * 归一化 felt 阈值（v2.3.8）：`{...默认, ...覆盖}`，每项夹到合法区间；非数字用默认。
+ * 幂等：`normalizeFeltThresholds(normalizeFeltThresholds(x))` 与 `normalizeFeltThresholds(x)` 相等。
+ *
+ * @param {object} [partial] 覆盖值（可来自 config）。
+ * @param {object} [fallback] 基底（默认 `FELT_THRESHOLDS`）。
+ * @returns {typeof FELT_THRESHOLDS}
+ */
+export function normalizeFeltThresholds(partial, fallback = FELT_THRESHOLDS) {
+  const base = fallback !== null && typeof fallback === 'object' ? fallback : FELT_THRESHOLDS
+  const input = partial !== null && typeof partial === 'object' ? partial : {}
+  const result = {}
+  for (const key of FELT_THRESHOLD_KEYS) {
+    const range = THRESHOLD_RANGES[key] ?? [0, 1]
+    const value = Number(input[key])
+    const fallbackValue = Number(base[key])
+    const chosen = Number.isFinite(value) ? value : Number.isFinite(fallbackValue) ? fallbackValue : range[0]
+    result[key] = Math.min(range[1], Math.max(range[0], chosen))
+  }
+  return result
+}
+
+/**
+ * 阈值版本串（v2.3.8）：把生效阈值压成稳定短串，存进 `episode.felt.felt_v`，
+ * 以后回放「这条 felt 快照是按哪组阈值投影的」。
+ * 默认阈值 → `v1:u.50-c.50-t.30-r10-v.15`（改任一阈值即变）。
+ *
+ * @param {object} [thresholds] 生效阈值。
+ * @returns {string}
+ */
+export function feltThresholdVersion(thresholds = FELT_THRESHOLDS) {
+  const value = normalizeFeltThresholds(thresholds)
+  /** 版本串里的短格式：整数直接写，小数两位去前导 0（`.50`）。 */
+  const short = (key, number) => {
+    if (key === 'tiredTurns') return String(Math.round(Number(number)))
+    const text = Number(number).toFixed(2)
+    return text.startsWith('0') ? text.slice(1) : text
+  }
+  return `v1:u${short('uncertain', value.uncertain)}-c${short('curiosityEnergy', value.curiosityEnergy)}-t${short('tiredEnergy', value.tiredEnergy)}-r${short('tiredTurns', value.tiredTurns)}-v${short('calmValence', value.calmValence)}`
+}
 
 /** 元认知措辞（只约束"记忆类断言"；不新增 access 版）。 */
 export const METACOGNITION_LINES = Object.freeze({
@@ -80,7 +139,8 @@ function round2(value) {
 export function projectFelt(input = {}) {
   const mood = input.mood ?? {}
   const signals = input.signals ?? {}
-  const thresholds = { ...FELT_THRESHOLDS, ...(input.thresholds ?? {}) }
+  // v2.3.8：阈值可配置（config.feltThresholds）；不传时与 v2.3.7 逐字相同。
+  const thresholds = normalizeFeltThresholds(input.thresholds)
   const valence = clamp01(mood.valence, 0.5)
   const energy = clamp01(mood.energy, 0.6)
   const affection = clamp01(mood.affection, 0.5)
@@ -175,8 +235,8 @@ export function metacognitionLines({ conf, sourceKind } = {}) {
   return lines
 }
 
-/** episode 快照（存 JSON 用；带 heuristic 标记）。 */
-export function feltSnapshot(felt) {
+/** episode 快照（存 JSON 用；带 heuristic 标记 + v2.3.8 的阈值版本 `felt_v`）。 */
+export function feltSnapshot(felt, options = {}) {
   const labels = Array.isArray(felt?.labels) ? felt.labels : []
   return {
     labels: labels.slice(0, FELT_MAX_LABELS).map((item) => ({
@@ -185,6 +245,8 @@ export function feltSnapshot(felt) {
     })),
     describe: felt?.describe !== false,
     heuristic: true,
+    // v2.3.8：记录投影时用的阈值版本，便于回放/对比（不改变旧字段）。
+    felt_v: feltThresholdVersion(options.thresholds),
     at: new Date().toISOString(),
   }
 }
@@ -193,7 +255,8 @@ export function feltSnapshot(felt) {
  * 从"本轮用户文本 + 情绪"得到 felt（服务层复用；全部信号都是已有的）。
  *
  * @param {{mood?: object, userText?: string, feedback?: 'confirm'|'deny'|null, turns?: number,
- *          conf?: number, sourceKind?: string, conflict?: boolean}} input
+ *          conf?: number, sourceKind?: string, conflict?: boolean, thresholds?: object}} input
+ *   v2.3.8：`thresholds` 可覆盖投影阈值（默认 = `FELT_THRESHOLDS`，默认输出不变）。
  */
 export function feltForTurn(input = {}) {
   const userText = String(input.userText ?? '').trim()
@@ -201,6 +264,7 @@ export function feltForTurn(input = {}) {
   const newInfo = userText.length >= 4 && feedback === null
   return projectFelt({
     mood: input.mood,
+    ...(input.thresholds === undefined || input.thresholds === null ? {} : { thresholds: input.thresholds }),
     signals: {
       conf: input.conf,
       corrected: feedback === 'deny',

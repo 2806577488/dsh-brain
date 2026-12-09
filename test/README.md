@@ -19,12 +19,28 @@ $node = 'C:\Users\Administrator\.dsh\dsh-runtimes\dsh-next-primary-runtime\depen
 & $node test\competence.test.mjs  # 24 项：v2.3.6 能力档案/三级护栏/日志（P0.6, schema 13）
 & $node test\access.test.mjs      # 26 项：P1 前置 access 打分/归一化/shadow（纯函数）
 & $node test\access-shadow.test.mjs # 13 项：v2.3.7 access shadow 接线（不改输出/active 换序/日志）
+& $node test\access-auto.test.mjs # 17 项：v2.3.8 access auto 切换判据（统计/ready/切序/meta/命令）
 & $node test\felt.test.mjs        # 17 项：v2.3.7 即时体验 felt（7 标签/顺序/注入/落库/开关）
+& $node test\felt-regression.test.mjs # 20 项：v2.3.8 felt 阈值边界/幂等/阈值配置/阈值版本
 & $node test\mood-fix-check.mjs   # 情绪回归探针
 & $node tools\verify-learning.mjs # 召回自学习端到端
 ```
 
 全部跑完都是退出码 0（`e2e.mjs` 在 v2.3.1 修好了收尾的 EPERM）。
+
+## v2.3.8 回归（`test/access-auto.test.mjs` + `test/felt-regression.test.mjs`；schema 13 不变、默认行为不变）
+
+- **access 自动切换判据**：`accessScoring` 四态（默认仍 `shadow`）；shadow 统计存 `meta`
+  （`access.shadow.stats`，**有上限/幂等**：每类型轮/样本 ≤1000、错误 ≤1000，`normalizeShadowStats` 幂等）；
+  ready 边界：每类型「样本 ≥200 或 轮 ≥20」+ `overlapRate ≥0.85` + `top1Same ≥0.90` + `errors === 0`；
+  样本不足 / overlap 不达标 → 不切；ready 后按会话切 `active`（写 `access-auto-switched`）且**注入顺序真的变**；
+  `active` 下继续写 `access-shadow` compare 日志但不再累计判据样本；`legacy` 不算不写不落统计；
+  预览（`advanceState:false`）不污染统计；`/brain access` 输出形状、`/brain access reset` 回退观察期。
+- **felt 回归**：7 标签固定顺序、每轮 ≤2、冲突 → 说不上来、平静不描写；阈值边界
+  （`|valence−0.5| = 0.15`、`energy = 0.3`、`turns = 10`、`curiosityEnergy = 0.5`、`conf = 0.5`）；
+  同一输入幂等；空/脏值不崩；`feltThresholds` 可配置（非法值回落默认、越界夹紧、归一化幂等）；
+  `feltForTurn` 透传 `thresholds`；`feltSnapshot` 带 `felt_v`；元认知仍只有两条；
+  `feltEnabled=false` 零注入、不写 `experience`。
 
 ## v2.3.7 回归（`test/access-shadow.test.mjs` + `test/felt.test.mjs` + `test/isolation.test.mjs`）
 

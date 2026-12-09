@@ -66,19 +66,20 @@ rec = [(1 + ln(1+n)) · exp(−Δt/τ)] / (1 + ln(1+CAP_N))        CAP_N = 50
 
 ### 4.1 配置
 
-- 键：`accessScoring`，取值 `legacy | shadow | active`，**默认 `shadow`**（v0.3 §5.2 明确"先量出来，不切排序"）。
-- 位置：`src/config.js:121` 的 `DEFAULT_CONTEXT_CONFIG`（新增默认值）与 `src/config.js:351` 的
-  `normalizeContextConfig`（白名单收敛，非法值回落 `shadow` 并给 `config-warning`）。
-  `cordis.patch.yml` 的 `dsh-context` 行同步由发布方统一收（本 PR 不碰）。
+- 键：`accessScoring`，取值 `legacy | shadow | auto | active`，**默认 `shadow`**
+  （v0.3 §5.2 明确"先量出来，不切排序"；v2.3.8 新增 `auto`，默认仍不动排序）。
+- 位置：`src/config.js` 的 `DEFAULT_CONTEXT_CONFIG`（默认值）与 `normalizeContextConfig`
+  （白名单收敛，非法值回落 `shadow` 并给 `config-warning`）；`cordis.patch.yml` 由发布方维护。
 - 该开关只影响**检索排序**，不改注入段名、`/brain` 子命令、服务方法签名，也不改 schema。
 
-### 4.2 三态语义
+### 4.2 四态语义
 
 | 值 | 行为 |
 |---|---|
-| `legacy` | 完全走旧三套打分器；不计算 access（`tools/access-explain.mjs` 仍可离线对拍） |
-| `shadow` | **旧排序不变**。对每轮"已选中 / 已候选"的条目追加算 access，写 explain 行与 `access-shadow` 日志（含 `shadowCompare`）；**不改注入内容、不写库** |
-| `active` | 用 access 排序 + `quotaPick()` 配额 + 抑制；`debugSection` 时每轮写 explain；旧 `score` 仍作为 `legacy` 字段留档用于对拍 |
+| `legacy` | 完全走旧三套打分器；不计算 access、不写日志、不落统计 |
+| `shadow`（默认） | **旧排序不变**；对每轮"已选中 / 已候选"的条目追加算 access，写 explain 行与 `access-shadow` 日志（含 `shadowCompare`）；**不改注入内容、不写库**（v2.3.8 起只往 `meta` 写聚合统计，不写记忆表） |
+| `auto`（v2.3.8） | 先等价 `shadow`；shadow 统计满足 §5 判据后**按会话**切 `active`，写 `access-auto-switched`；可回退 |
+| `active` | 用 access 排序 + `quotaPick()` 配额 + 抑制；`debugSection` 时每轮写 explain；旧 `score` 仍作为 `legacy` 字段留档用于对拍；继续写 compare 日志，不再累计判据样本 |
 
 ### 4.3 shadow 阶段的落地方式（不动 memory.js）
 
@@ -109,21 +110,31 @@ rec = [(1 + ln(1+n)) · exp(−Δt/τ)] / (1 + ln(1+CAP_N))        CAP_N = 50
   （与 `recallLimit`/`turnRecallLimit`/`factLimit` 对齐；默认值见 `src/access.js` 的 `DEFAULT_QUOTA`）。
 - 抑制从抑制表读（schema 12，待做）；`inh` 进公式，其余不变。
 
-## 5. 切换判据与回滚
+## 5. 切换判据与回滚（v2.3.8 已实现为 `accessScoring: 'auto'`）
 
 激活（`shadow → active`）必须同时满足：
 
-1. **排序重叠**：`overlapRate ≥ 85%`（`shadowCompare().overlapRate`，即交集 ÷ 较长一侧的长度），
-   episode / fact / turn **分别**统计；连续 **N = 20 轮**（或累计 200 次召回）稳定达标；
-2. **首位稳定**：`top1Same ≥ 90%`；
-3. **explain 可读**：每行分项两位小数、带 `−inh`，`conf/src` 可选展示，无 `NaN`/空字段；
-4. **人工抽样**：随机 10 轮对照 `legacy` vs `access` 的 top-k，无"该召回没召回"的明显退化；
-5. 全程无 `access-shadow-error` 日志。
+1. **样本量**：每类型（episode / fact / turn；**配额为 0 的类型豁免**）满足
+   `samples ≥ 200` **或** `rounds ≥ 20`（只有"该类型有候选"的注入轮才计数，空轮不计）；
+2. **排序重叠**：`overlapRate ≥ 0.85`（`shadowCompare().overlapRate`，即交集 ÷ 较长一侧的长度），
+   episode / fact / turn **分别**统计；
+3. **首位稳定**：`top1Same ≥ 0.90`；
+4. **无错误**：`errors === 0`（出现过 `access-shadow-error` 就不自动切，等人看）；
+5. 人工抽样仍建议做：随机 10 轮对照 `legacy` vs `access` 的 top-k，无"该召回没召回"的明显退化
+   （自动判据不替代抽样，只做前置门槛）。
+
+统计存储（v2.3.8）：
+
+- `meta` key = `access.shadow.stats`，JSON `version: 2`：
+  `{version, since, updatedAt, errors, kinds:{episode|fact|turn:{rounds, samples, overlapSum, top1Sum, wouldDropSum, wouldDropSamples}}}`；
+- 均值现算（`sum/rounds`，保留 3 位）；**有上限**（每类型 `rounds/samples ≤ 1000`、`errors ≤ 1000`，到顶冻结）；
+- `normalizeShadowStats` 幂等（未知字段丢弃、负数归零、越界夹紧）；预览（`advanceState:false`）不累计；
+- `active` 之后继续写 `access-shadow` compare 日志，但**不再累计判据样本**（换序后再累计等于自我证明）。
 
 回滚：
 
-- 配置改回 `accessScoring: shadow`（或 `legacy`）并重载插件即可；shadow 阶段**不写库、不动排序**，
-  因此回滚零数据成本。active 阶段若已写入 access 相关计数（P1 抑制表），回滚只影响排序，不删数据。
+- 配置改回 `accessScoring: shadow`（或 `legacy`）即可；shadow/auto 阶段**不动排序**，只有 `meta` 聚合统计，
+  回滚零数据成本。`/brain access reset` 清空统计与 auto 切换态（内存 + meta），回到观察期。
 - 判据反例：overlap 低但人工判断 access 更好 → **不要切 active**，先把差异样本记进 `access-shadow` 复盘，
   因为 shadow 的目的就是发现差异，而不是"达标就切"。
 
@@ -141,7 +152,11 @@ rec = [(1 + ln(1+n)) · exp(−Δt/τ)] / (1 + ln(1+CAP_N))        CAP_N = 50
 
 ## 7. 埋点与观测（shadow 阶段）
 
-- 日志：`access-shadow`（每轮每类型一条，字段见 §4.3）、`access-shadow-error`（异常，绝不影响主链路）。
+- 日志：`access-shadow`（每轮一条，字段见 §4.3；v2.3.8 增加 `configuredMode`）、
+  `access-shadow-error`（异常，绝不影响主链路，且会计入 auto 判据的 `errors`）、
+  `access-auto-switched`（v2.3.8：auto 切换时一条，带 sessionId/各类型样本与均值/时间）。
+- 状态与命令：`/brain access` 展示配置/生效模式、判据、各类型样本/overlap/top1Same/wouldDrop、
+  ready 与未就绪原因；`/brain access reset` 清空统计与切换态。
 - 指标：`overlapRate` / `jaccard` / `top1Same` 的周分布；`wouldDrop` 数量；`exposure=0` 占比；
   `ageDays` 分位；explain 抽样（`/brain recall` 或 `debugSection`）。
 - 离线对拍：`node tools/access-explain.mjs --db <brain.db> --query "<当前用户输入>"`，

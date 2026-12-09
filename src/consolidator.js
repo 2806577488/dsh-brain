@@ -21,7 +21,7 @@ import { completeText } from './llm.js'
 import { runCharacterStep } from './character.js'
 import { buildEntityExtractMessages, parseEntityExtraction } from './entities.js'
 import { isNoiseTurn, detectFactFeedback } from './memory.js'
-import { feltForTurn, feltSnapshot } from './felt.js'
+import { feltForTurn, feltSnapshot, normalizeFeltThresholds } from './felt.js'
 import { CONSOLIDATE_SYSTEM_PROMPT } from './prompts.js'
 import { clamp01, oneLine } from './store.js'
 
@@ -541,18 +541,22 @@ export function createConsolidator({ ctx, config, log }) {
         if (typeof memory.rememberEpisode === 'function' && summary.length > 0) {
           const at = turns[turns.length - 1]?.at ?? startedAt
           // v2.3.7（P2）：episode 存 felt 快照（feltEnabled 时才写；关闭时保持旧行为）。
+          // v2.3.8：阈值来自 config.feltThresholds，快照里记 `felt_v` 版本串便于回放。
           let felt = null
           if (settings.feltEnabled === true) {
             try {
               const lastTurn = turns[turns.length - 1]
               const feedback = detectFactFeedback(lastTurn?.user ?? '')
               const snapshot = moodSnapshot()?.self
+              const feltThresholds = normalizeFeltThresholds(settings.feltThresholds)
               felt = feltSnapshot(
                 feltForTurn({
                   mood: snapshot ? { valence: snapshot.valence, energy: snapshot.energy, affection: snapshot.affection } : undefined,
                   userText: lastTurn?.user ?? '',
                   feedback,
+                  thresholds: feltThresholds,
                 }),
+                { thresholds: feltThresholds },
               )
             } catch {
               felt = null

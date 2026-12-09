@@ -1,5 +1,50 @@
 # 变更记录
 
+## v2.3.8 — access auto 切换判据 + felt 语义回归（schema 13 不变）
+
+> 设计：[`docs/DESIGN-mind-loop-v0.7.md`](docs/DESIGN-mind-loop-v0.7.md) §5（access）/§6（felt）、
+> [`docs/DESIGN-access-shadow.md`](docs/DESIGN-access-shadow.md) §5（切换判据）。
+> 手机端迁移：[`docs/MIGRATION-v2.3.8.md`](docs/MIGRATION-v2.3.8.md)
+
+**默认行为不变**：`feltEnabled` 仍默认 false；`accessScoring` 仍默认 `shadow`（不自动切、不换序）。
+
+### 一、access：shadow → active 的自动切换判据（`auto`）
+
+- 配置扩成四态 `accessScoring: 'legacy' | 'shadow' | 'auto' | 'active'`（默认仍是 `shadow`；
+  非法值回落 `shadow`）。`auto` = 先按 `shadow` 只量不切，满足判据后**按会话**转 `active`（可回退）。
+- 新增 `src/access-auto.js`（纯函数）：shadow 统计累积/归一化、ready 判定、mode 决议、命令报告。
+  统计存 `meta` 的 `access.shadow.stats`（JSON，version 2，**有上限**：每类型轮/样本 ≤1000、错误 ≤1000，
+  到顶冻结；`normalizeShadowStats` 幂等）。每类型记录：轮数、样本数、overlapRate 均值、
+  top1Same 均值、wouldDrop 比例；`access-shadow-error` 计入 `errors`。
+- 判据（写进 `/brain access` 与 `DESIGN-access-shadow.md` §5）：**每类型**（episode/fact/turn；
+  配额为 0 的类型豁免）满足 `样本 ≥200` **或** `轮 ≥20`，且 `overlapRate ≥0.85`、`top1Same ≥0.90`，
+  且 `errors === 0`，才由 `auto` 切 `active`。切换时写 `access-auto-switched`
+  （sessionId/各类型样本与均值/时间），首轮只对当前会话生效；`active` 下继续写 `access-shadow` compare 日志
+  （但不再累积判据样本）。
+- `/brain access`：当前配置模式/生效模式、判据、各类型样本/overlap/top1Same/wouldDrop、是否 ready
+  与未就绪原因；`/brain access reset` 清空统计与 auto 切换态（回退观察期，零数据成本）。
+- 只读接口 `brainMemory.metaGet/metaSet`（v2.3.8，层内小状态用；schema 不变）。
+- 测试：`test/access-auto.test.mjs`（17 条：统计幂等/上限、ready 边界、四态决议、样本不足与
+  overlap 不达标不切、ready 切换换序、active 继续写日志、meta 落库、预览不污染、命令输出与 reset）。
+
+### 二、felt：语义回归夹具 + 阈值可配置（仍 opt-in）
+
+- 阈值可配置：`config.feltThresholds`（`uncertain/curiosityEnergy/tiredEnergy/tiredTurns/calmValence`，
+  **默认值 = v2.3.7 行为**；非法值回落默认、越界夹紧、归一化幂等）；`projectFelt/feltForTurn`
+  接受可选 `thresholds`，**不传时输出与 v2.3.7 逐字相同**。手调阈值方法写进 README / DETAIL。
+- 阈值版本：`feltThresholdVersion()`（如 `v1:u.50-c.50-t.30-r10-v.15`）；消化 episode 存 felt 快照时
+  带 `felt_v`，以后可回放"这条 felt 是按哪组阈值投影的"。
+- 回归夹具：`test/felt-regression.test.mjs`（20 条：7 标签固定顺序/每轮 ≤2/冲突/平静不描写、
+  阈值边界 |valence−0.5|=0.15、energy=0.3、turns=10、curiosity=0.5、conf=0.5、幂等、空值不崩、
+  阈值配置与版本串、元认知仍只有两条、`feltEnabled=false` 零注入零写表）。
+- 默认仍 `feltEnabled: false`（opt-in），不新增 access 版元认知。
+
+**版本**：`package.json` → `2.3.8`；README / DETAIL / test/README 同步；新增
+`docs/MIGRATION-v2.3.8.md`；`DESIGN-mind-loop-v0.7.md` §9-P1 状态更新为 v2.3.8 已做 auto 判据。
+
+**没做**：抑制表（inhibition）/ supersession、goal 目标栈、τ 的数据化校准、auto 的全局（非按会话）
+一次性切换与多实例投票；felt 词表仍不开放自定义；`feltThresholds` 暂不暴露到 `/brain` 命令（只读配置）。
+
 ## v2.3.7 — 边界清理 + access shadow + P2 即时体验（schema 11 → 12 → 13）
 
 > 设计：[`docs/DESIGN-mind-loop-v0.7.md`](docs/DESIGN-mind-loop-v0.7.md) §5（access）、§6（体验）、
