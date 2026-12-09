@@ -19,6 +19,14 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 import { acquireDatabase, FACT_SCOPE_KINDS, getMetaValue, normalizeForDb, seedRecallFeatures, setMeta } from './db.js'
+import {
+  DEFAULT_COMPETENCE_DOMAIN,
+  createCompetenceStore,
+  explainCompetence as explainCompetencePure,
+  normalizeDomain,
+  normalizeLevel,
+} from './competence.js'
+import { evaluateGuardrail as evaluateGuardrailPure, renderCompetenceLine, renderHardSafetyLine } from './guardrail.js'
 import { createCharacterStore } from './character.js'
 import { createEntityStore } from './entities.js'
 import { createLearningStore } from './learning.js'
@@ -716,6 +724,10 @@ export function createMemoryService({ ctx, config, log, dir }) {
   let collectorStatsProvider = null
   /** v2.3.4（P0a）：上一轮真正注入过的事实 id（下一轮用户文本用来做确认/否定计数）。 */
   let lastInjectedFacts = []
+  /** v2.3.6（P0.6）：能力档案仓库（用户级；懒创建同 DB 连接）。 */
+  let competence
+  /** 当前默认域（context 层按 role.domain 设置；证据信号按它记账）。 */
+  let competenceDomain = DEFAULT_COMPETENCE_DOMAIN
 
   /** 取 meta 数字。 */
   function metaNumber(key) {
@@ -886,6 +898,223 @@ export function createMemoryService({ ctx, config, log, dir }) {
     if (typeof options?.characterId === 'string' && options.characterId.length > 0) return options.characterId
     if (typeof options?.sessionId === 'string' && options.sessionId.length > 0) return characterOf(options.sessionId)
     return DEFAULT_CHARACTER_ID
+  }
+
+  // -------------------------------------------------------------------------
+  // v2.3.6（P0.6）：能力档案 K（用户级）+ 三级护栏 + 护栏日志
+  // -------------------------------------------------------------------------
+
+  /** 能力仓库（懒创建；共用同一个 DB 句柄）。 */
+  function competenceStore() {
+    if (handle === undefined) return null
+    if (competence === undefined || competence === null) {
+      competence = createCompetenceStore({ handle, log })
+      competence.setDefaultDomain(competenceDomain)
+    }
+    return competence
+  }
+
+  /** 设置默认能力域（context 层按 `role.domain` 调用；返回生效值）。 */
+  function setCompetenceDomain(domain) {
+    competenceDomain = normalizeDomain(domain)
+    if (competence !== undefined && competence !== null) competence.setDefaultDomain(competenceDomain)
+    return competenceDomain
+  }
+
+  /** 当前默认域。 */
+  function competenceDomainOf() {
+    return competenceDomain
+  }
+
+  /** 读一条能力档案（含 E 分项/衰减；`domain` 缺省用默认域）。 */
+  function competenceOf(domain) {
+    const store = competenceStore()
+    if (!store) return null
+    return store.get(domain === undefined ? competenceDomain : domain)
+  }
+
+  /** 列出所有域的能力档案（`/brain competence` 用）。 */
+  function competenceList() {
+    const store = competenceStore()
+    return store ? store.list() : []
+  }
+
+  /** 用户显式改档（`'auto'`/null = 回到证据档）。 */
+  function setDeclaredLevel(domain, level) {
+    const store = competenceStore()
+    if (!store) return null
+    return store.setDeclaredLevel(domain === undefined ? competenceDomain : domain, level)
+  }
+
+  /** 能力档案的可解释视图（纯函数风格；缺省读库）。 */
+  function explainCompetence(domain, options = {}) {
+    const store = competenceStore()
+    const key = domain === undefined ? competenceDomain : normalizeDomain(domain)
+    if (options && (options.declared !== undefined || options.evidenceState !== undefined)) {
+      return explainCompetencePure({
+        domain: key,
+        declared: options.declared,
+        evidenceState: options.evidenceState,
+        evidence: options.evidence,
+      })
+    }
+    if (!store) return explainCompetencePure({ domain: key })
+    return store.get(key)
+  }
+
+  /** U 层里带 safety/pinned 的字段 → 硬安全文本（护栏 allergies/禁忌用）。 */
+  function safetyTextsFromProfile() {
+    try {
+      return listUserProfile()
+        .filter((row) => row.safety === 1 || row.pinned === 1)
+        .map((row) => `${USER_PROFILE_LABELS[row.field] ?? row.field}：${row.value}`)
+    } catch {
+      return []
+    }
+  }
+
+  /**
+   * 评估一次护栏并把结果落 `guardrail_log`（每次 evaluate 一行）。
+   *
+   * **硬安全检查始终执行**（与能力档位无关）；不可逆动作永远 `requiresConfirm`。
+   *
+   * @param {{domain?: string, text?: string, sessionId?: string, turn?: number,
+   *          rules?: string[], redlines?: string[], safety?: string[],
+   *          irreversible?: boolean, refuseAllowed?: boolean}} [input]
+   * @returns {object} guardrail.evaluateGuardrail 的结果（含 tier/hardChecks/objection/requiresConfirm）。
+   */
+  function evaluateGuardrail(input = {}) {
+    const domain = setCompetenceDomain(input.domain ?? competenceDomain)
+    const record = competenceOf(domain)
+    const safety =
+      Array.isArray(input.safety) && input.safety.length > 0 ? input.safety : safetyTextsFromProfile()
+    const result = evaluateGuardrailPure({
+      domain,
+      text: input.text ?? '',
+      competence: record,
+      rules: Array.isArray(input.rules) ? input.rules : [],
+      redlines: Array.isArray(input.redlines) ? input.redlines : [],
+      safety,
+      irreversible: input.irreversible === true,
+      refuseAllowed: input.refuseAllowed === true,
+    })
+    logGuardrail({
+      sessionId: input.sessionId,
+      turn: input.turn,
+      domain,
+      tier: result.tier,
+      level: result.level,
+      hardChecks: result.hardChecks,
+      action: result.requiresConfirm ? 'confirm' : 'answer',
+    })
+    return result
+  }
+
+  /** 写一条护栏日志（`evaluateGuardrail` 内自动调用；也可手动补记）。 */
+  function logGuardrail(input = {}) {
+    if (handle === undefined) return null
+    const entry = {
+      id: shortId('gr'),
+      sessionId: typeof input.sessionId === 'string' && input.sessionId.length > 0 ? input.sessionId : null,
+      turn: Number.isFinite(Number(input.turn)) ? Math.round(Number(input.turn)) : null,
+      domain: normalizeDomain(input.domain ?? competenceDomain),
+      tier: typeof input.tier === 'string' ? input.tier : null,
+      level: normalizeLevel(input.level),
+      hardChecks: Array.isArray(input.hardChecks) ? input.hardChecks : [],
+      action: typeof input.action === 'string' && input.action.length > 0 ? input.action : 'answer',
+      at: typeof input.at === 'string' && Number.isFinite(Date.parse(input.at)) ? input.at : new Date().toISOString(),
+    }
+    try {
+      handle
+        .prepare(
+          `INSERT OR IGNORE INTO guardrail_log(id, session_id, turn, domain, tier, level, hard_checks, action, at)
+           VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          entry.id,
+          entry.sessionId,
+          entry.turn,
+          entry.domain,
+          entry.tier,
+          entry.level,
+          JSON.stringify(entry.hardChecks),
+          entry.action,
+          entry.at,
+        )
+    } catch (error) {
+      log('guardrail-log-failed', { message: error?.message ?? String(error) })
+      return null
+    }
+    return entry
+  }
+
+  /** 最近护栏日志（`/brain competence` 观测用）。 */
+  function guardrailLog(limit = 20) {
+    if (handle === undefined || limit <= 0) return []
+    try {
+      return handle
+        .prepare('SELECT * FROM guardrail_log ORDER BY at DESC, rowid DESC LIMIT ?')
+        .all(Math.min(200, Math.max(1, Number(limit) || 20)))
+        .map((row) => ({
+          id: row.id,
+          sessionId: row.session_id,
+          turn: row.turn,
+          domain: row.domain,
+          tier: row.tier,
+          level: row.level,
+          hardChecks: (() => {
+            try {
+              return JSON.parse(row.hard_checks ?? '[]')
+            } catch {
+              return []
+            }
+          })(),
+          action: row.action,
+          at: row.at,
+        }))
+    } catch {
+      return []
+    }
+  }
+
+  /** 证据信号（只接已有信号；调用方给 domain 缺省用默认域）。 */
+  function noteCompetenceSignal(signal, options = {}) {
+    const store = competenceStore()
+    if (!store) return null
+    return store.noteSignal(options.domain ?? competenceDomain, signal, options)
+  }
+
+  /** 本轮注入用的两行：能力档位 + 命中硬安全时的"必须提示"。 */
+  function competencePromptLines(input = {}) {
+    const domain = setCompetenceDomain(input.domain ?? competenceDomain)
+    const record = competenceOf(domain)
+    const safety =
+      Array.isArray(input.safety) && input.safety.length > 0 ? input.safety : safetyTextsFromProfile()
+    const result = evaluateGuardrailPure({
+      domain,
+      text: input.text ?? '',
+      competence: record,
+      rules: Array.isArray(input.rules) ? input.rules : [],
+      redlines: Array.isArray(input.redlines) ? input.redlines : [],
+      safety,
+      irreversible: input.irreversible === true,
+      refuseAllowed: false,
+    })
+    // 每次评估都留一行（含"这一轮按什么档位、命中哪些硬检查、是直接给还是等确认"）。
+    logGuardrail({
+      sessionId: input.sessionId,
+      turn: input.turn,
+      domain,
+      tier: result.tier,
+      level: result.level,
+      hardChecks: result.hardChecks,
+      action: result.requiresConfirm ? 'confirm' : 'answer',
+    })
+    return {
+      line: renderCompetenceLine({ domain, level: result.level, tier: result.tier }),
+      hardSafetyLine: renderHardSafetyLine(result),
+      result,
+    }
   }
 
   function init() {
@@ -1545,6 +1774,12 @@ export function createMemoryService({ ctx, config, log, dir }) {
       return confidenceOf(id)
     }
     const info = confidenceOf(id)
+    // v2.3.6（P0.6）：用户确认/否定也是能力档案的既有证据信号（只接已有信号）。
+    try {
+      noteCompetenceSignal(delta < 0 ? 'reject' : 'confirm')
+    } catch {
+      /* 能力证据失败不影响事实计数 */
+    }
     writeMarkdown()
     log('fact-confidence', { id, delta: delta < 0 ? -1 : 1, conf: info?.conf ?? null, sourceKind: info?.sourceKind ?? null })
     return info
@@ -2337,6 +2572,12 @@ export function createMemoryService({ ctx, config, log, dir }) {
       const watermark = Number.isFinite(options.watermark) ? options.watermark : maxTurnRowid()
       setMeta(handle, 'memory.last_extract_rowid', watermark)
     })
+    // v2.3.6（P0.6）：抽取到新的 user 侧事实 = 该域的一次"产出"（既有信号，不新造事件）。
+    try {
+      if (userResult.added > 0) noteCompetenceSignal('produce', { count: Math.min(5, userResult.added) })
+    } catch {
+      /* 能力证据失败不影响记忆写入 */
+    }
     writeMarkdown()
     log('fact-extract', {
       mode: config.factExtractMode,
@@ -2531,6 +2772,10 @@ export function createMemoryService({ ctx, config, log, dir }) {
       // v2.3.5（P0.5）：角色绑定与 U 层（"忘掉一切"必须连"我在和谁说话 / 设备级用户档案"一起忘）。
       handle.db.exec('DELETE FROM session_character')
       handle.db.exec('DELETE FROM user_profile')
+      // v2.3.6（P0.6）：能力档案（用户级）与护栏日志也是"关于这个人的数据"，一起清。
+      handle.db.exec('DELETE FROM user_competence')
+      handle.db.exec('DELETE FROM guardrail_log')
+      handle.prepare("DELETE FROM meta WHERE key LIKE 'competence.%'").run()
       // v2.3.1：召回自学习数据同样清空（learning.reset 会重建特征权重初始行）。
       handle.db.exec('DELETE FROM recall_item_stats')
       handle.db.exec('DELETE FROM recall_term_weights')
@@ -2548,6 +2793,8 @@ export function createMemoryService({ ctx, config, log, dir }) {
     characters = null
     // v2.3.4：置信度计数随事实一起删了；待反馈的注入列表也一并清空。
     lastInjectedFacts = []
+    // v2.3.6：能力仓库是懒创建的；清表后丢掉缓存实例（计数在 meta 里已清）。
+    competence = undefined
     writeMarkdown(true)
     log('memory-reset', { backups: backups.length })
     return { backups }
@@ -2595,10 +2842,25 @@ export function createMemoryService({ ctx, config, log, dir }) {
       return learning?.recordInjection(items) ?? 0
     },
     applyRecallAttribution(input) {
-      return learning?.applyAttribution(input) ?? { ok: false, reason: 'disabled' }
+      const result = learning?.applyAttribution(input) ?? { ok: false, reason: 'disabled' }
+      // v2.3.6（P0.6）：学习层的 used 信号 = 用户"用上了这条"的既有确认信号（不新造事件）。
+      try {
+        const used = Array.isArray(input?.attribution?.usedIds) ? input.attribution.usedIds.length : 0
+        if (result?.ok === true && used > 0) noteCompetenceSignal('confirm', { count: Math.min(3, used) })
+      } catch {
+        /* 能力证据失败不影响学习归因 */
+      }
+      return result
     },
     recordRecallMiss(input) {
-      return learning?.recordMiss(input) ?? { ok: false, reason: 'disabled' }
+      const result = learning?.recordMiss(input) ?? { ok: false, reason: 'disabled' }
+      // v2.3.6（P0.6）：用户说「你忘了/不记得」= 回退信号（既有信号，扣分用）。
+      try {
+        if (result?.ok === true) noteCompetenceSignal('fallback')
+      } catch {
+        /* 能力证据失败不影响 miss 记录 */
+      }
+      return result
     },
     learningStats() {
       return learning?.stats() ?? { enabled: false }
@@ -2696,6 +2958,19 @@ export function createMemoryService({ ctx, config, log, dir }) {
     listUserProfile,
     upsertUserProfile,
     userProfileForPrompt,
+    // v2.3.6（P0.6）：能力档案 K（用户级）+ 三级护栏 + 护栏日志。
+    competenceOf,
+    competenceList,
+    setDeclaredLevel,
+    explainCompetence,
+    setCompetenceDomain,
+    competenceDomainOf,
+    competencePromptLines,
+    noteCompetenceSignal,
+    evaluateGuardrail,
+    logGuardrail,
+    guardrailLog,
+    safetyTextsFromProfile,
     // v2.3.0：实体层（患者 / 客户 / 项目…）。规则抽取，宁缺毋滥。
     entities() {
       if (!handle) return null

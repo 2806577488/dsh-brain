@@ -1,12 +1,20 @@
-# DSH 助手大脑（@shenyue/dsh-brain v2.3.5）
+# DSH 助手大脑（@shenyue/dsh-brain v2.3.6）
+
+v2.3.6 是**心智回路 P0.6**版（能力档案 K + 三级护栏，schema 10 → 11）：
+能力是**用户级**的（`user_competence(domain, declared, evidence, level)`，不按角色卡），
+证据是启发式的（产出/确认/纠正/术语密度/回退；`E = clamp(Σ,0,0.75)`，180 天半衰期，
+**证据最多抬到"熟手"，专家只能用户声明**）；三级护栏（跟随/提示/说明）只改说明深度与
+"要不要一句确认"，**不提供"拒绝"档**；**硬安全（剂量上限/下限、配伍禁忌、过敏/禁忌、
+法定红线）与能力档位无关**——命中就提示，不可逆动作永远要求确认。每次评估落一行
+`guardrail_log`。设计见 `docs/DESIGN-mind-loop-v0.7.md`，手机端迁移见
+`docs/MIGRATION-v2.3.6.md`，测试 `test/competence.test.mjs`。
 
 v2.3.5 是**心智回路 P0.5**版（角色隔离 + U 层 + narrative 标记，schema 9 → 10）：
 `memory_turns / memory_facts / memory_episodes / entities` 加 `character_id`（默认 `'self'`），
-前三张再加 `narrative`（1 = 叙事态写入）；新表 `session_character`（会话→角色绑定 + 叙事态）
+前三张再加 `narrative`；新表 `session_character`（会话→角色绑定）
 与 `user_profile`（U 层：设备级用户档案，仅白名单字段，安全字段 pinned）。
-默认单角色时行为与 v2.3.4 逐字不变；检索按角色过滤在打分之前，工作态默认不读叙事态内容；
-`narrative_level` 是**会话级显式开关**（`/brain narrative on|off`），切角色必须显式
-（`/brain character set <id>`）。U 层只收用户显式声明与安全字段，**自动抽取永远不写 U**。
+默认单角色时行为与 v2.3.4 逐字不变；检索按角色过滤在打分之前。
+U 层只收用户显式声明与安全字段，**自动抽取永远不写 U**。
 persona / mood 的角色维度本轮**不做**（基线单角色；App 多角色另行实现）。
 设计见 `docs/DESIGN-mind-loop-v0.6.md`，手机端迁移见 `docs/MIGRATION-v2.3.5.md`，
 测试 `test/isolation.test.mjs`。
@@ -60,7 +68,9 @@ v2.1.0 的核心：**角色隔离（系统/代理消息永不进 user 侧）+ �
   schema 10（v2.3.5）：`memory_turns / memory_facts / memory_episodes / entities` 加
   `character_id`（默认 `'self'`），前三张再加 `narrative`；新表 `session_character` 与
   `user_profile`（U 层）；按角色索引 4 条。
-  （当前 schema 版本 = 10）。
+  schema 11（v2.3.6）：新表 `user_competence`（能力档案 K，用户级）与 `guardrail_log`
+  （护栏评估日志）+ 2 条索引。
+  （当前 schema 版本 = 11）。
   历史轮次在打开时按内容清洗（`turns-origin-migrated` 日志给出 user/system 数字；
   v2.3.1 起只标 `origin`，不再把 system 文本复制进 `memory_events`）。
 - 学习在 `src/learning.js`：`attributeUse`（rule；只有下一轮 user 确认才 used，助手复述算 echo
@@ -161,6 +171,9 @@ surface 替换（`session.append(..., { surfaceOp:{op:'replace', startSeq, endSe
 | `characterOf(sessionId)` / `setCharacter(sessionId, id, {ownerId, narrativeLevel})` | v2.3.5：会话绑定的角色（默认 `self`）/ 显式切换（不动旧角色记忆） |
 | `narrativeOf(sessionId)` / `setNarrative(sessionId, 'work'\|'simulation')` | v2.3.5：会话叙事态 / 显式切换（决定下一轮写入的 `narrative` 标记） |
 | `listUserProfile()` / `upsertUserProfile({field, value, ...})` / `userProfileForPrompt()` | v2.3.5：U 层（设备级用户档案；白名单字段；自动抽取**永不写**） |
+| `competenceOf(domain?)` / `competenceList()` / `setDeclaredLevel(domain, level)` / `explainCompetence(domain?)` | v2.3.6：能力档案 K（用户级；档位/证据/分项；`auto` 回证据档） |
+| `evaluateGuardrail({domain,text,rules,redlines,safety,irreversible,sessionId,turn})` | v2.3.6：三级护栏评估（硬安全与档位无关；不可逆永远要确认），并写一行 `guardrail_log` |
+| `logGuardrail(input)` / `guardrailLog(limit)` / `competencePromptLines(input)` | v2.3.6：护栏日志写入/回读；注入用的"能力档位 + 必须提示"两行 |
 | `summaries()` / `setSummary(side, text)` | 双侧摘要读 / 写 |
 | `profile()` | `{userName}`（从「我叫…」里抽） |
 | `snapshot()` | `{summaries, facts:{user,self}, profile, recentTurns, events, learning, counts}` |
@@ -194,7 +207,27 @@ surface 替换（`session.append(..., { surfaceOp:{op:'replace', startSeq, endSe
   自动抽取永远不写 U；只有用户显式声明（`/brain user set`）与安全字段。
 - 注入：先注入 U 层安全/共享字段，再按原有顺序；末尾附一行 `当前角色：<id>（叙事态：是/否）`。
 - 本轮不做：`persona` / `mood` 的角色维度（基线单角色；App 多角色另行实现）；
-  能力档案 K 与三级护栏（P0.6）；access/配额/抑制（P1）。
+  access/配额/抑制（P1）。
+
+**能力档案 K + 三级护栏（v2.3.6 P0.6）**：
+
+- 能力是**用户级**（`user_competence`，不按角色卡）：`domain` 取域角色的 `domain`（没配用 `title`，再退 `general`）。
+- 证据（启发式，v0.6 §2.4.2）：产出 `0.30×(1−e^(−n/20))`、确认/复用 `0.25×(1−e^(−c/2))`、
+  纠正/否定 `−0.40`（单次即满权重）、术语密度 `0.15`（**永远标 heuristic**）、回退 `−0.30`、
+  "坚持"最多 `+0.05`；`E = clamp(Σ,0,0.75)`，`0.5^(未用天数/180)` 衰减；沉默不计分。
+- 档位：`combineLevel(declared, E)`——证据最多到"熟手"，**专家只能用户声明**；声明是硬覆盖；
+  `/brain competence set <domain> auto` 回到证据档。
+- 证据只接**已有信号**：事实确认/否定（`confirmFact`）、召回 `used`（`applyRecallAttribution`）、
+  miss（`recordRecallMiss`）、规则抽取产出（`applyFacts`）。不新造事件。
+- 三级护栏：novice→说明（附依据与禁忌、建议复核、要一句确认）；practitioner→提示（标出不寻常处、等确认）；
+  expert→跟随（直接给，末尾一行关键提示）。**不提供"拒绝"档**。
+- 硬安全**不随档位变**：剂量上限/下限（从 `rules`/`redlines` 解析）、配伍禁忌（红线关键词）、
+  过敏/禁忌（U 层 safety 字段）；命中 → 注入里必须有"必须提示"，且 `requiresConfirm`。
+- 不可逆动作（工具调用/写操作）**永远 `requiresConfirm`**；`refuseAllowed` 默认 false，
+  只有调用方显式允许且不可逆时才可能（"唯一拒绝"由调用方判断）。
+- 可观测：每次 `evaluateGuardrail` 落一行 `guardrail_log`（domain/tier/level/hard_checks/action）；
+  `debugSection: true` 时 `recall-explain` 也带 `competence`（domain/level/tier/requiresConfirm/hardChecks）。
+- 本轮不做：`access`/配额/曝光惩罚/抑制/supersession（P1）、即时体验 X（P2）。
 
 **置信度与来源（v2.3.4 P0a）**：
 
@@ -398,6 +431,7 @@ surface 替换（`session.append(..., { surfaceOp:{op:'replace', startSeq, endSe
 | `/brain character` | v2.3.5：当前会话绑定的角色 + 叙事态；`set <id>` 显式切换（切角色=换一个人） |
 | `/brain narrative on\|off` | v2.3.5：显式切叙事态（`simulation`/`work`），并画一行声明 |
 | `/brain user` | v2.3.5：列出 U 层（设备级用户档案）；`set <field> <value> [share=1\|0] [safety=1\|0]` 写入（白名单校验） |
+| `/brain competence` | v2.3.6：能力档案 K（用户级）—— 档位/证据 E/逐项分项 + 最近护栏评估；`set <domain> <novice\|practitioner\|expert\|auto>` 一键改档 |
 | `/brain consolidate` | 立即对当前会话跑一次后台整理（不调 compaction、不改原文；失败给中文原因） |
 | `/brain reset confirm` | 重置三层（各自先备份 `*.bak-<ts>`）；缺 `confirm` 会拒绝；v2.3.5 起连会话角色绑定与 U 层一起清 |
 
@@ -540,6 +574,8 @@ surface 替换（`session.append(..., { surfaceOp:{op:'replace', startSeq, endSe
 | `wm_state(session_id, kind, data, updated_at)` | 表意识槽位（v2.3.0）：「眼下在说谁」的实体 id + 时间，带 TTL |
 | `session_character(session_id, character_id, owner_id, narrative_level, updated_at)` | v2.3.5：会话 → 角色卡绑定（默认 `self`）+ 叙事态（`work`/`simulation`）+ 卡的所有者 |
 | `user_profile(field, value, shareable, safety, pinned, confirmed, source, updated_at)` | v2.3.5：U 层（设备级用户档案）。白名单字段；安全字段强制 `safety/pinned/shareable=1`；`source ∈ user_declared/inferred`；自动抽取**永不写** |
+| `user_competence(domain, declared, evidence, level, updated_at)` | v2.3.6：能力档案 K（**用户级**，不按角色卡）。`evidence` 是派生的 E（0..0.75）；原始证据计数在 `meta` 的 `competence.counters.<domain>`（JSON） |
+| `guardrail_log(id, session_id, turn, domain, tier, level, hard_checks, action, at)` | v2.3.6：护栏评估日志（每次 evaluate 一行；`hard_checks` 是 JSON，`action ∈ answer/confirm`） |
 
 索引：`memory_turns(at)`、`memory_turns(session_id)`、`memory_facts(side, kind, weight)`、
 `memory_episodes(at DESC)`、`memory_episodes(session_id)`、`memory_episodes(salience DESC)`、

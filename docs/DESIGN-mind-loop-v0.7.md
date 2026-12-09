@@ -159,7 +159,7 @@ learn(outcome, trace, character)   → Δaccess/Δconf/ΔM/ΔK + belief 修正�
 |---|---|---|
 | 9 | P0a：facts + source_kind/n_plus/n_minus | ✅ v2.3.4 |
 | 10 | P0.5：character_id/narrative/session_character/user_profile | ✅ v2.3.5 |
-| **11** | P0.6：user_competence + guardrail_log + 分级护栏 | 待做 |
+| **11** | P0.6：user_competence + guardrail_log + 分级护栏 | ✅ v2.3.6 |
 | 12 | P1/P2：goals/experience/confidence/inhibition/episode.felt | 待做 |
 | **13** | **P2.5：belief / vocabulary / character_objects + characters 列** | 待做 |
 
@@ -175,7 +175,7 @@ learn(outcome, trace, character)   → Δaccess/Δconf/ΔM/ΔK + belief 修正�
 |---|---|---|
 | P0a | 置信度/来源/元认知/explain | ✅ v2.3.4 |
 | P0.5 | 角色隔离/U 层/narrative | ✅ v2.3.5 |
-| **P0.6** | 能力档案 K + 三级护栏（硬安全不分级）+ 护栏日志 | 下一步 |
+| **P0.6** | 能力档案 K + 三级护栏（硬安全不分级）+ 护栏日志 | ✅ v2.3.6 |
 | P0b | 确认/否定反馈 → conf ±（按角色） | 小 |
 | P1 | access（shadow→active）+ 配额 + 抑制 + supersession | 中 |
 | P2 | X + 投影表 + episode.felt + 每角色 persona 合并 | 中 |
