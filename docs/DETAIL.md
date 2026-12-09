@@ -1,4 +1,21 @@
-# DSH 助手大脑（@shenyue/dsh-brain v2.3.6）
+# DSH 助手大脑（@shenyue/dsh-brain v2.3.7）
+
+v2.3.7 是三件事（schema 11 → 12 → 13）：
+
+1. **删除 v2.3.5 的中性 `narrative` 列**（schema 12）：`memory_turns/facts/episodes.narrative` 与
+   `session_character.narrative_level` 迁移删除（`ALTER TABLE … DROP COLUMN`，数据/索引/约束保留；
+   幂等、事务、失败不阻塞打开）；代码不再写/不再按它过滤，`narrativeOf/setNarrative` 与
+   `/brain narrative` 命令移除。**叙事语义归 App 侧文游插件**，brain 不再保留该标记。
+2. **access shadow 接线**（schema 不变）：`accessScoring: legacy|shadow|active`（默认 `shadow`）。
+   `shadow` 只对**已选中的** episodes/facts/turns 计算 access 分项并写 `access-shadow` 日志
+   （含每项 access/旧分/曝光/ageDays + `compare`/`wouldDrop`），**注入内容、顺序、配额不变**；
+   `active` 才用 access 替换旧排序（可回退）。曝光走只读接口 `recallExposure(ids)`。
+3. **P2 即时体验 X / felt**（schema 13）：新表 `experience(character_id, session_id, turn, label,
+   intensity, at)` + `memory_episodes.felt`（JSON 快照）；`src/felt.js` 7 标签 + 固定判定顺序 +
+   每轮最多 2 个；`feltEnabled` 默认 **false**，开启后注入
+   「【即时】当前感受：…（只说这些，不新增情绪词）」。元认知仍只有"没把握/猜的"两条。
+   设计见 `docs/DESIGN-mind-loop-v0.7.md` §5/§6 与 `DESIGN-wenyou-boundary.md` §4；
+   迁移见 `docs/MIGRATION-v2.3.7.md`；测试 `test/access-shadow.test.mjs`、`test/felt.test.mjs`。
 
 v2.3.6 是**心智回路 P0.6**版（能力档案 K + 三级护栏，schema 10 → 11）：
 能力是**用户级**的（`user_competence(domain, declared, evidence, level)`，不按角色卡），
@@ -9,10 +26,10 @@ v2.3.6 是**心智回路 P0.6**版（能力档案 K + 三级护栏，schema 10 �
 `guardrail_log`。设计见 `docs/DESIGN-mind-loop-v0.7.md`，手机端迁移见
 `docs/MIGRATION-v2.3.6.md`，测试 `test/competence.test.mjs`。
 
-v2.3.5 是**心智回路 P0.5**版（角色隔离 + U 层 + narrative 标记，schema 9 → 10）：
-`memory_turns / memory_facts / memory_episodes / entities` 加 `character_id`（默认 `'self'`），
-前三张再加 `narrative`；新表 `session_character`（会话→角色绑定）
-与 `user_profile`（U 层：设备级用户档案，仅白名单字段，安全字段 pinned）。
+v2.3.5 是**心智回路 P0.5**版（角色隔离 + U 层，schema 9 → 10）：
+`memory_turns / memory_facts / memory_episodes / entities` 加 `character_id`（默认 `'self'`）；
+新表 `session_character`（会话→角色绑定）与 `user_profile`（U 层：设备级用户档案，仅白名单字段，
+安全字段 pinned）。（当时还给前三张表加过 `narrative` 标记列，**v2.3.7 已删除**。）
 默认单角色时行为与 v2.3.4 逐字不变；检索按角色过滤在打分之前。
 U 层只收用户显式声明与安全字段，**自动抽取永远不写 U**。
 persona / mood 的角色维度本轮**不做**（基线单角色；App 多角色另行实现）。
@@ -66,11 +83,15 @@ v2.1.0 的核心：**角色隔离（系统/代理消息永不进 user 侧）+ �
   schema 9（v2.3.4）：`memory_facts` 加 `source_kind / n_plus / n_minus`
   （来源种类 + 用户确认/否定计数；conf 不落库，由两计数派生）。
   schema 10（v2.3.5）：`memory_turns / memory_facts / memory_episodes / entities` 加
-  `character_id`（默认 `'self'`），前三张再加 `narrative`；新表 `session_character` 与
-  `user_profile`（U 层）；按角色索引 4 条。
+  `character_id`（默认 `'self'`）；新表 `session_character` 与 `user_profile`（U 层）；按角色索引 4 条。
+  （当时前三张表的 `narrative` 标记列已在 schema 12 删除。）
   schema 11（v2.3.6）：新表 `user_competence`（能力档案 K，用户级）与 `guardrail_log`
   （护栏评估日志）+ 2 条索引。
-  （当前 schema 版本 = 11）。
+  schema 12（v2.3.7）：删除 `memory_turns/facts/episodes.narrative` 与
+  `session_character.narrative_level`（`DROP COLUMN`；数据/索引/约束保留，幂等迁移）。
+  schema 13（v2.3.7）：新表 `experience`（即时体验稀疏标签）+ `memory_episodes.felt`
+  （JSON 快照）+ 2 条索引。
+  （当前 schema 版本 = 13）。
   历史轮次在打开时按内容清洗（`turns-origin-migrated` 日志给出 user/system 数字；
   v2.3.1 起只标 `origin`，不再把 system 文本复制进 `memory_events`）。
 - 学习在 `src/learning.js`：`attributeUse`（rule；只有下一轮 user 确认才 used，助手复述算 echo
@@ -162,14 +183,15 @@ surface 替换（`session.append(..., { surfaceOp:{op:'replace', startSeq, endSe
 | `isNoiseTurn(turn)` | 判断模板化噪声（`Time sampled while…` 等），采集/召回都跳过 |
 | `recordArchive(...)` / `markArchived(ids, archiveId)` / `archives(limit)` | 归档记录与标记（原文仍在 memory_turns） |
 | `facts(side)` | 某一侧事实；不传 side 返回两侧；可选 `{characterId, scopeKind, scopeId}` |
-| `factsForPrompt(side, query, limit, scope?)` | 给注入挑事实（v2.3.2 起按作用域过滤；v2.3.4 起返回项带 `sourceKind/nPlus/nMinus/conf`；v2.3.5 起按角色过滤 + 工作态排除 narrative） |
+| `factsForPrompt(side, query, limit, scope?)` | 给注入挑事实（v2.3.2 起按作用域过滤；v2.3.4 起返回项带 `sourceKind/nPlus/nMinus/conf`；v2.3.5 起按角色过滤；v2.3.7 起不再有 narrative 过滤） |
 | `upsertFact({side, text, kind?, weight?, sourceKind?, characterId?, scopeKind?, scopeId?})` | 手动新增 / 合并（相似度 ≥0.8 合并）；`sourceKind` 默认 `user_said`，角色默认 `self` |
 | `removeFact(id)` | 删除一条（两侧都找） |
 | `confidenceOf(id)` | v2.3.4：`{conf, sourceKind, nPlus, nMinus, weight}`（v0.3 P0a） |
 | `confirmFact(id, {delta})` | v2.3.4：用户确认（+1）/ 否定（-1，`weight−0.05`，下限 0.05）；`used/ignored` 不在此处动 |
 | `markFactsInjected(ids)` / `observeFactFeedback(text)` | v2.3.4：记住本轮注入的事实 / 下一轮文本句首确认-否定时给它们计数 |
-| `characterOf(sessionId)` / `setCharacter(sessionId, id, {ownerId, narrativeLevel})` | v2.3.5：会话绑定的角色（默认 `self`）/ 显式切换（不动旧角色记忆） |
-| `narrativeOf(sessionId)` / `setNarrative(sessionId, 'work'\|'simulation')` | v2.3.5：会话叙事态 / 显式切换（决定下一轮写入的 `narrative` 标记） |
+| `characterOf(sessionId)` / `setCharacter(sessionId, id, {ownerId})` | v2.3.5：会话绑定的角色（默认 `self`）/ 显式切换（不动旧角色记忆；v2.3.7 起不再带叙事态） |
+| `recallExposure(ids)` | v2.3.7：只读曝光（`recall_item_stats.injected`）→ `{available, exposure}`；access shadow 用 |
+| `recordExperience({sessionId, turn, labels, at})` / `recentExperience(limit, {characterId})` | v2.3.7：即时体验稀疏标签（每轮 ≤2、按角色、同会话同 turn 幂等）/ 回看 |
 | `listUserProfile()` / `upsertUserProfile({field, value, ...})` / `userProfileForPrompt()` | v2.3.5：U 层（设备级用户档案；白名单字段；自动抽取**永不写**） |
 | `competenceOf(domain?)` / `competenceList()` / `setDeclaredLevel(domain, level)` / `explainCompetence(domain?)` | v2.3.6：能力档案 K（用户级；档位/证据/分项；`auto` 回证据档） |
 | `evaluateGuardrail({domain,text,rules,redlines,safety,irreversible,sessionId,turn})` | v2.3.6：三级护栏评估（硬安全与档位无关；不可逆永远要确认），并写一行 `guardrail_log` |
@@ -185,27 +207,27 @@ surface 替换（`session.append(..., { surfaceOp:{op:'replace', startSeq, endSe
 | `reset({backup})` | 清空记忆（默认备份） |
 | 扩展（低频任务） | `dueForFacts()` / `runFactExtraction()` / `dueForSummary()` / `runSummary()` / `getLastSeq()` / `setLastSeq()` |
 
-`Fact = { id, side, text, kind, weight 0..1, createdAt, lastSeenAt, hits, scopeKind, scopeId, sourceSession, sourceKind, nPlus, nMinus, conf, characterId, narrative }`。
+`Fact = { id, side, text, kind, weight 0..1, createdAt, lastSeenAt, hits, scopeKind, scopeId, sourceSession, sourceKind, nPlus, nMinus, conf, characterId }`。
 `sourceKind ∈ user_said | inferred | tool_result | consolidated`；`conf = (n_plus+1)/(n_plus+n_minus+2)`
-（初值 0.5，保留 3 位，不落库；v2.3.4）。v2.3.5：`characterId` 默认 `'self'`，`narrative=1` 是叙事态写入。
+（初值 0.5，保留 3 位，不落库；v2.3.4）。v2.3.5：`characterId` 默认 `'self'`（v2.3.7 起无 narrative 字段）。
 
-**角色隔离 / U 层 / narrative（v2.3.5 P0.5）**：
+**角色隔离 / U 层（v2.3.5 P0.5）**：
 
 - 布局：`设备 → 用户（U 层，设备级）→ 角色卡 character（默认 `self`）→ 会话`。
   记忆挂**卡**不挂会话：换会话不丢，换卡不共享；`session_character` 只记"这个会话在和谁说话"
-  （含 `owner_id` 与 `narrative_level`）。
-- 写入：`rememberTurn` / `applyFacts` / `rememberEpisode` 从会话绑定取 `character_id`，
-  叙事态（simulation）写入的行标 `narrative=1`；user 侧长期画像 → `scope_kind='character'`
+  （含 `owner_id`；v2.3.7 起不含叙事态）。
+- 写入：`rememberTurn` / `applyFacts` / `rememberEpisode` 从会话绑定取 `character_id`；
+  user 侧长期画像 → `scope_kind='character'`
   （`scope_id=角色`），`event/other` → `session`，self 侧 → `character`；**`global` 不再由抽取写入**
   （只留给 U 白名单）。
 - 读取（过滤都在打分**之前**）：`recallOriginals` / `recallEpisodes` / `searchTurns` / `recentTurns` /
-  `factsForPrompt` 都按当前会话角色过滤；工作态默认**不读** `narrative=1`（`includeNarrative:true`
-  可回溯）。`factsForPrompt` 的 `character` 作用域要求 `scope_id === 当前角色`。
+  `factsForPrompt` 都按当前会话角色过滤。`factsForPrompt` 的 `character` 作用域要求
+  `scope_id === 当前角色`。
 - U 层：字段白名单 `name / language / timezone / allergy / contraindication / medical_warning /
   emergency_contact`；安全字段强制 `safety=1 / pinned=1 / shareable=1`；`shareable=1` 或
   `pinned/safety` 的字段会注入，**pinned 预留预算、不参与配额/冷却**（过敏/禁忌 100% 注入）。
   自动抽取永远不写 U；只有用户显式声明（`/brain user set`）与安全字段。
-- 注入：先注入 U 层安全/共享字段，再按原有顺序；末尾附一行 `当前角色：<id>（叙事态：是/否）`。
+- 注入：先注入 U 层安全/共享字段，再按原有顺序；末尾附一行 `当前角色：<id>`。
 - 本轮不做：`persona` / `mood` 的角色维度（基线单角色；App 多角色另行实现）；
   access/配额/抑制（P1）。
 
@@ -228,6 +250,35 @@ surface 替换（`session.append(..., { surfaceOp:{op:'replace', startSeq, endSe
 - 可观测：每次 `evaluateGuardrail` 落一行 `guardrail_log`（domain/tier/level/hard_checks/action）；
   `debugSection: true` 时 `recall-explain` 也带 `competence`（domain/level/tier/requiresConfirm/hardChecks）。
 - 本轮不做：`access`/配额/曝光惩罚/抑制/supersession（P1）、即时体验 X（P2）。
+
+**access shadow（v2.3.7，schema 不变）**：
+
+- 配置 `accessScoring: legacy | shadow | active`（默认 `shadow`）。只影响**检索排序**，不改注入段名、
+  子命令、服务签名或 schema。
+- `shadow`：对**已选中的** episodes/facts/turns 计算 access 分项
+  （`rec=normalizeRec(exposure, ageDays, τ)`；rel/imp/goal/mood 由旧分项映射；
+  `final = scoreAccess(parts) × exposurePenalty × learnedTerm`），写 `access-shadow` 日志：
+  `{mode, reordered:false, exposureAvailable, items[{id,kind,legacy,access,final,exposure,ageDays}],
+  compare{episode,fact,turn,all}(overlap/jaccard/top1Same/overlapRate), wouldDrop{kind:[]}, quotas, ms}`。
+  **不改注入内容/顺序/配额**。
+- 曝光：`brainMemory.recallExposure(ids)` 读 `recall_item_stats.injected`；拿不到时
+  `exposureAvailable:false` 且按 `exposure=0` 计算（只对拍 τ 衰减，不能据此下切换结论）。
+- `active`：用 access 分数替换旧排序（配额上限仍是 `recallLimit/factLimit/turnRecallLimit`）；
+  改回 `shadow`/`legacy` 即回退（零数据成本）。
+- 纯函数与对拍工具：`src/access.js`、`tools/access-explain.mjs`、`test/access.test.mjs`（他方维护）；
+  接线回归 `test/access-shadow.test.mjs`。
+
+**即时体验 X / felt（v2.3.7，schema 13；默认关闭）**：
+
+- 配置 `feltEnabled`（默认 **false**）；开启后每轮注入一行
+  `【即时】当前感受：<标签1>[/<标签2>]（只说这些，不新增情绪词；没把握就说没把握，别猜）`，
+  `平静` 时写"（不描写情绪；…）"——**软约束**，插件没有输出后置 hook，不做硬改写。
+- 7 标签固定判定顺序（拿不准 → 被顶 → 被认可 → 好奇 → 疲惫 → 平静 → 说不上来），
+  每轮最多 2 个；`拿不准` 可叠加 `好奇`；相反信号并存 → 说不上来。
+- 落库：`experience` 每轮 ≤2 行（按角色；同会话同 turn 幂等）；episode 消化时存 `felt` JSON 快照。
+- 元认知只保留已有两条（`conf<0.4` → "没把握"；`inferred` → "猜的"），**不新增 access 版**。
+- 开关关闭时零注入、零写表（与上一版完全一致）。
+- 设计见 `docs/DESIGN-mind-loop-v0.3.md` §6；测试 `test/felt.test.mjs`。felt 词表**不开放自定义**。
 
 **置信度与来源（v2.3.4 P0a）**：
 
@@ -428,12 +479,11 @@ surface 替换（`session.append(..., { surfaceOp:{op:'replace', startSeq, endSe
 | `/brain who name <名字>` | 改角色名（不产生新版本） |
 | `/brain patient` | 实体层：列出**当前角色**的已知对象（类型 + 聊过几轮）（v2.3.0 / v2.3.5 按角色） |
 | `/brain patient <名字>` | 这个对象的档案：带时间要点 + 最近聊到的原文片段（当前角色内） |
-| `/brain character` | v2.3.5：当前会话绑定的角色 + 叙事态；`set <id>` 显式切换（切角色=换一个人） |
-| `/brain narrative on\|off` | v2.3.5：显式切叙事态（`simulation`/`work`），并画一行声明 |
+| `/brain character` | v2.3.5：当前会话绑定的角色；`set <id>` 显式切换（切角色=换一个人）；v2.3.7 起不再显示叙事态 |
 | `/brain user` | v2.3.5：列出 U 层（设备级用户档案）；`set <field> <value> [share=1\|0] [safety=1\|0]` 写入（白名单校验） |
 | `/brain competence` | v2.3.6：能力档案 K（用户级）—— 档位/证据 E/逐项分项 + 最近护栏评估；`set <domain> <novice\|practitioner\|expert\|auto>` 一键改档 |
 | `/brain consolidate` | 立即对当前会话跑一次后台整理（不调 compaction、不改原文；失败给中文原因） |
-| `/brain reset confirm` | 重置三层（各自先备份 `*.bak-<ts>`）；缺 `confirm` 会拒绝；v2.3.5 起连会话角色绑定与 U 层一起清 |
+| `/brain reset confirm` | 重置三层（各自先备份 `*.bak-<ts>`）；缺 `confirm` 会拒绝；v2.3.5 起连会话角色绑定与 U 层一起清；v2.3.7 起能力/护栏日志/即时体验也清 |
 
 除 `/brain consolidate` 会触发一次只读整理外，命令只读本地状态；不把内容发给模型。
 
@@ -492,6 +542,8 @@ surface 替换（`session.append(..., { surfaceOp:{op:'replace', startSeq, endSe
 | `includeUser` / `includeSelf` | `true` / `true` | 是否注入某一侧 |
 | `sectionOrder` | `100` | system prompt 排序位置 |
 | `commandEnabled` | `true` | 是否注册 `/brain` |
+| `accessScoring` | `shadow` | v2.3.7：`legacy` / `shadow`（只算 access + 写日志，排序不变）/ `active`（用 access 换排序；可回退） |
+| `feltEnabled` | `false` | v2.3.7：是否注入即时体验约束行（默认关；开启后写 `experience` + episode felt 快照） |
 | `debugSection` | `false` | 诊断：每次 `sectionText()` 被调用时写 `section-text` 日志（长度/段数/三层是否取到/注入条数）；v2.3.4 起同时写 `recall-explain`（每条注入记忆的 id / kind / score / conf / sourceKind） |
 | `consolidateEnabled` | `true` | 是否启用后台消化 |
 | `consolidateEveryTurns` | `4` | 累计多少轮 `turn/end` 触发一次 |
@@ -555,10 +607,10 @@ surface 替换（`session.append(..., { surfaceOp:{op:'replace', startSeq, endSe
 | 表 | 作用 |
 |---|---|
 | `meta(key, value)` | schema 版本、创建时间、主人名、抽取/摘要水位线、上次整理时间、persona 更新时间等 |
-| `memory_turns(id, session_id, seq, at, user_text, assistant_text, mood, provider, model, consolidated, turn, archived, archive_id, character_id, narrative)` | 原文轮次（**无损**）；`consolidated`=已后台消化，`turn`=会话内 turn 号，`archived/archive_id`=已从 surface 换出；v2.3.5：`character_id`=所属角色，`narrative=1`=叙事态写入 |
+| `memory_turns(id, session_id, seq, at, user_text, assistant_text, mood, provider, model, consolidated, turn, archived, archive_id, character_id)` | 原文轮次（**无损**）；`consolidated`=已后台消化，`turn`=会话内 turn 号，`archived/archive_id`=已从 surface 换出；v2.3.5：`character_id`=所属角色（v2.3.7 起无 narrative 列） |
 | `memory_archives(id, session_id, at, start_seq, end_seq, turn_count, tokens_before, tokens_after, marker_seq, marker_message_id, turn_ids, status, created_at)` | 归档记录（v2.0.0）：哪段 surface 被换成标记、原文 turn_ids |
-| `memory_facts(id, side, text, norm, kind, weight, hits, created_at, last_seen_at, scope_kind, scope_id, source_session, source_kind, n_plus, n_minus, character_id, narrative)` | 双向事实；`UNIQUE(side, scope_kind, scope_id, norm)` 兜底去重（v2.3.2：同一句话在不同会话/对象各存一条）；v2.3.4：`source_kind ∈ user_said/inferred/tool_result/consolidated`，`n_plus/n_minus` 是用户确认/否定次数（`conf = (n_plus+1)/(n_plus+n_minus+2)`，不落库）；v2.3.5：`character_id` 默认 `self`、`narrative` 标记 |
-| `memory_episodes(id, session_id, at, summary, turn_ids, mood, salience, terms, created_at, character_id, narrative)` | 情节记忆（v1.2.0）：摘要 + 原文指针 + 情绪 + 重要度 + 检索项；v2.3.5：角色 + narrative |
+| `memory_facts(id, side, text, norm, kind, weight, hits, created_at, last_seen_at, scope_kind, scope_id, source_session, source_kind, n_plus, n_minus, character_id)` | 双向事实；`UNIQUE(side, scope_kind, scope_id, norm)` 兜底去重（v2.3.2：同一句话在不同会话/对象各存一条）；v2.3.4：`source_kind ∈ user_said/inferred/tool_result/consolidated`，`n_plus/n_minus` 是用户确认/否定次数（`conf = (n_plus+1)/(n_plus+n_minus+2)`，不落库）；v2.3.5：`character_id` 默认 `self` |
+| `memory_episodes(id, session_id, at, summary, turn_ids, mood, salience, terms, created_at, character_id, felt)` | 情节记忆（v1.2.0）：摘要 + 原文指针 + 情绪 + 重要度 + 检索项；v2.3.5：角色；v2.3.7：`felt` JSON 快照（即时体验） |
 | `memory_summaries(side, summary, chars, updated_at)` | 双向滚动摘要 |
 | `mood_state(side, name, status, valence, affection, energy, updated_at)` | 双向情绪当前状态 |
 | `mood_history(id, side, at, name, valence, affection, energy, reason)` | 心情轨迹（每侧保留 `historyLimit` 条） |
@@ -572,10 +624,11 @@ surface 替换（`session.append(..., { surfaceOp:{op:'replace', startSeq, endSe
 | `entity_facts(id, entity_id, kind, text, at, turn_id, session_id, created_at)` | 实体事实：挂到具体对象上的带时间要点 |
 | `entity_turns(entity_id, turn_id, at, session_id)` | 实体 ↔ 轮次：对象最近聊过什么、原文溯源 |
 | `wm_state(session_id, kind, data, updated_at)` | 表意识槽位（v2.3.0）：「眼下在说谁」的实体 id + 时间，带 TTL |
-| `session_character(session_id, character_id, owner_id, narrative_level, updated_at)` | v2.3.5：会话 → 角色卡绑定（默认 `self`）+ 叙事态（`work`/`simulation`）+ 卡的所有者 |
+| `session_character(session_id, character_id, owner_id, updated_at)` | v2.3.5：会话 → 角色卡绑定（默认 `self`）+ 卡的所有者（v2.3.7 起删除 `narrative_level`） |
 | `user_profile(field, value, shareable, safety, pinned, confirmed, source, updated_at)` | v2.3.5：U 层（设备级用户档案）。白名单字段；安全字段强制 `safety/pinned/shareable=1`；`source ∈ user_declared/inferred`；自动抽取**永不写** |
 | `user_competence(domain, declared, evidence, level, updated_at)` | v2.3.6：能力档案 K（**用户级**，不按角色卡）。`evidence` 是派生的 E（0..0.75）；原始证据计数在 `meta` 的 `competence.counters.<domain>`（JSON） |
 | `guardrail_log(id, session_id, turn, domain, tier, level, hard_checks, action, at)` | v2.3.6：护栏评估日志（每次 evaluate 一行；`hard_checks` 是 JSON，`action ∈ answer/confirm`） |
+| `experience(id, character_id, session_id, turn, label, intensity, at)` | v2.3.7（P2）：即时体验稀疏标签（每轮 ≤2；同会话同 turn 幂等） |
 
 索引：`memory_turns(at)`、`memory_turns(session_id)`、`memory_facts(side, kind, weight)`、
 `memory_episodes(at DESC)`、`memory_episodes(session_id)`、`memory_episodes(salience DESC)`、
@@ -583,7 +636,9 @@ surface 替换（`session.append(..., { surfaceOp:{op:'replace', startSeq, endSe
 `character_versions(created_at DESC)`、`entities(kind, name)`、
 `entity_facts(entity_id, at DESC)`、`entity_turns(entity_id, at DESC)`；
 v2.3.5 按角色：`memory_turns(character_id, at)`、`memory_facts(character_id, side)`、
-`memory_episodes(character_id, at)`、`entities(character_id, kind)`。
+`memory_episodes(character_id, at)`、`entities(character_id, kind)`；
+v2.3.6 日志：`guardrail_log(at DESC)`、`guardrail_log(session_id, at DESC)`；
+v2.3.7 体验：`experience(character_id, at DESC)`、`experience(session_id, at DESC)`。
 
 schema 版本：v1.0.0→1（JSON 迁移）、v1.1.0→2（SQLite）、**v1.2.0→3**（`memory_episodes` 表 +
 `memory_turns.consolidated` 列）。升级是幂等的：`CREATE TABLE IF NOT EXISTS` + `PRAGMA

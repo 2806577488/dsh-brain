@@ -176,9 +176,9 @@ try {
   const liveCtx = boot({ dir: path.join(ROOT, 'live') })
   const memory = liveCtx.get('brainMemory')
   const handle = memory.handle()
-  check('schema 11：两表 + 索引 + 版本号', () => {
-    assert.equal(handle.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()?.value, '11')
-    assert.equal(handle.prepare('PRAGMA user_version').get()?.user_version, 11)
+  check('schema 13：两表 + 索引 + 版本号', () => {
+    assert.equal(handle.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()?.value, '13')
+    assert.equal(handle.prepare('PRAGMA user_version').get()?.user_version, 13)
     const tables = handle.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((row) => row.name)
     assert.ok(tables.includes('user_competence'))
     assert.ok(tables.includes('guardrail_log'))

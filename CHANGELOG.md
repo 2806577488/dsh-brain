@@ -1,5 +1,57 @@
 # 变更记录
 
+## v2.3.7 — 边界清理 + access shadow + P2 即时体验（schema 11 → 12 → 13）
+
+> 设计：[`docs/DESIGN-mind-loop-v0.7.md`](docs/DESIGN-mind-loop-v0.7.md) §5（access）、§6（体验）、
+> [`docs/DESIGN-wenyou-boundary.md`](docs/DESIGN-wenyou-boundary.md) §4（narrative 列处置）、
+> [`docs/DESIGN-access-shadow.md`](docs/DESIGN-access-shadow.md)。
+> 手机端迁移：[`docs/MIGRATION-v2.3.7.md`](docs/MIGRATION-v2.3.7.md)
+
+三步（单项可独立回退）：
+
+### 一、删除 v2.3.5 的中性 narrative 列（schema 12）
+
+- 删列：`memory_turns.narrative`、`memory_facts.narrative`、`memory_episodes.narrative`、
+  `session_character.narrative_level`（`ALTER TABLE … DROP COLUMN`，等价重建表且保留全部数据/索引/约束；
+  事务 + 幂等 + 失败不阻塞打开，日志 `schema-migrated {from:10,to:12,dropped}`）。
+- 代码清理：写入不再带 narrative、读取不再按 narrative 过滤、`narrativeOf/setNarrative` 与
+  `/brain narrative` 命令移除、`includeNarrative` 参数移除（旧调用不报错，等于普通检索）。
+- `narrative` 语义归 App 侧文游插件（brain 已无该列）；`isolation.test` 改为断言"列已不存在"，
+  并新增 schema 11→12 删列迁移（旧数据/角色绑定保留）。
+
+### 二、access shadow 接线（schema 不变）
+
+- 配置 `accessScoring: 'legacy' | 'shadow' | 'active'`（**默认 `shadow`**），
+  进 `DEFAULT_CONTEXT_CONFIG` / `normalizeContextConfig`（非法值回落 `shadow`）/ `cordis.patch.yml`。
+- 用已存在的 `src/access.js`：对**本轮已选中的** episodes/facts/turns 计算 access 分项
+  （rec/rel/imp/goal/mood/inh + 曝光惩罚 + learnedTerm），写 `access-shadow` 日志
+  （`mode/reordered/items[{id,kind,legacy,access,final,exposure,ageDays}]/compare{w…}/wouldDrop/quotas/ms`），
+  **shadow 不改注入内容/顺序/配额**；`exposure` 走新只读接口 `brainMemory.recallExposure(ids)`
+  （读 `recall_item_stats.injected`），拿不到时标 `exposureAvailable:false` 并按 0 计算。
+- `active`：用 access 分数替换旧排序（配额上限仍是 §5.3 的 `recallLimit/factLimit/turnRecallLimit`），
+  可随时改回 `shadow`/`legacy` 回退（零数据成本）。
+- 测试：`test/access-shadow.test.mjs`（13 条：shadow 不改输出、stats/log 形状、exposure 可用/缺失、
+  active 换序与回退、配额、quotaPick 集成）。
+
+### 三、P2 即时体验 X / felt（schema 13）
+
+- 新表 `experience(id, character_id, session_id, turn, label, intensity, at)`；
+  `memory_episodes` 加 `felt` JSON 列（快照）。
+- `src/felt.js`：7 标签（拿不准/被顶/被认可/好奇/疲惫/平静/说不上来）+ **固定判定顺序**、
+  每轮最多 2 个、多标签冲突→说不上来、平静时不描写情绪；反编造只做 prompt 软约束 + 可观测。
+- 注入（**opt-in**）：`feltEnabled` 默认 **false**；开启后加一行
+  `【即时】当前感受：<标签>（只说这些，不新增情绪词；没把握就说没把握，别猜）`（预算内）。
+- 元认知只保留已有两条（`conf<0.4` → "没把握"、`inferred` → "猜的"），**不新增 access 版**。
+- 稀疏落库：每轮最多 2 行、按角色、同会话同 turn 幂等；消化 episode 时存 felt 快照。
+- 测试：`test/felt.test.mjs`（17 条：词表/顺序、各标签命中、上限、冲突、平静、注入格式、
+  元认知、schema 13、稀疏落库、episode 快照、开关关闭零影响）。
+
+**版本**：`package.json` → `2.3.7`；README / DETAIL / test/README 同步；新增 `docs/MIGRATION-v2.3.7.md`；
+`DESIGN-mind-loop-v0.7.md` §8/§9 的对应行标成已做/部分。
+
+**没做**：P1 的抑制表/配额细化/goal 目标栈、P2 的每角色 persona 合并；`accessScoring` 的
+shadow→active 切换判据（重叠率统计）不在本版（默认不改排序）；felt 词表不开放自定义。
+
 ## v2.3.6 — 心智回路 P0.6：能力档案 K + 三级护栏（schema 10 → 11）
 
 > 设计：[`docs/DESIGN-mind-loop-v0.7.md`](docs/DESIGN-mind-loop-v0.7.md) §2.4（能力/硬安全/三级护栏）、§8、§9-P0.6

@@ -15,18 +15,31 @@ $node = 'C:\Users\Administrator\.dsh\dsh-runtimes\dsh-next-primary-runtime\depen
 & $node test\scope.test.mjs       # 13 项：v2.3.2 事实作用域 + schema 6→7 迁移
 & $node test\case.test.mjs        # 12 项：v2.3.3 匿名病例（没有名字也能认人）
 & $node test\confidence.test.mjs  # 22 项：v2.3.4 置信度/来源/元认知/explain（P0a）
-& $node test\isolation.test.mjs   # 21 项：v2.3.5 角色隔离/U 层/narrative（P0.5, schema 10）
-& $node test\competence.test.mjs  # 24 项：v2.3.6 能力档案/三级护栏/日志（P0.6, schema 11）
-& $node test\access.test.mjs      # 26 项：P1 前置 access 打分/归一化/shadow（未接线）
+& $node test\isolation.test.mjs   # 20 项：v2.3.5 角色隔离/U 层（P0.5, schema 13；narrative 已删）
+& $node test\competence.test.mjs  # 24 项：v2.3.6 能力档案/三级护栏/日志（P0.6, schema 13）
+& $node test\access.test.mjs      # 26 项：P1 前置 access 打分/归一化/shadow（纯函数）
+& $node test\access-shadow.test.mjs # 13 项：v2.3.7 access shadow 接线（不改输出/active 换序/日志）
+& $node test\felt.test.mjs        # 17 项：v2.3.7 即时体验 felt（7 标签/顺序/注入/落库/开关）
 & $node test\mood-fix-check.mjs   # 情绪回归探针
 & $node tools\verify-learning.mjs # 召回自学习端到端
 ```
 
 全部跑完都是退出码 0（`e2e.mjs` 在 v2.3.1 修好了收尾的 EPERM）。
 
+## v2.3.7 回归（`test/access-shadow.test.mjs` + `test/felt.test.mjs` + `test/isolation.test.mjs`）
+
+- **narrative 删除（schema 12）**：四列已不存在；服务方法 `narrativeOf/setNarrative` 与
+  `/brain narrative` 命令移除；旧参数被忽略（不再过滤）；schema 11→12 删列迁移后旧数据/角色绑定完整。
+- **access shadow**：`accessScoring` 默认 `shadow`、非法值回落；shadow 注入与 legacy **逐字相同**；
+  stats/日志含每项 access/旧分/曝光/ageDays + compare/wouldDrop；`exposureAvailable` 缺失标记；
+  `active` 换排序且可回退、配额上限仍生效；`quotaPick` 集成。
+- **felt**：7 标签固定顺序、每轮最多 2 个、各命中条件/冲突/平静；注入行含"不新增情绪词"；
+  元认知只有"没把握/猜的"两条；schema 13（`experience` + `episode.felt`）；稀疏落库幂等；
+  `feltEnabled` 默认 false（零注入/零写表）、开启后注入并落库。
+
 ## v2.3.6 回归（`test/competence.test.mjs`）
 
-- schema 11：`user_competence` / `guardrail_log` 两表 + 索引；旧库幂等建表。
+- schema 13（v2.3.6 时是 11）：`user_competence` / `guardrail_log` 两表 + 索引；旧库幂等建表。
 - 证据：产出边际递减 `1−e^(−n/20)`、确认几轮接近上限、纠正单次即满权重（**纠正 > 确认**）、
   术语密度 +0.15（启发式）、回退单次 −0.30、"坚持"最多 +0.05；沉默不计分；
   `E = clamp(Σ,0,0.75)`；180 天半衰期。
@@ -42,18 +55,19 @@ $node = 'C:\Users\Administrator\.dsh\dsh-runtimes\dsh-next-primary-runtime\depen
 
 ## v2.3.5 回归（`test/isolation.test.mjs`）
 
-- schema 10：四张表补 `character_id`（turns/facts/episodes/entities）+ `narrative`（前三张），
-  新表 `session_character` / `user_profile`，按角色索引 4 条；旧库幂等迁移。
-- 默认会话角色 `self`、叙事态 `work`；单角色默认行为与 v2.3.4 逐字不变。
+- schema 13（v2.3.5 时是 10）：四张表补 `character_id`（turns/facts/episodes/entities），
+  新表 `session_character` / `user_profile`，按角色索引 4 条；旧库幂等迁移；
+  v2.3.5 的 `narrative` 列已删除（断言列不存在）。
+- 默认会话角色 `self`；单角色默认行为与 v2.3.4 逐字不变。
 - 角色隔离：A 会话写的事实/轮次/情节/实体（含匿名病例）B 角色读不到；A 自己读得到；
   切换角色后同一会话读新角色（旧角色数据不可见，切回来又能读到）；焦点不跨角色继承。
 - U 层：白名单字段 + 非法字段拒绝；安全字段强制 `safety/pinned/shareable=1` 且**不被预算挤掉**；
   `shareable=0` 的字段不注入；U 对所有角色共享（设备级）。
-- narrative：`simulation` 写入的轮次/事实在 work 态读不到，`includeNarrative:true` 能回溯；
-  切回 work 后新写入恢复可读。
-- 迁移 9→10：旧 `global` 事实 → `character/self`；`profile.user_name` → U 层 `name`（inferred）。
-- 命令：`/brain character`、`/brain character set <id>`、`/brain narrative on|off`、
-  `/brain user`、`/brain user set …`（形状 + 白名单报错）。
+- narrative：v2.3.7 起列已不存在——服务方法 `narrativeOf/setNarrative` 移除、旧参数被忽略
+  （不再过滤，等同普通检索）；旧库 11→12 删列迁移后数据/角色绑定完整。
+- 迁移 9→12：旧 `global` 事实 → `character/self`；`profile.user_name` → U 层 `name`（inferred）。
+- 命令：`/brain character`、`/brain character set <id>`、`/brain user`、`/brain user set …`
+  （形状 + 白名单报错）；`/brain narrative` 已移除（返回用法错误）。
 
 ## v2.3.4 回归（`test/confidence.test.mjs`）
 

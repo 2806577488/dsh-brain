@@ -25,7 +25,7 @@ import { classifyTextOrigin } from './roles.js'
 import { readJsonFile, stampNow } from './store.js'
 
 /** 当前 schema 版本（`meta.schema_version`，同时写 `PRAGMA user_version`）。 */
-export const SCHEMA_VERSION = 11
+export const SCHEMA_VERSION = 13
 
 /** 召回学习：全局特征权重的初始行（v2.1.0）。 */
 export const RECALL_FEATURES = Object.freeze(['relevance', 'salience', 'recency', 'topic', 'affection'])
@@ -52,6 +52,9 @@ export const FACT_SCOPE_KINDS = Object.freeze(['global', 'session', 'entity', 'c
  *
  * v2.3.5（心智回路 P0.5）：加 `character_id`（默认 `'self'`，单角色行为不变）与
  * `narrative`（1 = 叙事态写入；工作检索默认不读）。旧库靠 `ensureColumn` 幂等补列。
+ *
+ * v2.3.7：上述中性 `narrative` 列已**删除**（按 `DESIGN-wenyou-boundary.md` §4：语义归 App 侧文游插件，
+ * brain 不再保留标记列；v2.3.5/v2.3.6 的列由 schema 12 迁移删除）。
  */
 const MEMORY_FACTS_SQL = `CREATE TABLE IF NOT EXISTS memory_facts (
      id TEXT PRIMARY KEY,
@@ -70,7 +73,6 @@ const MEMORY_FACTS_SQL = `CREATE TABLE IF NOT EXISTS memory_facts (
      n_plus INTEGER NOT NULL DEFAULT 0,
      n_minus INTEGER NOT NULL DEFAULT 0,
      character_id TEXT NOT NULL DEFAULT 'self',
-     narrative INTEGER NOT NULL DEFAULT 0,
      UNIQUE(side, scope_kind, scope_id, norm)
    )`
 
@@ -95,7 +97,6 @@ const SCHEMA_SQL = [
      model TEXT,
      origin TEXT,
      character_id TEXT NOT NULL DEFAULT 'self',
-     narrative INTEGER NOT NULL DEFAULT 0,
      UNIQUE(session_id, seq)
    )`,
   // v2.1.0：系统/工具事件隔离（永不进 user 侧、不参与「你以前说过」召回）。
@@ -174,8 +175,7 @@ const SCHEMA_SQL = [
      salience REAL NOT NULL DEFAULT 0.5,
      terms TEXT NOT NULL DEFAULT '',
      created_at TEXT NOT NULL,
-     character_id TEXT NOT NULL DEFAULT 'self',
-     narrative INTEGER NOT NULL DEFAULT 0
+     character_id TEXT NOT NULL DEFAULT 'self'
    )`,
   // 归档记录：把哪些轮次从当前会话 surface 换成了标记（原文仍在 memory_turns）。
   `CREATE TABLE IF NOT EXISTS memory_archives (
@@ -305,7 +305,6 @@ const SCHEMA_SQL = [
      session_id TEXT PRIMARY KEY,
      character_id TEXT NOT NULL DEFAULT 'self',
      owner_id TEXT,
-     narrative_level TEXT NOT NULL DEFAULT 'work',
      updated_at TEXT NOT NULL
    )`,
   // v2.3.5（心智回路 P0.5）：U 层（设备级用户档案，跨角色共享，仅白名单字段）。
@@ -342,6 +341,16 @@ const SCHEMA_SQL = [
      hard_checks TEXT,
      action TEXT,
      at TEXT
+   )`,
+  // v2.3.7（P2 即时体验 X）：每轮稀疏标签（最多 2 个），episode 存聚合快照（`memory_episodes.felt`）。
+  `CREATE TABLE IF NOT EXISTS experience (
+     id TEXT PRIMARY KEY,
+     character_id TEXT NOT NULL DEFAULT 'self',
+     session_id TEXT,
+     turn INTEGER,
+     label TEXT NOT NULL,
+     intensity REAL NOT NULL DEFAULT 0.5,
+     at TEXT NOT NULL
    )`,
 ]
 
@@ -386,6 +395,9 @@ const INDEX_SQL = [
   // v2.3.6（P0.6）：护栏日志按时间/会话回放。
   'CREATE INDEX IF NOT EXISTS idx_guardrail_log_at ON guardrail_log(at DESC)',
   'CREATE INDEX IF NOT EXISTS idx_guardrail_log_session ON guardrail_log(session_id, at DESC)',
+  // v2.3.7（P2）：即时体验按角色/会话回看。
+  'CREATE INDEX IF NOT EXISTS idx_experience_character ON experience(character_id, at DESC)',
+  'CREATE INDEX IF NOT EXISTS idx_experience_session ON experience(session_id, at DESC)',
 ]
 
 /** 旧版本（v1.0.0）在同一目录写的 JSON 文件。 */
@@ -446,15 +458,16 @@ function ensureSchema(db, meta) {
   ensureColumn(db, 'memory_facts', 'source_kind', "source_kind TEXT NOT NULL DEFAULT 'consolidated'")
   ensureColumn(db, 'memory_facts', 'n_plus', 'n_plus INTEGER NOT NULL DEFAULT 0')
   ensureColumn(db, 'memory_facts', 'n_minus', 'n_minus INTEGER NOT NULL DEFAULT 0')
-  // v2.3.5（P0.5）：角色隔离 + narrative 标记。旧库幂等补列，
-  // 旧数据 character_id='self'、narrative=0（单角色行为逐字不变）。
+  // v2.3.5（P0.5）：角色隔离。旧库幂等补列，旧数据 character_id='self'（单角色行为逐字不变）。
   ensureColumn(db, 'memory_turns', 'character_id', "character_id TEXT NOT NULL DEFAULT 'self'")
-  ensureColumn(db, 'memory_turns', 'narrative', 'narrative INTEGER NOT NULL DEFAULT 0')
   ensureColumn(db, 'memory_facts', 'character_id', "character_id TEXT NOT NULL DEFAULT 'self'")
-  ensureColumn(db, 'memory_facts', 'narrative', 'narrative INTEGER NOT NULL DEFAULT 0')
   ensureColumn(db, 'memory_episodes', 'character_id', "character_id TEXT NOT NULL DEFAULT 'self'")
-  ensureColumn(db, 'memory_episodes', 'narrative', 'narrative INTEGER NOT NULL DEFAULT 0')
   ensureColumn(db, 'entities', 'character_id', "character_id TEXT NOT NULL DEFAULT 'self'")
+  // v2.3.7（schema 12）：删除 v2.3.5 的中性 narrative 标记列（语义归 App 文游插件，brain 不再保留）。
+  // 先删列再建索引：删列用 `ALTER TABLE … DROP COLUMN`（SQLite 3.35+；等价于重建表且保留数据/约束）。
+  dropNarrativeColumns(db, meta.log)
+  // v2.3.7（schema 13）：episode 存 felt 快照（JSON；旧库幂等补列）。
+  ensureColumn(db, 'memory_episodes', 'felt', 'felt TEXT')
   // 索引在补列之后创建：v2.3.5 的角色索引引用了上面才补出来的 `character_id`。
   applySql(db, INDEX_SQL)
   // v2.1.0：召回特征权重初始化（幂等；只补缺的行）。
@@ -476,8 +489,7 @@ function ensureSchema(db, meta) {
   }
 }
 
-/** 初始化召回特征权重行（v2.1.0；供打开时与 reset 后重建调用）。 */
-export function seedRecallFeatures(db) {
+/** 初始化召回特征权重行（v2.1.0；供打开时与 reset 后重建调用）。 */export function seedRecallFeatures(db) {
   try {
     const statement = db.prepare(
       'INSERT OR IGNORE INTO recall_feature_weights(feature, weight, updated_at) VALUES(?, 1, ?)',
@@ -542,6 +554,55 @@ function migrateCharacterSchema(db, log) {
   }
   log?.('schema-migrated', { from: existing, to: 10, globalFacts, userName })
   return true
+}
+
+/**
+ * v2.3.7（schema 12）：删除 v2.3.5 的**中性** narrative 标记列。
+ *
+ * 背景：`DESIGN-wenyou-boundary.md` §4 决定 brain 不再保留叙事标记（语义归 App 侧文游插件）。
+ * 删列用 `ALTER TABLE … DROP COLUMN`（SQLite 3.35+）：它会保留全部数据、其它列、UNIQUE 约束，
+ * 等价于重建表；配合幂等检查，重复打开不会出错。失败只记日志、不阻塞打开（版本号照写，
+ * 下次打开会再试——列还在也不影响旧代码，因为新代码完全不读它）。
+ *
+ * 删除目标：`memory_turns.narrative`、`memory_facts.narrative`、`memory_episodes.narrative`、
+ * `session_character.narrative_level`。
+ *
+ * @returns {boolean} 是否真的删了至少一列。
+ */
+function dropNarrativeColumns(db, log) {
+  const targets = [
+    ['memory_turns', 'narrative'],
+    ['memory_facts', 'narrative'],
+    ['memory_episodes', 'narrative'],
+    ['session_character', 'narrative_level'],
+  ]
+  const dropped = []
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    for (const [table, column] of targets) {
+      let columns
+      try {
+        columns = db.prepare(`PRAGMA table_info(${table})`).all()
+      } catch {
+        continue
+      }
+      if (!Array.isArray(columns) || columns.length === 0) continue
+      if (!columns.some((item) => item.name === column)) continue
+      db.exec(`ALTER TABLE ${table} DROP COLUMN ${column}`)
+      dropped.push(`${table}.${column}`)
+    }
+    db.exec('COMMIT')
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK')
+    } catch {
+      /* 回滚失败保留原错误 */
+    }
+    log?.('schema-migrate-failed', { from: 10, to: 12, step: 'drop-narrative', dropped, message: error?.message ?? String(error) })
+    return false
+  }
+  if (dropped.length > 0) log?.('schema-migrated', { from: 10, to: 12, dropped })
+  return dropped.length > 0
 }
 
 /**

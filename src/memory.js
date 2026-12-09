@@ -68,25 +68,6 @@ function scopeKeyOf(scopeKind, scopeId) {
 /** v2.3.5（心智回路 P0.5）：默认单角色。基线（桌面端单用户）始终用 `'self'`；App 传真实角色卡 id。 */
 export const DEFAULT_CHARACTER_ID = 'self'
 
-/** 叙事态取值：`work`（工作）/ `simulation`（叙事/演绎）。 */
-export const NARRATIVE_LEVELS = Object.freeze(['work', 'simulation'])
-
-/** 归一化叙事态（未知值一律当 work）。 */
-export function normalizeNarrativeLevel(level) {
-  return NARRATIVE_LEVELS.includes(level) ? level : 'work'
-}
-
-/**
- * v2.3.5：检索时是否排除 `narrative=1` 的条目。
- *
- * 默认（工作态）排除叙事内容，避免"演完戏回工作"被剧情污染；
- * `narrativeLevel: 'simulation'` 或显式 `includeNarrative: true` 时包含（测试/回溯用）。
- */
-export function shouldExcludeNarrative(options) {
-  if (options?.includeNarrative === true) return false
-  return normalizeNarrativeLevel(options?.narrativeLevel) !== 'simulation'
-}
-
 /**
  * v2.3.5：U 层（设备级用户档案）白名单字段。
  * **只收身份 + 安全**，不收偏好/习惯/关系（那些属于角色级 R 层）。
@@ -549,9 +530,8 @@ function rowToFact(row) {
     nPlus,
     nMinus,
     conf: factConfidence(nPlus, nMinus),
-    // v2.3.5（P0.5）：角色隔离 + narrative 标记。
+    // v2.3.5（P0.5）：角色隔离。
     characterId: typeof row.character_id === 'string' && row.character_id.length > 0 ? row.character_id : DEFAULT_CHARACTER_ID,
-    narrative: Number(row.narrative) || 0,
   }
 }
 
@@ -574,9 +554,8 @@ function rowToTurn(row) {
     archiveId: typeof row.archive_id === 'string' ? row.archive_id : null,
     // v2.1.0：user | assistant | system | unknown（旧库未清洗时按 user 兜底）。
     origin: typeof row.origin === 'string' && row.origin.length > 0 ? row.origin : 'user',
-    // v2.3.5（P0.5）：角色 + narrative 标记（旧库缺列时按 self / 0 兜底）。
+    // v2.3.5（P0.5）：角色（旧库缺列时按 self 兜底）。
     characterId: typeof row.character_id === 'string' && row.character_id.length > 0 ? row.character_id : DEFAULT_CHARACTER_ID,
-    narrative: Number(row.narrative) || 0,
   }
 }
 
@@ -595,6 +574,13 @@ function rowToEpisode(row) {
   } catch {
     mood = null
   }
+  // v2.3.7（P2）：felt 快照（旧库缺列时按 null）。
+  let felt = null
+  try {
+    felt = row.felt ? JSON.parse(row.felt) : null
+  } catch {
+    felt = null
+  }
   return {
     id: row.id,
     sessionId: row.session_id,
@@ -602,12 +588,12 @@ function rowToEpisode(row) {
     summary: row.summary,
     turnIds,
     mood,
+    felt,
     salience: Number(row.salience) || 0.5,
     terms: typeof row.terms === 'string' ? row.terms : '',
     createdAt: row.created_at,
-    // v2.3.5（P0.5）：角色 + narrative 标记（旧库缺列时按 self / 0 兜底）。
+    // v2.3.5（P0.5）：角色（旧库缺列时按 self 兜底）。
     characterId: typeof row.character_id === 'string' && row.character_id.length > 0 ? row.character_id : DEFAULT_CHARACTER_ID,
-    narrative: Number(row.narrative) || 0,
   }
 }
 
@@ -750,7 +736,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
   }
 
   // -------------------------------------------------------------------------
-  // v2.3.5（P0.5）：会话 → 角色绑定 + narrative 态
+  // v2.3.5（P0.5）：会话 → 角色绑定
   // -------------------------------------------------------------------------
 
   /** 会话绑定行（没有返回 undefined）。 */
@@ -766,20 +752,14 @@ export function createMemoryService({ ctx, config, log, dir }) {
     return typeof row?.character_id === 'string' && row.character_id.length > 0 ? row.character_id : DEFAULT_CHARACTER_ID
   }
 
-  /** 这个会话的叙事态（默认 `'work'`）。 */
-  function narrativeOf(sessionId) {
-    const row = sessionCharacterRow(sessionId)
-    return normalizeNarrativeLevel(row?.narrative_level)
-  }
-
   /**
    * 显式切换会话绑定的角色（切角色 = 换一个人，必须由用户触发）。
    * 不动任何旧角色的记忆：旧数据留在旧 character_id 下，新角色读不到。
    *
    * @param {string} sessionId 会话 id。
    * @param {string} characterId 角色 id（空串回落 `'self'`）。
-   * @param {{ownerId?: string, narrativeLevel?: 'work'|'simulation'}} [options]
-   * @returns {{sessionId: string, characterId: string, ownerId: string|null, narrativeLevel: string}|null}
+   * @param {{ownerId?: string}} [options]
+   * @returns {{sessionId: string, characterId: string, ownerId: string|null}|null}
    */
   function setCharacter(sessionId, characterId, options = {}) {
     const key = String(sessionId ?? '').trim()
@@ -793,29 +773,16 @@ export function createMemoryService({ ctx, config, log, dir }) {
         : typeof existing?.owner_id === 'string' && existing.owner_id.length > 0
           ? existing.owner_id
           : null
-    const level =
-      options?.narrativeLevel === undefined
-        ? normalizeNarrativeLevel(existing?.narrative_level)
-        : normalizeNarrativeLevel(options.narrativeLevel)
     const at = new Date().toISOString()
     handle
       .prepare(
-        `INSERT INTO session_character(session_id, character_id, owner_id, narrative_level, updated_at) VALUES(?, ?, ?, ?, ?)
+        `INSERT INTO session_character(session_id, character_id, owner_id, updated_at) VALUES(?, ?, ?, ?)
          ON CONFLICT(session_id) DO UPDATE SET character_id = excluded.character_id, owner_id = excluded.owner_id,
-           narrative_level = excluded.narrative_level, updated_at = excluded.updated_at`,
+           updated_at = excluded.updated_at`,
       )
-      .run(key, next, ownerId, level, at)
-    log('session-character', { sessionId: key, characterId: next, narrativeLevel: level })
-    return { sessionId: key, characterId: next, ownerId, narrativeLevel: level }
-  }
-
-  /** 显式切换叙事态（`work` / `simulation`）。不动记忆，只影响"下一轮写入的 narrative 标记"与检索默认。 */
-  function setNarrative(sessionId, level) {
-    const key = String(sessionId ?? '').trim()
-    if (key.length === 0) return null
-    const next = normalizeNarrativeLevel(level)
-    const current = characterOf(key)
-    return setCharacter(key, current, { narrativeLevel: next })
+      .run(key, next, ownerId, at)
+    log('session-character', { sessionId: key, characterId: next })
+    return { sessionId: key, characterId: next, ownerId }
   }
 
   // -------------------------------------------------------------------------
@@ -1117,6 +1084,90 @@ export function createMemoryService({ ctx, config, log, dir }) {
     }
   }
 
+  /**
+   * v2.3.7：只读曝光数据（`recall_item_stats.injected`），供 context 的 access shadow 使用。
+   *
+   * @param {string[]} ids 记忆 id（fact id / episode id / turn id 都可能）。
+   * @returns {{available: boolean, exposure: Record<string, number>}}
+   *   `available:false` 表示拿不到学习层/表（access 按 exposure=0 计算，日志会标出来）。
+   */
+  function recallExposure(ids) {
+    const list = [...new Set((Array.isArray(ids) ? ids : []).filter((id) => typeof id === 'string' && id.length > 0))].slice(0, 200)
+    if (handle === undefined || list.length === 0) return { available: false, exposure: {} }
+    try {
+      const placeholders = list.map(() => '?').join(',')
+      const rows = handle
+        .prepare(`SELECT memory_id, injected FROM recall_item_stats WHERE memory_id IN (${placeholders})`)
+        .all(...list)
+      const exposure = {}
+      for (const row of rows) exposure[row.memory_id] = Number(row.injected) || 0
+      return { available: true, exposure }
+    } catch {
+      return { available: false, exposure: {} }
+    }
+  }
+
+  /**
+   * v2.3.7（P2 即时体验 X）：记录一轮的 felt 标签（最多 2 个；同会话同 turn 幂等）。
+   *
+   * @param {{sessionId?: string, turn?: number, labels?: Array<{label: string, intensity?: number}>, at?: string}} input
+   * @returns {{inserted: number, ids: string[], characterId?: string}}
+   */
+  function recordExperience(input = {}) {
+    if (handle === undefined) return { inserted: 0, ids: [] }
+    const sessionId = typeof input.sessionId === 'string' && input.sessionId.length > 0 ? input.sessionId : null
+    const turn = Number.isFinite(Number(input.turn)) ? Math.round(Number(input.turn)) : null
+    const labels = Array.isArray(input.labels)
+      ? input.labels.filter((item) => item && typeof item.label === 'string' && item.label.length > 0).slice(0, 2)
+      : []
+    if (labels.length === 0) return { inserted: 0, ids: [] }
+    // 幂等：同一会话同一 turn 只记一次（sectionText 一轮可能被调用多次）。
+    if (turn !== null && sessionId !== null) {
+      const exists = handle
+        .prepare('SELECT 1 AS ok FROM experience WHERE session_id = ? AND turn = ? LIMIT 1')
+        .get(sessionId, turn)
+      if (exists !== undefined) return { inserted: 0, ids: [] }
+    }
+    const characterId = characterOf(sessionId)
+    const at = typeof input.at === 'string' && Number.isFinite(Date.parse(input.at)) ? input.at : new Date().toISOString()
+    const ids = []
+    for (const item of labels) {
+      const id = shortId('xp')
+      handle
+        .prepare(
+          'INSERT OR IGNORE INTO experience(id, character_id, session_id, turn, label, intensity, at) VALUES(?, ?, ?, ?, ?, ?, ?)',
+        )
+        .run(id, characterId, sessionId, turn, item.label, clamp01(item.intensity, 0.3), at)
+      ids.push(id)
+    }
+    return { inserted: ids.length, ids, characterId, at }
+  }
+
+  /** 最近的即时体验标签（新→旧；`{characterId}` 只看某角色）。 */
+  function recentExperience(limit = 10, options = {}) {
+    if (handle === undefined || limit <= 0) return []
+    const where = []
+    const params = []
+    if (typeof options?.characterId === 'string' && options.characterId.length > 0) {
+      where.push('character_id = ?')
+      params.push(options.characterId)
+    }
+    return handle
+      .prepare(
+        `SELECT * FROM experience ${where.length > 0 ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY at DESC, rowid DESC LIMIT ?`,
+      )
+      .all(...params, Math.min(100, Math.max(1, Number(limit) || 10)))
+      .map((row) => ({
+        id: row.id,
+        characterId: row.character_id,
+        sessionId: row.session_id,
+        turn: row.turn,
+        label: row.label,
+        intensity: Number(row.intensity) || 0.3,
+        at: row.at,
+      }))
+  }
+
   function init() {
     handle = acquireDatabase({ dbFile, dataDir: dir, log })
     // v2.1.0：召回自学习仓库（共用同一连接；enabled=false 时所有写入都是 no-op）。
@@ -1300,9 +1351,8 @@ export function createMemoryService({ ctx, config, log, dir }) {
       turn: Number.isFinite(turn.turn) ? Math.round(turn.turn) : null,
       origin: turn.origin === 'system' ? 'system' : turn.origin === 'assistant' ? 'assistant' : 'user',
     }
-    // v2.3.5（P0.5）：写入时从会话绑定取角色；叙事态来自会话的 narrative_level。
+    // v2.3.5（P0.5）：写入时从会话绑定取角色。
     const characterId = characterOf(entry.sessionId)
-    const narrative = narrativeOf(entry.sessionId) === 'simulation' ? 1 : 0
     let inserted = 0
     let evicted = 0
     handle.transaction(() => {
@@ -1310,8 +1360,8 @@ export function createMemoryService({ ctx, config, log, dir }) {
         // 无 seq 的轮次（手工写入）不做 UNIQUE 幂等，直接插入。
         const result = handle
           .prepare(
-            `INSERT INTO memory_turns(id, session_id, seq, turn, at, user_text, assistant_text, mood, provider, model, origin, character_id, narrative)
-             VALUES(?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO memory_turns(id, session_id, seq, turn, at, user_text, assistant_text, mood, provider, model, origin, character_id)
+             VALUES(?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .run(
             entry.id,
@@ -1325,14 +1375,13 @@ export function createMemoryService({ ctx, config, log, dir }) {
             null,
             entry.origin,
             characterId,
-            narrative,
           )
         inserted = Number(result.changes) || 0
       } else {
         const result = handle
           .prepare(
-            `INSERT OR IGNORE INTO memory_turns(id, session_id, seq, turn, at, user_text, assistant_text, mood, provider, model, origin, character_id, narrative)
-             VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT OR IGNORE INTO memory_turns(id, session_id, seq, turn, at, user_text, assistant_text, mood, provider, model, origin, character_id)
+             VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .run(
             entry.id,
@@ -1347,7 +1396,6 @@ export function createMemoryService({ ctx, config, log, dir }) {
             null,
             entry.origin,
             characterId,
-            narrative,
           )
         inserted = Number(result.changes) || 0
       }
@@ -1371,7 +1419,6 @@ export function createMemoryService({ ctx, config, log, dir }) {
           scopeKind: 'character',
           scopeId: characterId,
           characterId,
-          narrative,
         })
       } else {
         handle
@@ -1411,7 +1458,6 @@ export function createMemoryService({ ctx, config, log, dir }) {
         seq: entry.seq,
         evicted,
         characterId,
-        narrative,
       })
     }
     return { entry: inserted > 0 ? entry : undefined, evicted, turns: counts().turns, inserted }
@@ -1482,11 +1528,10 @@ export function createMemoryService({ ctx, config, log, dir }) {
     const sourceKind = normalizeFactSource(fact.sourceKind)
     const characterId =
       typeof fact.characterId === 'string' && fact.characterId.length > 0 ? fact.characterId : DEFAULT_CHARACTER_ID
-    const narrative = Number(fact.narrative) ? 1 : 0
     const result = handle
       .prepare(
-        `INSERT OR IGNORE INTO memory_facts(id, side, text, norm, kind, weight, hits, created_at, last_seen_at, scope_kind, scope_id, source_session, source_kind, n_plus, n_minus, character_id, narrative)
-         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT OR IGNORE INTO memory_facts(id, side, text, norm, kind, weight, hits, created_at, last_seen_at, scope_kind, scope_id, source_session, source_kind, n_plus, n_minus, character_id)
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         fact.id,
@@ -1505,7 +1550,6 @@ export function createMemoryService({ ctx, config, log, dir }) {
         Number.isFinite(Number(fact.nPlus)) ? Math.max(0, Math.round(Number(fact.nPlus))) : 0,
         Number.isFinite(Number(fact.nMinus)) ? Math.max(0, Math.round(Number(fact.nMinus))) : 0,
         characterId,
-        narrative,
       )
     return (Number(result.changes) || 0) > 0
   }
@@ -1555,12 +1599,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
     const pool = hasScope ? facts(side, { characterId: currentCharacter }) : facts(side)
     if (scope?.filterEnabled === false) return selectFacts(pool, query, limit)
     const effectiveScope = hasScope ? { ...scope, characterId: currentCharacter } : undefined
-    const visible = pool.filter(
-      (fact) =>
-        factVisibleInScope(fact, effectiveScope) &&
-        // v2.3.5：工作态默认不注入叙事态（narrative=1）的事实。
-        !(shouldExcludeNarrative(scope) && Number(fact.narrative) === 1),
-    )
+    const visible = pool.filter((fact) => factVisibleInScope(fact, effectiveScope))
     return selectFacts(visible, query, limit)
   }
 
@@ -1602,14 +1641,13 @@ export function createMemoryService({ ctx, config, log, dir }) {
       // v2.3.4：来源种类。默认 `consolidated`（旧数据/兜底），写入方显式给 user_said / inferred。
       // 合并到已有事实时**保留原有来源与计数**（不从 user_said 降级成 inferred，也不重置用户的确认）。
       const sourceKind = normalizeFactSource(item?.sourceKind ?? options.sourceKind)
-      // v2.3.5：角色隔离 + narrative 标记（默认单角色 'self' / 非叙事）。
+      // v2.3.5：角色隔离（默认单角色 'self'）。
       const characterId =
         typeof item?.characterId === 'string' && item.characterId.length > 0
           ? item.characterId
           : typeof options.characterId === 'string' && options.characterId.length > 0
             ? options.characterId
             : DEFAULT_CHARACTER_ID
-      const narrative = Number(item?.narrative ?? options.narrative) ? 1 : 0
       const key = scopeKeyOf(scope.scopeKind, scope.scopeId)
       const match = rows.find(
         (row) =>
@@ -1646,7 +1684,6 @@ export function createMemoryService({ ctx, config, log, dir }) {
         nPlus: 0,
         nMinus: 0,
         characterId,
-        narrative,
       }
       if (!insertFactRow(fact)) {
         // UNIQUE(side, scope_kind, scope_id, norm) 忽略：同一作用域里已有归一化相同的一条，
@@ -1710,7 +1747,6 @@ export function createMemoryService({ ctx, config, log, dir }) {
       sourceSession: input?.sourceSession,
       sourceKind: normalizeFactSource(input?.sourceKind ?? 'user_said'),
       characterId,
-      narrative: Number(input?.narrative) ? 1 : 0,
     })
     const userName = extractUserName(text)
     if (side === 'user' && userName) setMeta(handle, 'profile.user_name', userName)
@@ -1842,8 +1878,8 @@ export function createMemoryService({ ctx, config, log, dir }) {
   /**
    * 上一轮文本（给上下文层算相关度）。
    * @param {number} limit 条数。
-   * @param {{characterId?: string, narrativeLevel?: string, includeNarrative?: boolean}} [options]
-   *   v2.3.5：按角色 / narrative 过滤（不传 = 旧行为，全角色）。
+   * @param {{characterId?: string}} [options]
+   *   v2.3.5：按角色过滤（不传 = 旧行为，全角色）。
    */
   function recentTurns(limit, options = {}) {
     if (limit <= 0) return []
@@ -1853,7 +1889,6 @@ export function createMemoryService({ ctx, config, log, dir }) {
       where.push('character_id = ?')
       params.push(options.characterId)
     }
-    if (shouldExcludeNarrative(options)) where.push('narrative = 0')
     const sql = `SELECT * FROM memory_turns ${where.length > 0 ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY rowid DESC LIMIT ?`
     return handle
       .prepare(sql)
@@ -1905,7 +1940,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
    *
    * @param {string} query 关键词/句子。
    * @param {{limit?: number, sessionId?: string, since?: string, until?: string,
-   *          characterId?: string, narrativeLevel?: string, includeNarrative?: boolean}} [options] 选项。
+   *          characterId?: string}} [options] 选项。
    * @returns {Array<object & {score: number}>}
    */
   function searchTurns(query, options = {}) {
@@ -1927,12 +1962,11 @@ export function createMemoryService({ ctx, config, log, dir }) {
       where.push('at <= ?')
       params.push(options.until)
     }
-    // v2.3.5：角色过滤 + narrative（都在打分之前）。
+    // v2.3.5：角色过滤（在打分之前）。
     if (typeof options.characterId === 'string' && options.characterId.length > 0) {
       where.push('character_id = ?')
       params.push(options.characterId)
     }
-    if (shouldExcludeNarrative(options)) where.push('narrative = 0')
     const sql = `SELECT * FROM memory_turns ${where.length > 0 ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY rowid DESC LIMIT 1000`
     const rows = handle.prepare(sql).all(...params).map(rowToTurn).reverse().filter((turn) => turn.origin !== 'system')
     const scored = []
@@ -2059,7 +2093,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
    *
    * @param {string} query 本轮用户输入。
    * @param {{limit?: number, recentTexts?: string, topicShiftEnabled?: boolean, now?: number, snippetChars?: number,
-   *          characterId?: string, narrativeLevel?: string, includeNarrative?: boolean}} [options]
+   *          characterId?: string}} [options]
    * @returns {Array<object & {score: number, relevance: number, topicOverlap: number, snippet: string}>}
    */
   function recallOriginals(query, options = {}) {
@@ -2073,14 +2107,13 @@ export function createMemoryService({ ctx, config, log, dir }) {
       .match(/[a-z0-9][a-z0-9_+.-]{1,23}/gu) ?? []
     const topicGrams =
       options.topicShiftEnabled === false ? new Set() : bigrams(normalizeFactText(options.recentTexts ?? ''))
-    // v2.3.5：角色过滤 + narrative（工作在打分之前，避免"别的角色/剧情"混进候选）。
+    // v2.3.5：角色过滤（在打分之前，避免别的角色混进候选）。
     const turnWhere = []
     const turnParams = []
     if (typeof options.characterId === 'string' && options.characterId.length > 0) {
       turnWhere.push('character_id = ?')
       turnParams.push(options.characterId)
     }
-    if (shouldExcludeNarrative(options)) turnWhere.push('narrative = 0')
     const rows = handle
       .prepare(
         `SELECT * FROM memory_turns ${turnWhere.length > 0 ? `WHERE ${turnWhere.join(' AND ')}` : ''} ORDER BY rowid DESC LIMIT 2000`,
@@ -2209,14 +2242,12 @@ export function createMemoryService({ ctx, config, log, dir }) {
     const at = typeof input?.at === 'string' ? input.at : new Date().toISOString()
     const summary = String(input?.summary ?? '').trim()
     if (summary.length === 0) return { inserted: 0, episodeId: null }
-    // v2.3.5（P0.5）：情节挂角色 + narrative 标记（调用方没给就按会话绑定推）。
+    // v2.3.5（P0.5）：情节挂角色（调用方没给就按会话绑定推）。
     const sessionId = typeof input?.sessionId === 'string' ? input.sessionId : null
     const characterId =
       typeof input?.characterId === 'string' && input.characterId.length > 0
         ? input.characterId
         : characterOf(sessionId)
-    const narrative =
-      input?.narrative === undefined ? (narrativeOf(sessionId) === 'simulation' ? 1 : 0) : Number(input.narrative) ? 1 : 0
     const entry = {
       id: typeof input?.id === 'string' && input.id.length > 0 ? input.id : shortId('ep'),
       sessionId,
@@ -2224,15 +2255,24 @@ export function createMemoryService({ ctx, config, log, dir }) {
       summary: summary.length <= 400 ? summary : `${summary.slice(0, 399)}…`,
       turnIds: Array.isArray(input?.turnIds) ? input.turnIds.filter((id) => typeof id === 'string') : [],
       mood: input?.mood ?? null,
+      // v2.3.7（P2）：felt 快照（调用方给数组或快照对象都行；没给就 null）。
+      felt: input?.felt ?? null,
       salience: clamp01(input?.salience, 0.5),
       terms: String(input?.terms ?? '').trim(),
       createdAt: typeof input?.createdAt === 'string' ? input.createdAt : new Date().toISOString(),
       characterId,
-      narrative,
     }
+    const feltJson =
+      entry.felt === null || entry.felt === undefined
+        ? null
+        : JSON.stringify(
+            Array.isArray(entry.felt)
+              ? { labels: entry.felt.slice(0, 2).map((item) => ({ label: item?.label ?? String(item), intensity: Number(item?.intensity) || 0.3 })), heuristic: true, at }
+              : entry.felt,
+          )
     const result = handle
       .prepare(
-        `INSERT OR IGNORE INTO memory_episodes(id, session_id, at, summary, turn_ids, mood, salience, terms, created_at, character_id, narrative)
+        `INSERT OR IGNORE INTO memory_episodes(id, session_id, at, summary, turn_ids, mood, salience, terms, created_at, character_id, felt)
          VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
@@ -2246,7 +2286,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
         entry.terms,
         entry.createdAt,
         entry.characterId,
-        entry.narrative,
+        feltJson,
       )
     if ((Number(result.changes) || 0) > 0) writeMarkdown()
     return { inserted: Number(result.changes) || 0, episodeId: entry.id }
@@ -2264,8 +2304,8 @@ export function createMemoryService({ ctx, config, log, dir }) {
   /**
    * 按相关度检索情节记忆（工作记忆召回用）。
    * @param {string} query 本轮输入。
-   * @param {{limit?: number, now?: number, characterId?: string, narrativeLevel?: string, includeNarrative?: boolean}} [options]
-   *   v2.3.5：按角色 / narrative 过滤（在打分之前）。
+   * @param {{limit?: number, now?: number, characterId?: string}} [options]
+   *   v2.3.5：按角色过滤（在打分之前）。
    * @returns {Array<object & {score: number}>} 按分数从高到低；相关度为 0 的不返回。
    */
   function recallEpisodes(query, options = {}) {
@@ -2281,7 +2321,6 @@ export function createMemoryService({ ctx, config, log, dir }) {
       episodeWhere.push('character_id = ?')
       episodeParams.push(options.characterId)
     }
-    if (shouldExcludeNarrative(options)) episodeWhere.push('narrative = 0')
     const rows = handle
       .prepare(
         `SELECT * FROM memory_episodes ${episodeWhere.length > 0 ? `WHERE ${episodeWhere.join(' AND ')}` : ''} ORDER BY at DESC, rowid DESC LIMIT 400`,
@@ -2509,7 +2548,6 @@ export function createMemoryService({ ctx, config, log, dir }) {
         if (sessionId.length > 0) sessions.add(sessionId)
         const characterId = characterOf(sessionId)
         characters.add(characterId)
-        const narrative = narrativeOf(sessionId) === 'simulation' ? 1 : 0
         // v2.3.4（P0a）：规则抽取 = 对话里明确说过的 → `user_said`。
         for (const fact of extractUserFacts(turn?.user ?? '')) {
           userIncoming.push({
@@ -2518,7 +2556,6 @@ export function createMemoryService({ ctx, config, log, dir }) {
             sourceSession: sessionId || null,
             sourceKind: 'user_said',
             characterId,
-            narrative,
           })
         }
         for (const fact of extractSelfFacts(turn?.assistant ?? '')) {
@@ -2528,13 +2565,11 @@ export function createMemoryService({ ctx, config, log, dir }) {
             sourceSession: sessionId || null,
             sourceKind: 'user_said',
             characterId,
-            narrative,
           })
         }
       }
       const llmCharacter = characters.size === 1 ? [...characters][0] : DEFAULT_CHARACTER_ID
       const llmSession = sessions.size === 1 ? [...sessions][0] : ''
-      const llmNarrative = llmSession.length > 0 && narrativeOf(llmSession) === 'simulation' ? 1 : 0
       const llmScope = (fact, side) =>
         side !== 'self' && !GLOBAL_FACT_KINDS.includes(fact.kind) && llmSession.length > 0
           ? { scopeKind: 'session', scopeId: llmSession }
@@ -2548,7 +2583,6 @@ export function createMemoryService({ ctx, config, log, dir }) {
           sourceSession: llmSourceSession,
           sourceKind: 'inferred',
           characterId: llmCharacter,
-          narrative: llmNarrative,
         })
       }
       for (const fact of llmFacts?.self ?? []) {
@@ -2558,7 +2592,6 @@ export function createMemoryService({ ctx, config, log, dir }) {
           sourceSession: llmSourceSession,
           sourceKind: 'inferred',
           characterId: llmCharacter,
-          narrative: llmNarrative,
         })
       }
       userResult = mergeIntoDb('user', userIncoming)
@@ -2776,6 +2809,8 @@ export function createMemoryService({ ctx, config, log, dir }) {
       handle.db.exec('DELETE FROM user_competence')
       handle.db.exec('DELETE FROM guardrail_log')
       handle.prepare("DELETE FROM meta WHERE key LIKE 'competence.%'").run()
+      // v2.3.7（P2）：即时体验标签同样属于记忆域。
+      handle.db.exec('DELETE FROM experience')
       // v2.3.1：召回自学习数据同样清空（learning.reset 会重建特征权重初始行）。
       handle.db.exec('DELETE FROM recall_item_stats')
       handle.db.exec('DELETE FROM recall_term_weights')
@@ -2949,11 +2984,14 @@ export function createMemoryService({ ctx, config, log, dir }) {
     characterRow() {
       return service.character()
     },
-    // v2.3.5（P0.5）：会话 → 角色绑定 / 叙事态。
+    // v2.3.5（P0.5）：会话 → 角色绑定。
     characterOf,
     setCharacter,
-    narrativeOf,
-    setNarrative,
+    // v2.3.7：access shadow 的只读曝光查询（recall_item_stats.injected）。
+    recallExposure,
+    // v2.3.7（P2 即时体验 X）：每轮稀疏标签 + 回看。
+    recordExperience,
+    recentExperience,
     // v2.3.5（P0.5）：U 层（设备级用户档案，只收白名单字段；自动抽取永远不写）。
     listUserProfile,
     upsertUserProfile,

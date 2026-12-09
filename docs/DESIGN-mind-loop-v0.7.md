@@ -134,7 +134,9 @@ learn(outcome, trace, character)   → Δaccess/Δconf/ΔM/ΔK + belief 修正�
 
 ## 5. 检索（v0.6 + B/V）
 
-- 前置过滤：character → narrative（work 默认排除）→ scope → 打分；过滤在打分之前。
+- 前置过滤：character → scope → 打分；过滤在打分之前。
+  （narrative 过滤随 v2.3.7 删除 brain 的 `narrative` 列一并移除；叙事态由 App 文游插件自有存储承担。）
+- access 接线（v2.3.7）：`accessScoring: legacy|shadow|active`，默认 `shadow`（只量不切，写 `access-shadow` 日志）。
 - **注入优先级**：`U pinned（安全） > 事实 S > 目标 G > 信念 B（叙事态）> 词汇 V 子集 > 体验 X`。
 - 信念只注入**与当前话题相关**的 top-k（≤3）；词汇只注入这些信念用到的词（≤8），不注入整张表。
 - belief 的 access 分项：`rel(B) + topic 命中 + anchor 命中（当前话题有同一物）+ 时效`；不做 ln(n) 恢复（belief 不因引用而强化，避免自我强化）。
@@ -170,7 +172,7 @@ learn(outcome, trace, character)   → Δaccess/Δconf/ΔM/ΔK + belief 修正�
 | 9 | P0a：facts + source_kind/n_plus/n_minus | ✅ v2.3.4 |
 | 10 | P0.5：character_id/narrative/session_character/user_profile | ✅ v2.3.5 |
 | **11** | P0.6：user_competence + guardrail_log + 分级护栏 | ✅ v2.3.6 |
-| 12 | P1/P2：goals/experience/confidence/inhibition/episode.felt | 待做 |
+| 12 | P1/P2：goals/experience/confidence/inhibition/episode.felt | 🟡 v2.3.7：`experience` + `episode.felt` 已做、删除 v2.3.5 的 `narrative` 列；`goals`/`confidence`/`inhibition` 未做 |
 | **13** | **P2.5：belief / vocabulary / character_objects + characters 列** | 待做 |
 
 服务方法（追加）：`brainMemory.beliefs(characterId, {topic, limit})`、`upsertBelief`、`supersedeBelief`、
@@ -187,8 +189,8 @@ learn(outcome, trace, character)   → Δaccess/Δconf/ΔM/ΔK + belief 修正�
 | P0.5 | 角色隔离/U 层/narrative | ✅ v2.3.5 |
 | **P0.6** | 能力档案 K + 三级护栏（硬安全不分级）+ 护栏日志 | ✅ v2.3.6 |
 | P0b | 确认/否定反馈 → conf ±（按角色） | 小 |
-| P1 | access（shadow→active）+ 配额 + 抑制 + supersession | 中 |
-| P2 | X + 投影表 + episode.felt + 每角色 persona 合并 | 中 |
+| P1 | access（shadow→active）+ 配额 + 抑制 + supersession | 🟡 v2.3.7：access shadow 接线 + `accessScoring` 开关（默认 shadow）+ 配额沿用；抑制/supersession 未做 |
+| P2 | X + 投影表 + episode.felt + 每角色 persona 合并 | 🟡 v2.3.7：X（felt）+ 投影表 + episode.felt 已做（opt-in）；persona 合并未做 |
 | **P2.5** | **信念 B + 词汇 V + 小齿评测集**（schema 13） | 中 |
 | P3 | G + 评估 | 大 |
 

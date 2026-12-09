@@ -194,6 +194,18 @@ export const DEFAULT_CONTEXT_CONFIG = Object.freeze({
   entityExtractMode: 'rule',
   /** 是否注册 /brain 命令。 */
   commandEnabled: true,
+  /**
+   * v2.3.7（P1 前置）：记忆召回排序用哪套分。
+   *   - `legacy`：完全走旧三套打分器（不计算 access）；
+   *   - `shadow`（默认）：**排序仍用旧分**，只额外算 access 并写 `access-shadow` 日志；
+   *   - `active`：用 access 分数替换旧排序（配额仍按 v0.7 §5.3），可随时回退 `shadow`/`legacy`。
+   */
+  accessScoring: 'shadow',
+  /**
+   * v2.3.7（P2 即时体验 X）：是否注入「【即时】当前感受：…（只说这些，不新增情绪词）」约束段。
+   * **默认 false（opt-in）**：关闭时零注入、零写表，行为与上一版完全一致。
+   */
+  feltEnabled: false,
   /** 诊断：每次 sectionText() 被调用时写 section-text 日志（默认关）。 */
   debugSection: false,
   /** 后台消化相关（详见 consolidator.js 的 DEFAULT_CONSOLIDATE_CONFIG）。 */
@@ -418,6 +430,10 @@ export function normalizeContextConfig(raw) {
         ? String(input.entityExtractMode).trim()
         : DEFAULT_CONTEXT_CONFIG.entityExtractMode,
       commandEnabled: booleanOr(input.commandEnabled, DEFAULT_CONTEXT_CONFIG.commandEnabled),
+      accessScoring: ['legacy', 'shadow', 'active'].includes(String(input.accessScoring ?? '').trim())
+        ? String(input.accessScoring).trim()
+        : DEFAULT_CONTEXT_CONFIG.accessScoring,
+      feltEnabled: booleanOr(input.feltEnabled, DEFAULT_CONTEXT_CONFIG.feltEnabled),
       debugSection: booleanOr(input.debugSection, DEFAULT_CONTEXT_CONFIG.debugSection),
       consolidateEnabled: booleanOr(input.consolidateEnabled, DEFAULT_CONTEXT_CONFIG.consolidateEnabled),
       consolidateEveryTurns: integerOr(
