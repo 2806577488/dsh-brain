@@ -10,6 +10,9 @@
  *
  * 硬依赖 `systemPrompt`（这是本层的输出目标）；`commands` 是可选依赖，用 `ctx.inject`
  * 等它可用再注册。三层数据用 `ctx.get()` 动态取，单独停某一层不会拖垮本层。
+ *
+ * v2.3.1：`enabled: false` 时整层真的不工作（不注段、不采集、不消化、不归档、不注册命令）；
+ * 兼容入口与 bundle 行同时挂载时不会重复 provide；命令注册保留 disposer，配置重载能重注册。
  */
 
 import { createArchiver } from '../archiver.js'
@@ -17,6 +20,7 @@ import { buildCommandDefinition, createContextService } from '../context.js'
 import { createConsolidator } from '../consolidator.js'
 import { normalizeContextConfig } from '../config.js'
 import { createLayerLog, resolveDataDir } from '../store.js'
+import { provideLayer, serviceExists } from './util.js'
 
 /** Loader 行 id 里的插件名。 */
 export const name = 'dsh-context'
@@ -35,12 +39,34 @@ export function apply(ctx, rawConfig) {
   const log = createLayerLog(dir, 'context')
   for (const warning of warnings) log('config-warning', { warning })
 
+  if (!config.enabled) {
+    log('layer-disabled', { layer: 'context' })
+    return
+  }
+  if (serviceExists(ctx, 'brainContext')) {
+    log('service-exists', { service: 'brainContext' })
+    return
+  }
+
   const service = createContextService({ ctx, config, log })
   const consolidator = createConsolidator({ ctx, config, log })
   const archiver = createArchiver({ ctx, config, log })
   service.attachConsolidator(consolidator)
   service.attachArchiver(archiver)
-  ctx.provide('brainContext', service)
+
+  if (!provideLayer(ctx, 'brainContext', service, log)) {
+    try {
+      consolidator.dispose()
+    } catch {
+      /* 静默 */
+    }
+    try {
+      archiver.dispose()
+    } catch {
+      /* 静默 */
+    }
+    return
+  }
 
   // 诊断：记录当前可用的模型路由。后台低频调用（角色/字段抽取/摘要）只能走这里；
   // 没有可用路由时就只能落到规则兜底，先把事实写进日志再谈修。
@@ -60,21 +86,19 @@ export function apply(ctx, rawConfig) {
     log('llm-routes-failed', { message: error?.message ?? String(error) })
   }
 
-  if (config.enabled) {
-    try {
-      const dispose = service.registerPromptSection()
-      if (typeof dispose === 'function') {
-        ctx.effect(() => () => {
-          try {
-            dispose()
-          } catch {
-            /* 注销失败不影响卸载 */
-          }
-        })
-      }
-    } catch (error) {
-      log('section-failed', { message: error?.message ?? String(error) })
+  try {
+    const dispose = service.registerPromptSection()
+    if (typeof dispose === 'function') {
+      ctx.effect(() => () => {
+        try {
+          dispose()
+        } catch {
+          /* 注销失败不影响卸载 */
+        }
+      })
     }
+  } catch (error) {
+    log('section-failed', { message: error?.message ?? String(error) })
   }
 
   // 只读订阅：跟踪用户消息（给召回当检索词）+ 后台消化触发；两者都不写会话。
@@ -87,7 +111,10 @@ export function apply(ctx, rawConfig) {
         log('user-track-failed', { message: error?.message ?? String(error) })
       }
       try {
-        if (config.consolidateEnabled) disposers.push(consolidator.subscribe())
+        // consolidateMode: 'off' 时连事件订阅都省掉（consolidator 内部还有一道门禁）。
+        if (config.consolidateEnabled && config.consolidateMode !== 'off') {
+          disposers.push(consolidator.subscribe())
+        }
       } catch (error) {
         log('consolidator-subscribe-failed', { message: error?.message ?? String(error) })
       }
@@ -140,8 +167,16 @@ export function apply(ctx, rawConfig) {
           log('command-skip', { reason: 'commands 服务不可用' })
           return
         }
-        commandRuntime.register(buildCommandDefinition({ ctx, config, log }))
+        // 保留 disposer：配置重载/HMR 时先注销再重注册，避免同名二次注册抛错后命令永久失效。
+        const disposeCommand = commandRuntime.register(buildCommandDefinition({ ctx, config, log }))
         log('command-registered', { name: 'brain' })
+        commandCtx.effect?.(() => () => {
+          try {
+            disposeCommand?.()
+          } catch {
+            /* 注销失败不影响卸载 */
+          }
+        })
       } catch (error) {
         log('command-failed', { message: error?.message ?? String(error) })
       }
@@ -156,6 +191,8 @@ export function apply(ctx, rawConfig) {
     workingMemoryMaxChars: config.workingMemoryMaxChars,
     factLimit: config.factLimit,
     commandEnabled: config.commandEnabled,
+    archive: { enabled: config.archiveEnabled, dryRun: config.archiveDryRun },
+    entity: { enabled: config.entityEnabled, extractMode: config.entityExtractMode },
     consolidate: {
       enabled: config.consolidateEnabled,
       everyTurns: config.consolidateEveryTurns,

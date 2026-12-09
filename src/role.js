@@ -146,8 +146,11 @@ function headingOf(role) {
 /**
  * 组装域角色注入文本（纯函数，便于单测）。
  *
- * 预算：`maxChars`（默认 900）。超长时按「不确定性 > 偏好 > 习惯 > 擅长」的顺序
- * 丢条目——**红线与专业规范永远不丢**。
+ * 预算：`maxChars`（默认 900）。超长时按固定顺序收缩：
+ *   preferences → habits → expertise → identity（截到 120 字）→ rules（从末尾逐条丢）
+ *   → referrals → uncertainty。
+ * **`redlines` 永不丢**：即使只剩标题 + 身份 + 红线也超预算，也保留红线并允许超出
+ *（要不要截、怎么截由调用方决定，纯函数内不写日志）。
  *
  * @param {object} role `normalizeRoleConfig` 的产物。
  * @param {{maxChars?: number}} [options] 选项。
@@ -156,16 +159,28 @@ function headingOf(role) {
 export function buildRoleText(role, options = {}) {
   if (!roleHasContent(role)) return ''
   const maxChars = Math.max(200, Number(options.maxChars ?? 900))
+  const IDENTITY_MAX_CHARS = 120
 
-  const uncertainty = role.uncertainty.length > 0 ? role.uncertainty : DEFAULT_UNCERTAINTY
-  // 可丢的部分（优先级从低到高），红线 / 规范 / 身份不在此列。
-  const droppable = ['preferences', 'habits', 'expertise']
-  const dropped = new Set()
+  /** 各段当前内容（收缩步骤会就地删条目；redlines 不在任何收缩步骤里）。 */
+  const state = {
+    identity: typeof role.identity === 'string' ? role.identity : '',
+    expertise: toItemList(role.expertise),
+    habits: toItemList(role.habits),
+    preferences: toItemList(role.preferences),
+    rules: toItemList(role.rules),
+    // 红线永远不参与收缩，直接沿用。
+    redlines: toItemList(role.redlines),
+    referrals: toItemList(role.referrals),
+    uncertainty: (() => {
+      const items = toItemList(role.uncertainty)
+      return items.length > 0 ? items : [...DEFAULT_UNCERTAINTY]
+    })(),
+  }
 
   const render = () => {
     const lines = [headingOf(role)]
-    if (role.identity) lines.push(role.identity)
-    if (role.sharedMemoryNote && !identityCoversSharedMemory(role.identity)) {
+    if (state.identity) lines.push(state.identity)
+    if (role.sharedMemoryNote && !identityCoversSharedMemory(state.identity)) {
       lines.push(
         '所有会话共享同一份记忆与记录：不要按会话分身，也不要把不同对象的记录互相套用。',
       )
@@ -175,29 +190,58 @@ export function buildRoleText(role, options = {}) {
       lines.push('', title)
       for (const item of items) lines.push(`- ${item}`)
     }
-    block('【用户画像 · 擅长】', dropped.has('expertise') ? [] : role.expertise)
-    block('【用户画像 · 习惯】', dropped.has('habits') ? [] : role.habits)
-    block('【用户画像 · 偏好】', dropped.has('preferences') ? [] : role.preferences)
-    block('【专业规范 · 必须遵守】', role.rules)
-    block('【红线 · 违反就不要给答案】', role.redlines)
+    block('【用户画像 · 擅长】', state.expertise)
+    block('【用户画像 · 习惯】', state.habits)
+    block('【用户画像 · 偏好】', state.preferences)
+    block('【专业规范 · 必须遵守】', state.rules)
+    block('【红线 · 违反就不要给答案】', state.redlines)
     // 字段名是 referrals；标题必须通用（不能写成「红旗症状」那种医疗词）。
-    block('【必须转人工 / 线下确认】', role.referrals)
-    block('【不确定时】', uncertainty)
+    block('【必须转人工 / 线下确认】', state.referrals)
+    block('【不确定时】', state.uncertainty)
     return lines.join('\n')
   }
 
+  /**
+   * 收缩步骤：每一步只做一小口，返回 true 表示真的变小了。
+   * 顺序即优先级（先丢的先丢）。
+   */
+  const shrinkSteps = [
+    () => dropLastItem(state, 'preferences'),
+    () => dropLastItem(state, 'habits'),
+    () => dropLastItem(state, 'expertise'),
+    () => {
+      if (state.identity.length <= IDENTITY_MAX_CHARS) return false
+      state.identity = `${state.identity.slice(0, IDENTITY_MAX_CHARS - 1)}…`
+      return true
+    },
+    () => dropLastItem(state, 'rules'),
+    () => dropLastItem(state, 'referrals'),
+    () => dropLastItem(state, 'uncertainty'),
+  ]
+
   let text = render()
-  for (const key of droppable) {
-    if (text.length <= maxChars) break
-    dropped.add(key)
+  while (text.length > maxChars) {
+    const shrunk = shrinkSteps.some((step) => step())
+    if (!shrunk) break
     text = render()
   }
-  if (text.length > maxChars) {
-    const cut = text.lastIndexOf('\n', maxChars)
-    text = `${text.slice(0, cut > 0 ? cut : maxChars)}`
-  }
+  // 到这一步只剩「标题 + 身份 + 红线」这类不可丢内容：允许超出预算，不再做字符级切割。
   return text.trim()
 }
+
+/** 把列表收敛成可变的字符串数组（纯函数，不碰入参）。 */
+function toItemList(value) {
+  return Array.isArray(value) ? value.filter((item) => typeof item === 'string') : []
+}
+
+/** 从列表末尾丢一条；列表空了返回 false。 */
+function dropLastItem(state, key) {
+  const items = state[key]
+  if (!Array.isArray(items) || items.length === 0) return false
+  items.pop()
+  return true
+}
+
 
 /**
  * `/brain profile` 用的摘要（不含正文）。

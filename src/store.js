@@ -91,7 +91,7 @@ export function backupDataFiles(dir, names, stamp) {
   return created
 }
 
-/** 收敛到 [0,1]；非数字给默认值。 */
+/** 收敛到 [0,1]；第二参只是「非数字（NaN/Infinity/非数类型）时的兜底」，不参与夹取。 */
 export function clamp01(value, fallback = 0.5) {
   const number = Number(value)
   if (!Number.isFinite(number)) return fallback
@@ -144,9 +144,18 @@ export function integerOr(value, fallback, min, max) {
   return clamp(Math.round(numberOr(value, fallback)), min, max)
 }
 
-/** 收一个布尔。 */
+/**
+ * 收一个布尔。
+ * v2.3.1：配置文件里写字符串（`"false"` / `"0"` / `"no"` / `"off"`）过去会被 `Boolean()`
+ * 当成 true（等于开关关不掉），这里显式识别；其它值仍按真假值处理。
+ */
 export function booleanOr(value, fallback) {
   if (value === undefined || value === null) return fallback
+  if (typeof value === 'string') {
+    const text = value.trim().toLowerCase()
+    if (text === 'false' || text === '0' || text === 'no' || text === 'off') return false
+    if (text === 'true' || text === '1' || text === 'yes' || text === 'on') return true
+  }
   return Boolean(value)
 }
 

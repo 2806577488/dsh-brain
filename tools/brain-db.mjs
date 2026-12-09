@@ -115,6 +115,13 @@ function stats(db, dbFile) {
     'persona_traits',
     'persona_baseline',
     'collector_state',
+    // v2.3.0（schema 6）
+    'entities',
+    'entity_facts',
+    'entity_turns',
+    'characters',
+    'character_versions',
+    'wm_state',
   ]
   const lines = [
     `数据库：${dbFile}`,

@@ -351,6 +351,11 @@ export function createPersonaService({ config, log, dir }) {
   }
 
   function render() {
+    // dynamicsEnabled: false 表示“不要动态学出来的那一版”，回到基线渲染；
+    // 渲染库里的残留值会让“关掉动态”反而保留最偏的画像。
+    if (config.dynamicsEnabled === false) {
+      return describeTraits({ user: dbBaseline('user'), self: dbBaseline('self') })
+    }
     return describeTraits(traitsOf())
   }
 

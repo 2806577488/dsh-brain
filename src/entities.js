@@ -56,6 +56,14 @@ export const ENTITY_FACT_KINDS = Object.freeze([
   '备注',
 ])
 
+/**
+ * 渲染时**不显示**类型标签的通用 fact.kind（v2.3.1）。
+ *
+ * 只给「主诉 / 处方 / 复诊…」这类结构化要点加 `[类型]` 前缀；mention/note/备注 是
+ * 「轮次关联」或人工补记的兜底类型，加了标签只是噪声。
+ */
+const GENERIC_FACT_KINDS = new Set(['', 'note', 'mention', '备注', '通用', '普通'])
+
 /** 结构化抽取的 system prompt。 */
 export const ENTITY_EXTRACT_PROMPT = [
   '你在后台整理一段医患/客户对话里的对象要点。给你若干轮对话和一份已知对象名单。',
@@ -124,6 +132,25 @@ const NOT_NAMES = new Set([
 ])
 
 /**
+ * 一定不是名字的词（v2.3.1）：量词 / 代词 / 虚词 / 通用称呼。
+ *
+ * 用户实际看到的是「一个」「不是」「一起」「这些」被当成对象建了档。原来只有 15 个
+ * 词的 NOT_NAMES 挡不住量词和指示代词，`pickName` 又会把 1 个字兜底成名字；这里把
+ * 高频虚词一次列全，宁可少建一个对象，也不建错档案。
+ */
+const BAD_NAMES = new Set([
+  '一个', '一位', '这位', '那位', '各位', '每个', '某个', '一起', '一些', '这些', '那些',
+  '我们', '你们', '他们', '她们', '它们', '这个', '那个', '这里', '那里', '现在', '今天',
+  '明天', '昨天', '时候', '问题', '情况', '东西', '地方', '样子', '不是', '没有', '什么',
+  '怎么', '为何', '因为', '所以', '但是', '如果', '已经', '还是', '就是', '可以', '应该',
+  '需要', '觉得', '知道', '看到', '听到', '上次', '下次', '这次', '那次', '朋友', '大夫',
+  '医生', '护士', '老师', '阿姨', '叔叔', '大姐', '大哥', '对方', '自己', '别人',
+])
+
+/** 名字首字不能是数量/指示字（`一个`/`这位` 这类候选的第一道闸）。 */
+const QUANTITY_HEAD_CHARS = new Set('一二三四五六七八九十几每各某这那上下多少'.split(''))
+
+/**
  * 名字里不该出现的常用字（动词/代词/虚词）。
  *
  * 中文没有分隔符，`患者张三今天来复诊` 用正则会把整串都吃掉；于是先取 1–3 字候选，
@@ -144,6 +171,58 @@ const SURNAMES = new Set(
 
 /** 名字长度上限（汉字/字母都算一个字符）。 */
 const MAX_NAME_CHARS = 12
+
+/**
+ * 候选名是否达到「可以建号」的门槛（v2.3.1）。
+ *
+ * 规则抽取的所有入口（前缀、敬称后缀、resolve 提及）都要过这一关，避免
+ * `add()` 只管长度和 15 个词的 NOT_NAMES 就放行。长度下限从 1 收到 2：
+ * 单字名在中文里几乎都是虚词/量词的残片（`一`、`有`），且 `resolveMentions`
+ * 本来就要求 ≥2 字，建出来也永远接不上，属于纯污染。
+ *
+ * @param {string} name 候选名（已去空白）。
+ * @param {string} [kind] 实体类型（保留给后续按类型分档，当前不区分）。
+ * @returns {boolean}
+ */
+function isAcceptableName(name, kind) {
+  const value = String(name ?? '').trim()
+  if (value.length < 2 || value.length > MAX_NAME_CHARS) return false
+  if (NOT_NAMES.has(value) || BAD_NAMES.has(value)) return false
+  if ([...value].some((char) => STOP_NAME_CHARS.has(char))) return false
+  if (QUANTITY_HEAD_CHARS.has(value[0])) return false
+  // 项目/宠物等非人对象的名字同样不许是纯数字（前缀正则已挡，这里兜底）。
+  if (/^[\d.]+$/.test(value)) return false
+  // kind 目前不影响判定；保留参数是为了和调用点签名一致、后续按类型加分档。
+  void kind
+  return true
+}
+
+/** 纯 ASCII 名字（英文名/项目代号）：匹配时要求左右不是字母数字。 */
+const ASCII_NAME_RE = /^[A-Za-z0-9]+$/
+
+/**
+ * 提及边界校验（v2.3.1）。
+ *
+ * 中文没有词边界，只能靠「名字已过白名单」兜底；英文/数字代号则需要真正的边界，
+ * 否则 `Tom` 会命中 `Tomcat`。
+ */
+function mentionBoundaryOk(source, name) {
+  if (!ASCII_NAME_RE.test(name)) return source.includes(name)
+  let index = source.indexOf(name)
+  while (index >= 0) {
+    const before = index === 0 ? '' : source[index - 1]
+    const after = index + name.length >= source.length ? '' : source[index + name.length]
+    if (!/[A-Za-z0-9]/.test(before) && !/[A-Za-z0-9]/.test(after)) return true
+    index = source.indexOf(name, index + 1)
+  }
+  return false
+}
+
+/**
+ * 指代词集合（v2.3.1）：只有出现这些词，才允许把「上一个焦点对象」当成本轮对象。
+ * 没有指代信号的无名轮次一律不注入对象档案（宁可不提，也不要串到别人身上）。
+ */
+const ANAPHOR_RE = /他|她|它|这位|那位|这个|那个|该患者|该客户|此对象/u
 
 /** 去掉名字末尾的敬称。 */
 function stripHonorific(name) {
@@ -204,16 +283,15 @@ function pickName(raw, { requireSurname = true } = {}) {
     if (text.length >= 2 && SURNAMES.has(text[0]) && isCleanName(text.slice(0, 2))) {
       return text.slice(0, 2)
     }
-    // 4) 单字兜底（如「患者王…」）
-    if (isCleanName(text[0])) return text[0]
+    // 4) 没有单字兜底：`患者一个…` 曾把「一」建成年档案（v2.3.1 起一律放弃单字名）
     return ''
   }
 
-  // 项目/宠物：2 字优先，其次 3 字，再退单字。
+  // 项目/宠物：2 字优先，其次 3 字；同样不再退单字。
   for (const length of [2, 3]) {
     if (text.length >= length && isCleanName(text.slice(0, length))) return text.slice(0, length)
   }
-  return isCleanName(text[0]) ? text[0] : ''
+  return ''
 }
 
 /** 把文本压成一行（用于事实/片段展示）。 */
@@ -233,9 +311,8 @@ export function extractEntityCandidates(text) {
 
   const add = (kind, name) => {
     const clean = name.replace(/\s+/g, '').trim()
-    if (clean.length < 1 || clean.length > MAX_NAME_CHARS) return
-    if (NOT_NAMES.has(clean)) return
-    if (/^[\d.]+$/.test(clean)) return
+    // 统一入口校验（v2.3.1）：长度 2 起、停用词/虚词、首字数量字全在这一关挡掉。
+    if (!isAcceptableName(clean, kind)) return
     const key = `${kind}:${clean}`
     if (found.has(key)) return
     found.set(key, { kind, name: clean })
@@ -249,7 +326,7 @@ export function extractEntityCandidates(text) {
     // 只有「人」才要求首字是常见姓氏；项目/宠物名字随便叫。
     const requireSurname = kind === 'patient' || kind === 'client' || kind === 'person'
     const name = pickName(match[2], { requireSurname })
-    if (name.length > 0) add(kind, name)
+    if (name.length > 0 && isAcceptableName(name, kind)) add(kind, name)
   }
 
   // 2) 敬称后缀：张三先生 / 李姐（前缀已经抓到的会去重）
@@ -262,6 +339,10 @@ export function extractEntityCandidates(text) {
     // 否则会被抽成「户王」「客户王」这种假名字。
     if (candidate.length > 0 && prefixChars.includes(candidate[0])) continue
     if (start > 0 && prefixChars.includes(source[start - 1])) continue
+    // v2.3.1：`这位大姐`/`一个阿姨` 曾把「这位」「一个」建成对象；后缀规则必须和前缀
+    // 规则同一套门槛，并且仍然是「姓 + 名字」才收。
+    if (!isAcceptableName(candidate, 'person')) continue
+    if (!SURNAMES.has(candidate[0])) continue
     add('person', candidate)
   }
 
@@ -300,13 +381,21 @@ export function renderEntitySection(profiles, { maxChars = 400, turnLimit = 3, r
   if (!Array.isArray(profiles) || profiles.length === 0) return ''
   const lines = []
   for (const profile of profiles.slice(0, 3)) {
+    const facts = (profile.facts ?? []).slice(0, 6)
+    const turns = (profile.turns ?? []).slice(0, turnLimit)
+    // v2.3.1：既没有要点也没有轮次的对象整块跳过，避免空的「【当前对象 · xxx】」白占预算。
+    if (facts.length === 0 && turns.length === 0) continue
     const header = `【当前对象 · ${profile.name}${profile.kindLabel ? `（${profile.kindLabel}）` : ''}】`
     lines.push(header)
-    for (const fact of (profile.facts ?? []).slice(0, 6)) {
+    for (const fact of facts) {
       const at = fact.at ? `${String(fact.at).slice(5, 10)} ` : ''
-      lines.push(`- ${at}${flatten(fact.text, 80)}`)
+      // v2.3.1：结构化要点带类型（`- [主诉] 12-09 咳嗽三天`）；note/mention/备注 等
+      // 通用类型不显示标签，免得每条都是 `[备注]` 噪声。
+      const kind = String(fact.kind ?? '').trim()
+      const kindLabel = GENERIC_FACT_KINDS.has(kind) ? '' : `[${kind}] `
+      lines.push(`- ${kindLabel}${at}${flatten(fact.text, 80)}`)
     }
-    for (const turn of (profile.turns ?? []).slice(0, turnLimit)) {
+    for (const turn of turns) {
       const at = turn.at ? `${String(turn.at).slice(5, 10)} ` : ''
       lines.push(`- ${at}聊到：${flatten(turn.user, 70)}`)
     }
@@ -321,7 +410,16 @@ export function renderEntitySection(profiles, { maxChars = 400, turnLimit = 3, r
     }
   }
   const text = lines.join('\n').trim()
-  return text.length <= maxChars ? text : `${text.slice(0, maxChars - 1)}…`
+  if (text.length <= maxChars) return text
+  // v2.3.1：超预算按整行丢（从末尾），不做字符级 slice——原来的 `slice(0, maxChars-1)`
+  // 会把最后一条要点切成半句（用户看到的「但…」）。
+  const kept = []
+  for (const row of text.split('\n')) {
+    const next = kept.length === 0 ? row : `${kept.join('\n')}\n${row}`
+    if (next.length > maxChars) break
+    kept.push(row)
+  }
+  return kept.join('\n').trim()
 }
 
 /** 类型的中文名（渲染用）。 */
@@ -335,6 +433,9 @@ export function kindLabelOf(kind) {
       return '项目'
     case 'pet':
       return '宠物'
+    // v2.3.1：后缀规则建的实体 kind 就是 person，原来掉进 default 显示成「对象」。
+    case 'person':
+      return '人物'
     default:
       return '对象'
   }
@@ -349,6 +450,10 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
   const selectAll = db.prepare('SELECT * FROM entities ORDER BY updated_at DESC LIMIT ?')
   const selectOne = db.prepare('SELECT * FROM entities WHERE id = ?')
   const selectByName = db.prepare('SELECT * FROM entities WHERE name = ?')
+  // v2.3.1：实体解析不再依赖「按 updated_at 排序的前 N 个」（之前 500/200 的窗口会让
+  // 久未提及的对象静默失效）。实体量级是百级，全表读 + JS 过滤比加模糊索引更简单。
+  const selectAllRows = db.prepare('SELECT * FROM entities')
+  const selectAllNames = db.prepare('SELECT id, kind, name, aliases FROM entities')
   const insert = db.prepare(
     'INSERT INTO entities(id, kind, name, aliases, attrs, source, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)',
   )
@@ -362,6 +467,8 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
   const factsStmt = db.prepare(
     'SELECT * FROM entity_facts WHERE entity_id = ? ORDER BY COALESCE(at, created_at) DESC LIMIT ?',
   )
+  // v2.3.1：去重走 SQL（原来每次 addFact 先取 200 行再 find，实体历史一长就线性变慢）。
+  const findFactStmt = db.prepare('SELECT id FROM entity_facts WHERE entity_id = ? AND text = ? LIMIT 1')
   const turnsStmt = db.prepare(
     `SELECT t.id AS turn_id, t.at AS at, t.user_text AS user_text, t.assistant_text AS assistant_text, et.session_id AS session_id
        FROM entity_turns et JOIN memory_turns t ON t.id = et.turn_id
@@ -385,7 +492,12 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
     if (target.length === 0) return null
     const exact = rowToEntity(selectByName.get(String(name ?? '').trim()))
     if (exact) return exact
-    for (const entity of list(200)) {
+    // v2.3.1：原来只扫 `list(200)`（按 updated_at 排序的最近 200 个），实体一多，
+    // 老对象的别名/归一化名字就查不到，会被当成新对象重复建号。实体量级是百级，
+    // 直接扫全表。
+    for (const row of selectAllRows.all()) {
+      const entity = rowToEntity(row)
+      if (!entity) continue
       if (normalizeEntityName(entity.name) === target) return entity
       if (entity.aliases.some((alias) => normalizeEntityName(alias) === target)) return entity
     }
@@ -404,7 +516,8 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
       touch.run(now(), existing.id)
       return get(existing.id)
     }
-    const id = `ent-${shortId()}`
+    // v2.3.1：原来 `ent-${shortId()}` 会生成 `ent-undefined-…`（shortId 需要前缀）。
+    const id = shortId('ent')
     const at = now()
     insert.run(id, kind, cleanName, aliases.join(','), '{}', source, at, at)
     log?.('entity-created', { id, kind, name: cleanName })
@@ -423,9 +536,9 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
   function addFact(entityId, { kind = 'note', text, at, turnId, sessionId } = {}) {
     const clean = flatten(text, 200)
     if (!entityId || clean.length === 0) return null
-    const existing = factsStmt.all(entityId, 200).find((row) => row.text === clean)
+    const existing = findFactStmt.get(entityId, clean)
     if (existing) return existing.id
-    const id = `efact-${shortId()}`
+    const id = shortId('efact')
     const stamp = at ?? now()
     insertFactStmt.run(id, entityId, kind, clean, stamp, turnId ?? null, sessionId ?? null, now())
     touch.run(now(), entityId)
@@ -473,6 +586,10 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
    *   1. 本轮**新出现**的对象（「患者张三…」）；
    *   2. 本轮**只提到名字**的既有对象（「张三复诊…」）——这才是"接着上次说"。
    *
+   * v2.3.1：这里**只建立轮次关联**（entity_turns），不再把整句用户原话写成
+   * `kind:'mention'` 的事实。之前那样做会让「当前对象」段的 6 条要点窗口被最近几句
+   * 原话占满，结构化要点（主诉/处方）永远轮不到显示；提问也会被当成要点存下来。
+   *
    * @param {Array<{id: string, at: string, user: string, assistant: string, sessionId?: string}>} turns
    * @returns {{entities: number, links: number}}
    */
@@ -486,13 +603,6 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
       seenByTurn.set(key, true)
       try {
         links += linkTurn(entity.id, { turnId: turn.id, at: turn.at, sessionId: turn.sessionId })
-        addFact(entity.id, {
-          kind: 'mention',
-          text: flatten(turn.user, 120),
-          at: turn.at,
-          turnId: turn.id,
-          sessionId: turn.sessionId,
-        })
       } catch (error) {
         log?.('entity-ingest-link-failed', { message: error?.message ?? String(error) })
       }
@@ -520,13 +630,19 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
     const source = String(text ?? '')
     if (source.trim().length === 0) return []
     const hits = []
-    for (const entity of list(500)) {
-      const names = [entity.name, ...entity.aliases].filter((name) => name.length >= 2)
+    // v2.3.1：不再只扫 `list(500)`（按 updated_at 排序的前 500 个）。那个窗口会让
+    // 一段时间没聊到的对象彻底「失联」——实测写入 620 个实体后，库里明明有「这些」，
+    // resolveMentions('这些药一起吃') 却返回 []。改为全表读 + JS 过滤。
+    for (const row of selectAllNames.all()) {
+      const entity = rowToEntity(row)
+      if (!entity) continue
+      const names = [entity.name, ...entity.aliases].filter(
+        (name) => name.length >= 2 && isAcceptableName(name, entity.kind),
+      )
       for (const name of names) {
-        if (source.includes(name)) {
-          hits.push({ entity, hit: name.length })
-          break
-        }
+        if (!mentionBoundaryOk(source, name)) continue
+        hits.push({ entity, hit: name.length })
+        break
       }
     }
     return hits
@@ -616,6 +732,12 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
     if (entities.length > 0) {
       rememberFocus(sessionId, entities.map((entity) => entity.id))
     } else {
+      // v2.3.1：焦点继承必须有**指代词**（「他今天怎么样」「那个患者呢」）。
+      // 之前只要本轮没点名就继承上一个对象，换个病人/换个话题（没点名）时会把上一个
+      // 患者的档案当「当前对象」注入——这正是「不同病人串味」的来源之一。
+      if (!ANAPHOR_RE.test(String(text ?? ''))) {
+        return { profiles: [], viaFocus: false, related: [] }
+      }
       entities = focusEntities(sessionId, ttlMs === undefined ? {} : { ttlMs })
       viaFocus = entities.length > 0
     }

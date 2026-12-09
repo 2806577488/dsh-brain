@@ -61,13 +61,13 @@ export const DEFAULT_MEMORY_CONFIG = Object.freeze({
    */
   recallLearningEnabled: true,
   recallLearningMode: 'rule',
-  /** 检索词权重学习率（每轮 ±lr，clamp [0.1,3]，按天 ×0.95 回归 1）。 */
+  /** 检索词权重学习率（每轮乘性 ×(1±lr)，权重 clamp [0.4,3]，写回时按天 ×0.95 向 1 回落）。 */
   recallLearningRate: 0.05,
   /** 单条记忆 usefulness 的 EMA 系数。 */
   recallUsefulnessAlpha: 0.3,
   /** 全局特征权重学习率。 */
   recallFeatureRate: 0.05,
-  /** 权重每天向 1 回落的因子。 */
+  /** 检索词权重写回时每天向 1 回落的因子（只作用于 recall_term_weights；全局特征权重不衰减）。 */
   recallWeightDecayPerDay: 0.95,
   /** 用户说「你忘了」时相关词的加权倍数。 */
   recallMissBoost: 1.5,
@@ -116,10 +116,6 @@ export const DEFAULT_CONTEXT_CONFIG = Object.freeze({
   dataDir: '',
   /** 是否注册 system prompt 注入段（false 时不注入，也不注册命令）。 */
   enabled: true,
-  /** 对用户的称呼（注入文案里用「你/用户」，这里只影响少量措辞）。 */
-  userName: '用户',
-  /** 对助手自己的称呼。 */
-  agentName: '助手',
   /** 注入文本总长上限（字符）。 */
   maxChars: 1800,
   /** 每侧最多注入几条事实。 */
@@ -134,7 +130,7 @@ export const DEFAULT_CONTEXT_CONFIG = Object.freeze({
   turnRecallLimit: 3,
   /** 同一条记忆多少轮内不重复注入（被再次提到时会刷新）。 */
   recallCooldownTurns: 3,
-  /** 话题连续性：用最近几轮用户输入判断当前话题。 */
+  /** 话题连续性：用最近几轮用户输入判断当前话题（context 的 recentTextsFor 会读它，1..3）。 */
   topicShiftEnabled: true,
   recallTopicTurns: 2,
   /** 归档（把已全存的旧轮次从当前会话 surface 移除，替换成一条极短标记）。 */
@@ -351,8 +347,6 @@ export function normalizeContextConfig(raw) {
     config: Object.freeze({
       dataDir: typeof input.dataDir === 'string' ? input.dataDir.trim() : DEFAULT_CONTEXT_CONFIG.dataDir,
       enabled: booleanOr(input.enabled, DEFAULT_CONTEXT_CONFIG.enabled),
-      userName: stringOr(input.userName, DEFAULT_CONTEXT_CONFIG.userName),
-      agentName: stringOr(input.agentName, DEFAULT_CONTEXT_CONFIG.agentName),
       maxChars: integerOr(input.maxChars, DEFAULT_CONTEXT_CONFIG.maxChars, 200, 20000),
       factLimit: integerOr(input.factLimit, DEFAULT_CONTEXT_CONFIG.factLimit, 0, 50),
       workingMemoryMaxChars: integerOr(
@@ -366,7 +360,7 @@ export function normalizeContextConfig(raw) {
       turnRecallLimit: integerOr(input.turnRecallLimit, DEFAULT_CONTEXT_CONFIG.turnRecallLimit, 0, 10),
       recallCooldownTurns: integerOr(input.recallCooldownTurns, DEFAULT_CONTEXT_CONFIG.recallCooldownTurns, 0, 20),
       topicShiftEnabled: booleanOr(input.topicShiftEnabled, DEFAULT_CONTEXT_CONFIG.topicShiftEnabled),
-      recallTopicTurns: integerOr(input.recallTopicTurns, DEFAULT_CONTEXT_CONFIG.recallTopicTurns, 0, 5),
+      recallTopicTurns: integerOr(input.recallTopicTurns, DEFAULT_CONTEXT_CONFIG.recallTopicTurns, 1, 3),
       archiveEnabled: booleanOr(input.archiveEnabled, DEFAULT_CONTEXT_CONFIG.archiveEnabled),
       archiveAtPercent: clamp(numberOr(input.archiveAtPercent, DEFAULT_CONTEXT_CONFIG.archiveAtPercent), 0.1, 0.95),
       keepRecentTurns: integerOr(input.keepRecentTurns, DEFAULT_CONTEXT_CONFIG.keepRecentTurns, 1, 50),

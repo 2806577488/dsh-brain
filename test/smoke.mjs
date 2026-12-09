@@ -879,7 +879,12 @@ partial.disposeAll()
 await wait(30)
 
 const offCtx = boot({ dir: path.join(ROOT, 'off'), context: { enabled: false } })
-check('context.disabled-no-section', offCtx.sections.length === 0 && offCtx.get('brainContext') !== undefined)
+// v2.3.1：enabled:false 是"整层不工作" —— 不注段、不采集、不消化、不注册命令，也不 provide 服务。
+check(
+  'context.disabled-no-section',
+  offCtx.sections.length === 0 && offCtx.get('brainContext') === undefined,
+  { sections: offCtx.sections.length, provided: offCtx.get('brainContext') !== undefined },
+)
 offCtx.disposeAll()
 await wait(30)
 
@@ -1537,10 +1542,9 @@ check(
     archiveSessionIdMatches(['session-abc'], 'session-other') === false,
 )
 check(
-  'archive.persist-before-move',
-  archiveMemory.turns().length === 2 &&
-    archiveMemory.turns().every((turn) => turn.user.includes('轮用户原文')) &&
-    archiveMemory.counts().archived === 0,
+  // v2.3.1：dryRun 只算不写 —— 不再先把原文落库再校验。
+  'archive.dry-run-no-persist',
+  archiveMemory.turns().length === 0 && archiveMemory.counts().archived === 0,
   archiveMemory.turns().map((turn) => turn.user),
 )
 
@@ -1740,12 +1744,11 @@ check(
   originTurns.map((turn) => [turn.id, turn.origin]),
 )
 check(
-  'migrate.system-moved-to-events',
-  originEvents.length === 1 &&
-    originEvents[0].kind === 'system' &&
-    originEvents[0].text.includes('Time sampled') &&
-    originEvents[0].meta?.salience === 0.05,
-  originEvents.map((event) => event.kind),
+  // v2.3.1：迁移只标 origin，不再把 system 文本复制进 memory_events
+  //（includeSystemEvents 默认 false，迁移也不该绕过"只隔离不存"）。
+  'migrate.system-origin-only',
+  originEvents.length === 0 && originTurns.find((turn) => turn.id === 'turn-sys-1')?.origin === 'system',
+  originEvents.map((event) => [event.kind, event.text.slice(0, 20)]),
 )
 check(
   'migrate.system-never-recalled',
@@ -1758,7 +1761,7 @@ await wait(30)
 const originCtx3 = boot({ dir: originMigrateDir, disable: ['mood', 'persona', 'context'] })
 check(
   'migrate.origin-idempotent',
-  originCtx3.get('brainMemory').counts().events === 1 && originCtx3.get('brainMemory').counts().systemTurns === 1,
+  originCtx3.get('brainMemory').counts().events === 0 && originCtx3.get('brainMemory').counts().systemTurns === 1,
 )
 originCtx3.disposeAll()
 await wait(30)

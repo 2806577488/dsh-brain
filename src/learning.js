@@ -161,6 +161,8 @@ export function splitTerms(terms) {
 /**
  * 一条注入片段与一段文本的「内容级」匹配分（0..1）。
  * 取 term 命中率与片段 bigram 覆盖率的最大值：不要求逐字复述，也不能只靠模板词。
+ * v2.3.1：结果 clamp 到 [0,1]——term 命中数与 bigram 数都可能超过分母（1.67 / 3.33），
+ * 越界分数会让归因阈值和 usefulness EMA 失真。
  */
 export function itemMatchScore(item, text) {
   const normText = normalizeTerm(text)
@@ -181,7 +183,7 @@ export function itemMatchScore(item, text) {
     for (const gram of snippetGrams) if (normText.includes(gram)) hits += 1
     coverage = hits / Math.min(snippetGrams.size, 24)
   }
-  return Math.max(termRatio, coverage * 0.9)
+  return clamp(Math.max(termRatio, coverage * 0.9), 0, 1)
 }
 
 /** 纯函数：rule 模式归因（不写库，便于单测）。 */
@@ -361,6 +363,13 @@ export function readFeatureWeights(handle) {
   return result
 }
 
+/** reading/学习关闭时使用的默认特征权重（全 1，不读库）。 */
+function neutralFeatureWeights() {
+  const result = {}
+  for (const feature of FEATURE_NAMES) result[feature] = 1
+  return result
+}
+
 /**
  * 创建召回学习仓库（挂在记忆层上，共用同一个 DB 句柄）。
  * @param {{handle: object, config: object, log: (event: string, data?: object) => void}} options
@@ -376,18 +385,24 @@ export function createLearningStore({ handle, config = {}, log = () => {} }) {
   const weightMin = LEARNING_DEFAULTS.weightMin
   const weightMax = LEARNING_DEFAULTS.weightMax
 
-  /** 当前特征权重。 */
+  /**
+   * 当前特征权重。
+   * v2.3.1：`recallLearningEnabled === false` 时**连读都不读**（直接返回全 1），
+   * 避免"关了开关但老库里的学习数据还在影响召回"。
+   */
   function featureWeights() {
+    if (!enabled) return neutralFeatureWeights()
     return readFeatureWeights(handle)
   }
 
   /** 查询若干 term 已学到的权重（只返回库里有的）。 */
   function termWeights(terms) {
+    const result = new Map()
+    if (!enabled) return result
     const unique = [...new Set((Array.isArray(terms) ? terms : []).map(normalizeTerm).filter((term) => term.length >= 2))].slice(
       0,
       40,
     )
-    const result = new Map()
     if (unique.length === 0) return result
     try {
       const placeholders = unique.map(() => '?').join(',')
@@ -407,6 +422,7 @@ export function createLearningStore({ handle, config = {}, log = () => {} }) {
    * 例：两个词 1.2 / 0.8 → 0.98；一个词 1.5 → 1.5。
    */
   function termFactor(terms) {
+    if (!enabled) return 1
     const weights = [...termWeights(terms).values()].filter((weight) => Number.isFinite(weight) && weight > 0)
     if (weights.length === 0) return 1
     const meanLog = weights.reduce((total, weight) => total + Math.log(weight), 0) / weights.length
@@ -575,6 +591,8 @@ export function createLearningStore({ handle, config = {}, log = () => {} }) {
 
   /** 记录遗忘信号并加权相关词（下一轮召回优先）。 */
   function recordMiss({ sessionId, turn, at, terms, sourceText }) {
+    // v2.3.1：学习关闭时连表都不落（否则"关了开关"仍会写 recall_misses/term 权重）。
+    if (!enabled) return { ok: false, reason: 'disabled' }
     const list = (Array.isArray(terms) ? terms : [])
       .map(normalizeTerm)
       .filter((term) => term.length >= 2)
@@ -601,7 +619,7 @@ export function createLearningStore({ handle, config = {}, log = () => {} }) {
 
   /** 最近 miss（新→旧）。 */
   function recentMisses(limit = 5) {
-    if (limit <= 0) return []
+    if (!enabled || limit <= 0) return []
     try {
       return handle.db
         .prepare('SELECT * FROM recall_misses ORDER BY id DESC LIMIT ?')
@@ -620,6 +638,7 @@ export function createLearningStore({ handle, config = {}, log = () => {} }) {
 
   /** top 学到的词（偏离 1 最多的）。 */
   function topTerms(limit = 8) {
+    if (!enabled) return []
     try {
       return handle.db
         .prepare(
@@ -647,12 +666,16 @@ export function createLearningStore({ handle, config = {}, log = () => {} }) {
       decayPerDay,
       missBoost,
       items: { tracked: 0, injected: 0, used: 0, ignored: 0, hitRate: 0 },
-      features: featureWeights(),
-      topTerms: topTerms(8),
-      recentMisses: recentMisses(5),
+      // v2.3.1：关闭时不给"看起来有数据"的读数（也避免为此读库）。
+      features: neutralFeatureWeights(),
+      topTerms: [],
+      recentMisses: [],
     }
     if (!enabled) return result
     try {
+      result.features = featureWeights()
+      result.topTerms = topTerms(8)
+      result.recentMisses = recentMisses(5)
       const row = handle.db
         .prepare('SELECT COUNT(*) AS tracked, COALESCE(SUM(injected),0) AS injected, COALESCE(SUM(used),0) AS used, COALESCE(SUM(ignored),0) AS ignored FROM recall_item_stats')
         .get()

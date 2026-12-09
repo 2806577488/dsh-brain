@@ -6,12 +6,26 @@
 
 ```powershell
 $node = 'C:\Users\Administrator\.dsh\dsh-runtimes\dsh-next-primary-runtime\dependencies\node\bin\node.exe'
-& $node test\smoke.mjs      # 149 项：存储/采集/记忆/情绪/人格/上下文/命令/降级
-& $node test\e2e.mjs        # 14 项：整理→角色 bootstrap→实体抽取→注入 全链路
-& $node test\entity.test.mjs      # 22 项：实体层（抽取/关联/扩散/槽位/结构化字段）
+& $node test\smoke.mjs            # 149 项：存储/采集/记忆/情绪/人格/上下文/命令/降级
+& $node test\e2e.mjs              # 14 项：整理→角色 bootstrap→实体抽取→注入 全链路
+& $node test\entity.test.mjs      # 27 项：实体层（抽取/关联/扩散/槽位/结构化字段）
 & $node test\character.test.mjs   # 10 项：角色层（版本化存储/降级）
-& $node test\role.test.mjs        # 11 项：域角色（通用规范）
+& $node test\role.test.mjs        # 16 项：域角色（通用规范 + 红线不丢 + 信号否定词）
+& $node test\fixes.test.mjs       # 9 项：v2.3.1 修复回归
+& $node test\mood-fix-check.mjs   # 情绪回归探针
+& $node tools\verify-learning.mjs # 召回自学习端到端
 ```
+
+全部跑完都是退出码 0（`e2e.mjs` 在 v2.3.1 修好了收尾的 EPERM）。
+
+## v2.3.1 回归（`test/fixes.test.mjs`）
+
+- `M1`：已归档 / 已后台消化的原文**不被 `maxTurns` 裁掉**；未归档未消化的仍按上限裁。
+- `M2`：`/brain reset` 真的忘掉实体档案 / 归档记录 / 角色定义与版本 / 事实 / 原文。
+- `M4`：零重叠的病例事实不再硬塞进别的对象；长期画像类（profile/preference/style/promise）例外。
+- `D2`：assistant 角色的消息不进用户侧；连发两条用户消息不丢前一条。
+- `R6`：注入总长不超 `maxChars` 且收尾提示必留；预览（`/brain`）不推进冷却状态。
+- 插件层：`enabled: false` 的层不建库、不 provide、不注段、不注册命令。
 
 ## 端到端（v2.3.0，`test/e2e.mjs`）
 
@@ -35,12 +49,13 @@ $node = 'C:\Users\Administrator\.dsh\dsh-runtimes\dsh-next-primary-runtime\depen
 - `db.unique-session-seq`：同一 `(session_id, seq)` 重复写入不重复（采集幂等）
 - `db.transaction-rollback`：事务内抛错回滚，不留下脏数据
 - `db.fact-norm-unique-merge`：事实 `UNIQUE(side, norm)` 兜底 + 相似度合并
-- `db.max-turns-prune`：超过 `maxTurns` 自动删最旧轮次
+- `db.max-turns-prune`：超过 `maxTurns` 自动删最旧轮次（v2.3.1：只删未归档未消化的）
 - `db.connection-released` / `db.reopen-persists`：退出释放连接、重开后数据仍在
 - `db.side-isolation`：user / self 两侧数据隔离
 - `db.no-json-files`：不再写 memory.json / mood.json / persona.json / state.json
 - `migrate.json-to-db` / `migrate.files-renamed` / `migrate.idempotent` / `migrate.collector-seq`：
   旧 JSON 幂等导入、文件改名 `*.imported-<ts>`、重复导入不重复
+- `migrate.system-origin-only`：v2.3.1 起历史 system 行只标 `origin=system`，不再复制进 `memory_events`
 - `db.reset-backup-file`：`/brain reset confirm` 前生成 `brain.db.bak-<ts>`
 - `db.pending-user-persisted` / `db.pending-survives-reload` / `db.pending-cleared-after-pair`：
   用户消息在等助手回复期间持久化，插件重载后仍能配对（v1.1.1 修复「人类消息丢失」）
@@ -61,21 +76,24 @@ $node = 'C:\Users\Administrator\.dsh\dsh-runtimes\dsh-next-primary-runtime\depen
 - `facts.similarity-threshold`、`facts.pure-max-cap`
 - `facts.extracted-after-interval`、`facts.self-relation`、`memory.profile-name`
 - `memory.remove-fact`、`memory.dual-summary-db`、`memory.summary-row-count`、`facts.llm-supplement`
+- v2.3.1：`selectFacts` 相关性下限（零重叠的非画像事实不注入）、截断不再导致不同事实合并丢失
 
 ## 情绪
 
 - `mood.decay-toward-baseline` / `mood.decay-skip-fresh`：过期才衰减、新鲜不动，深夜惩罚
 - `mood.user-energy-drop`、`mood.self-affection-up`、`mood.history-db`
+- v2.3.1：好感度渐近增长（不饱和到 1.0）、负面会回落；`我不累` 不再算累
 
 ## 人格
 
 - `persona.self-warmth-on-praise`、`persona.user-detail`、`persona.daily-regression`
 - `persona.bounded-negativity`、`persona.render-natural-language`、`persona.both-sides-db`
+- v2.3.1：`dynamicsEnabled: false` 时渲染基线（不读演化后的 traits）
 
 ## 上下文
 
 - `context.build-text`、`context.section-registered`、`context.section-text-content`
-- `context.error-returns-empty`（异常 → `''`）、`context.disabled-no-section`
+- `context.error-returns-empty`（异常 → `''`）、`context.disabled-no-section`（v2.3.1：禁用即不 provide）
 - `degrade.context-still-injects`
 
 ## 命令
@@ -87,8 +105,9 @@ $node = 'C:\Users\Administrator\.dsh\dsh-runtimes\dsh-next-primary-runtime\depen
 
 - `services.provided`：四个 Service 全部注册
 - `degrade.mood-disabled-memory-collects`：单层停用不影响其它层
+- v2.3.1：`enabled: false` 是整层不工作（不建库、不订阅、不 provide）
 
-## 实体层（v2.3.0，`test/entity.test.mjs`）
+## 实体层（v2.3.0，v2.3.1 收紧，`test/entity.test.mjs`）
 
 ```powershell
 & $node test\entity.test.mjs
@@ -96,9 +115,13 @@ $node = 'C:\Users\Administrator\.dsh\dsh-runtimes\dsh-next-primary-runtime\depen
 
 - 规则抽取：身份前缀（患者/病人/客户/项目/宠物）、敬称后缀、敬称算代号（王先生）；
   `今天天气不错` 这类普通句子**不产生对象**
-- 存储：`upsert` 幂等（按归一化名字）、按名字/别名查找、`ingestTurns` 抽实体 +
-  关联轮次 + 记要点（含"只提到名字"的既有对象）
-- `resolveMentions`：本轮提到谁；渲染「当前对象」段与超预算截断
+- v2.3.1：`这位大姐` / `一个阿姨` / `项目一起做` / `病人好多了` / `我们下一个病人再看` 都不建号；
+  `kindLabelOf('person') === '人物'`；`upsert` 的 id 不再出现 `ent-undefined-`
+- 存储：`upsert` 幂等（按归一化名字）、按名字/别名查找、`ingestTurns` 抽实体 + 关联轮次
+  （v2.3.1 起不再把整句用户原话写成 `mention` 事实）
+- `resolveMentions`：本轮提到谁（全表匹配，不受 500 条窗口影响）；渲染「当前对象」段
+  （结构化要点带 `[主诉]` 标签、空对象整块跳过、超预算按整行裁）
+- `resolveForTurn`：没点名且没有指代词（他/她/这位…）时不继承上一个对象
 
 ## 角色层（v2.2.0，`test/character.test.mjs`）
 
@@ -123,10 +146,11 @@ $node = 'C:\Users\Administrator\.dsh\dsh-runtimes\dsh-next-primary-runtime\depen
 - `空配置 → 空角色，不注入`：默认不会凭空多出一段 system prompt
 - `垃圾输入被收敛，不抛异常`：非字符串、重复项、超长、列表上限
 - `注入文本包含该有的段`：角色 / 画像 / 规范 / 红线 / 红旗 / 不确定策略
-- `预算再紧也不丢红线与规范`：`maxChars` 压到 200 时只丢画像项
+- `预算再紧也不丢红线与规范`：`maxChars` 压到 200 时只丢画像项；v2.3.1 再加"rules 超预算时
+  红线逐字仍在"与"仅标题+身份+红线仍超预算时保留红线并允许超出"
 - `可以从实体上关掉共享记忆说明`（多患者场景默认要它）
 - `缺 uncertainty 时给默认兜底策略`
 - `dsh-context 接受 role 三项且不报未知配置`
 - `默认关闭域角色`
 - `/brain profile` 摘要条目数、注入段名字固定
-
+- v2.3.1：信号否定词（`我不累`/`不开心`/`没成功`/`并不爽` 不反判）、`好吧` 不算提问

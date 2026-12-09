@@ -1,0 +1,102 @@
+# 变更记录
+
+## v2.3.1 — 基线缺陷修复（2026-12-09）
+
+> 不含新功能。目标是"别编、别串、别丢原文、开关说话算数"。
+> 手机端（Flutter）按本基线实现时，请同步这一版的语义变更。
+
+### 修复：数据正确性
+
+- **原文裁剪只裁未归档未消化**（`src/memory.js`）：`maxTurns` 改为按会话裁剪
+  `consolidated = 0 AND archived = 0` 的行；已归档 / 已后台消化的原文永不再被上限删除，
+  `memory_archives.turn_ids` / `memory_episodes.turn_ids` 不再悬空。
+  多会话时不会再用 A 会话的新消息驱逐 B 会话的原文。
+- **归档绝不替换未落库的节点**（`src/archiver.js`）：替换区间取实际落库组的 span，
+  并逐节点校验每个将被 shadow 的节点都落在已落库组的区间内；有任何缺口（孤轮 / 旧标记 /
+  读回不一致）整批放弃（`skipped-in-range`）。`textCompatible` 改为严格归一化相等；
+  `measureArchiveTokens` 只调一次 `meter.measure`。
+- **dryRun 只算不写**：`archiveDryRun: true` 时不再先 `persistOriginals`（原来每个 `turn/end`
+  都会往 `memory_turns` 写一遍并触发裁剪/重写 markdown）。
+- **`/brain reset confirm` 真的忘掉**（`src/memory.js`）：补清 `entities` / `entity_facts` /
+  `entity_turns` / `characters` / `character_versions` / `memory_archives` / `wm_state` /
+  4 张 `recall_*` 表，并重建特征权重初始行、丢弃实体/角色懒缓存。
+- **事实不再被截断合并/静默丢弃**（`src/memory.js`）：相似度比较改用未截断原文；
+  `INSERT OR IGNORE` 被 `UNIQUE(side,norm)` 忽略时按 merge 处理（`hits+1`，不计 `added`）；
+  `insertFactRow` 返回真实插入结果。
+- **事实注入加相关性下限**（`src/memory.js`）：`query` 非空时，零 bigram 重叠且不是
+  `profile/preference/style/promise` 的事实**不注入**（症状：问"李四的降压药"却塞进
+  "张三青霉素过敏"）。
+- **历史清洗不再复制原文**（`src/db.js`）：`migrateTurnOrigins` 移到旧 JSON 导入之后，
+  只标 `origin`，不再把 system 文本写进 `memory_events`。
+- **水位线先取后等**（`src/memory.js`）：事实抽取/摘要的 `lastSeq` 在 `await` 之前取，
+  LLM 调用期间到达的轮次不会被跳过并标记已处理。
+- **脑镜像原子写 + 节流**（`src/memory.js`）：`brain.md` 走 `tmp + rename`，默认 2s 内最多写一次
+  （`force` 可绕：reset/close/手工 upsert）。
+
+### 修复：实体层（症状：虚词被当病人）
+
+- 新增 `BAD_NAMES`（量词/代词/虚词/通用称呼）与 `isAcceptableName`（长度 2..12、
+  不含停用字、首字不是数量/指示字）；`这位` `一个` `一起` `这些` `不是` `好` `再`
+  一律不建对象；删除 `pickName` 的两处单字兜底。
+- 敬称后缀规则要求候选以常见姓氏开头，并过 `isAcceptableName`。
+- `resolveMentions` 去掉 `list(500)` 窗口，改全表 + 白名单 + ASCII 词边界；
+  `findByName` 去掉 `list(200)` 窗口。
+- **不再把整句用户原话写成 `mention` 事实**（`ingestTurns` 只 `linkTurn`）：
+  「当前对象」不再退化成最近对话滚动窗口，也不会与召回原文双份注入；
+  `addFact` 去重改成 SQL；渲染结构化要点带 `[主诉]` 之类标签、空对象整块跳过、
+  超预算按整行裁；`kindLabelOf('person') → '人物'`。
+- `resolveForTurn`：没点名时必须出现指代词（他/她/它/这位/那位/这个/那个/该患者…）
+  才继承本会话焦点，避免换对象又没点名时把上一个患者档案当成"当前对象"。
+- `upsert` / `addFact` 的 id 修为 `shortId('ent')` / `shortId('efact')`
+  （原 `ent-undefined-…`）。
+
+### 修复：注入与预算
+
+- 实体段长度计入总预算；收尾提示必留；裁剪改成"按整段丢弃（self → user → work → 实体段整行）"，
+  不再末尾字符 `slice` 切半句。
+- facts 也进冷却（`fact:<id>`）；`stats.mood` 不再虚报；`preview()` / `assemble({advanceState:false})`
+  不推进 `round`、不写 `seen`、不记注入（原来每跑一次 `/brain` 都压制真实注入并污染学习统计）。
+- `recentTextsFor` 使用 `config.recallTopicTurns`（原来写死 2）；`recordRecallMiss` 前检查
+  学习开关。
+
+### 修复：开关与配置
+
+- `enabled: false` 现在**整层不工作**（四个插件都不建库、不迁移、不订阅、不 provide；
+  上下文层不注段、不消化、不归档、不注册 `/brain`）。服务不存在时其余层按"该层不可用"降级。
+- 删除死开关 `userName` / `agentName`（全仓零读取点）；`recallTopicTurns` 真正接线并收敛到 1..3。
+- `recallLearningEnabled: false` 时学习层**不读也不写**任何 `recall_*` 表。
+- `entityEnabled: false` 或 `entityExtractMode: 'off'` 时不再抽实体/字段；
+  `consolidateMode: 'off'` 时 `run()` 直接 disabled，插件也不再订阅。
+- `dynamicsEnabled: false` 时人格渲染基线（不读演化后的 traits）。
+- `store.booleanOr` 识别 `"false"/"0"/"no"/"off"` 字符串。
+- 兼容入口与 bundle 行同时存在时不重复 `provide`（`src/plugins/util.js`）；
+  `provide` 失败会关掉刚建的资源，不再漏 DB 句柄；`/brain` 注册保留 disposer（可重注册）。
+- `llm.js`：删掉不可达的 `provider/defaultModel` 分支；`max-tokens` 截断时打一次
+  `llm-truncated` 告警。
+
+### 修复：情绪 / 人格 / 域角色
+
+- 信号 `hit()` 加否定前缀判定（`不怎么/毫不/并不/不太/才不/不/没/无/未/非`，`特别/个别/分别` 例外）
+  与 ASCII 词边界：`我不累` 不再算累、`不开心`/`没成功` 不再算开心、`好吧` 不算提问。
+- 好感度改渐近增长（`+= 0.06 × (1 - affection)`，不饱和到 1.0），负面信号每轮最多 `-0.01`；
+  深夜惩罚只作用于 self 侧且数值真变才记轨迹；energy 扣减有下限（0.05）。
+- 域角色超预算收缩顺序：偏好 → 习惯 → 擅长 → 身份（截 120 字）→ 规范（整条丢）→ 转人工 →
+  不确定策略；**`redlines` 永不进收缩步骤**，删除字符级 `slice`。
+- 采集：`user/message` 里角色不是 user 的一律不当用户原话；连发用户消息**追加**不覆盖；
+  `parentSession` 判空不再误判子会话。
+
+### 测试 / 工程
+
+- 新增 `test/fixes.test.mjs`（9 条针对本版修复的回归）；`test/e2e.mjs` 修好收尾的 EPERM
+  （dispose + closeAllDatabases 后再删临时目录），退出码 0。
+- smoke 断言同步新语义：`context.disabled-no-section`（禁用即不 provide）、
+  `archive.dry-run-no-persist`、`migrate.system-origin-only`。
+- 新增 `LICENSE`（MIT，与 `package.json` 一致）；`package.json` 版本 `2.3.1`，
+  `files` 补上 `tools/` / `examples/` / `LICENSE` / `CHANGELOG.md`。
+- `cordis.patch.yml` 出厂默认改为保守值：`archiveEnabled: false`、`archiveDryRun: true`、
+  `entityExtractMode: rule`，删除 `userName` / `agentName`，与 `src/config.js` 的默认值一致。
+- 文档：README / DETAIL / test/README 同步上述语义与默认值；删除已过时的情绪注入示例。
+
+## v2.3.0 / v2.2.0 / v2.1.0 / v2.0.0 / v1.x
+
+历史变更见 README 对应小节。

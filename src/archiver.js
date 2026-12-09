@@ -220,10 +220,14 @@ export function measureArchiveTokens(ctx, session, shadowedSeqs, markerText) {
   try {
     const meter = ctx?.get?.('tokenMeter')
     if (!meter) return null
-    let shadowedTokens = null
+    // v2.3.1：measure(session) 一次就够（原来调两次，等于每个 turn/end 双倍扫上下文）。
+    let nodes = []
     if (typeof meter.measure === 'function') {
       const measurement = meter.measure(session)
-      const nodes = Array.isArray(measurement?.nodes) ? measurement.nodes : []
+      nodes = Array.isArray(measurement?.nodes) ? measurement.nodes : []
+    }
+    let shadowedTokens = null
+    if (nodes.length > 0) {
       const wanted = new Set(shadowedSeqs)
       let sum = 0
       let found = 0
@@ -234,12 +238,8 @@ export function measureArchiveTokens(ctx, session, shadowedSeqs, markerText) {
       }
       if (found > 0) shadowedTokens = sum
     }
-    const totalBefore = typeof meter.measure === 'function'
-      ? (() => {
-          const measurement = meter.measure(session)
-          const nodes = Array.isArray(measurement?.nodes) ? measurement.nodes : []
-          return nodes.reduce((sum, node) => sum + Number(node.heuristicTokens ?? node.tokens ?? 0), 0)
-        })()
+    const totalBefore = nodes.length > 0
+      ? nodes.reduce((sum, node) => sum + Number(node.heuristicTokens ?? node.tokens ?? 0), 0)
       : null
     let markerTokens = null
     if (typeof meter.estimateMessage === 'function') {
@@ -317,14 +317,17 @@ export function createArchiver({ ctx, config, log }) {
     return String(text ?? '').replace(/[\s\u200b-\u200d\ufeff]+/gu, '')
   }
 
-  /** 原文读回是否等价（容忍截断、空白差异）。 */
+  /**
+   * 原文读回是否等价（v2.3.1：严格相等）。
+   *
+   * 原来还接受「前缀关系」（注释说容忍存库截断）。但采集侧一旦截断，前缀也会通过，
+   * 「逐字比对」就名不副实——截断=丢尾部的错误会被这条安全闸放过。现在只容忍空白/
+   * 零宽字符差异，其余必须完全一致。
+   */
   function textCompatible(expected, actual) {
     const left = normalizeForCompare(expected)
     const right = normalizeForCompare(actual)
-    if (left === right) return true
-    if (left.length === 0 || right.length === 0) return left.length === right.length
-    // 存库可能按 maxTextChars 截断；前缀关系视为同一条原文。
-    return left.startsWith(right) || right.startsWith(left)
+    return left === right
   }
 
   /** 旧归档留下的标记节点（不是真实对话轮次）。 */
@@ -376,7 +379,17 @@ export function createArchiver({ ctx, config, log }) {
         skipped.push(seq)
         continue
       }
-      records.push({ id: stored.id, seq, turn: back.turn, user: back.user, assistant: back.assistant })
+      // v2.3.1：记录组的起止 seq——替换范围要以「真正落库的组」为准，不能直接用
+      // range.start/range.end（那是连续切片，可能跨过没落库的孤轮）。
+      records.push({
+        id: stored.id,
+        seq,
+        startSeq: group.startSeq,
+        endSeq: group.endSeq,
+        turn: back.turn,
+        user: back.user,
+        assistant: back.assistant,
+      })
       group.ids.push(stored.id)
     }
     return { records, skipped }
@@ -421,6 +434,45 @@ export function createArchiver({ ctx, config, log }) {
       })
       if (range === null) return { ok: false, reason: 'no-complete-turns' }
       if (range.reason !== undefined) return { ok: false, reason: range.reason }
+      const groups = range.groups
+      const atOf = (seq) => {
+        const time = session.eventAt(seq)?.time
+        return Number.isFinite(time) ? new Date(time).toISOString() : undefined
+      }
+      const markerFor = (turnCount, firstAt, lastAt) =>
+        archiveMarkerText({ turnCount, firstAt, lastAt, style: settings.archiveMarker })
+      const planBase = {
+        ok: true,
+        dryRun,
+        sessionId,
+        pressureBefore: before,
+      }
+
+      if (dryRun) {
+        // v2.3.1：dryRun **不得写库**。原来在 dryRun 分支之前就 persistOriginals，等于
+        // 每个 turn/end 都往 memory_turns 写一遍（还会顺手触发 maxTurns 裁剪 + 重写 markdown）。
+        const markerText = markerFor(groups.length, atOf(groups[0]?.endSeq), atOf(groups[groups.length - 1]?.endSeq))
+        const tokenEstimate = measureArchiveTokens(ctx, session, range.shadowedSeqs, markerText)
+        stats.dryRuns += 1
+        stats.lastAt = startedAt
+        stats.lastSessionId = sessionId
+        const plan = {
+          ...planBase,
+          startSeq: range.start,
+          endSeq: range.end,
+          turnCount: groups.length,
+          turnIds: [],
+          shadowedNodes: range.shadowedSeqs.length,
+          shadowedTokens: tokenEstimate?.shadowedTokens ?? null,
+          estimatedBefore: tokenEstimate?.estimatedBefore ?? null,
+          estimatedAfter: tokenEstimate?.estimatedAfter ?? null,
+          markerTokens: tokenEstimate?.markerTokens ?? null,
+          marker: markerText,
+        }
+        log('archive-dry-run', plan)
+        return plan
+      }
+
       const persisted = persistOriginals(memory, session, range)
       const records = persisted.records
       if (records.length === 0) {
@@ -428,37 +480,56 @@ export function createArchiver({ ctx, config, log }) {
         log('archive-skip', { sessionId, reason: 'no-valid-turns', skippedSeqs: persisted.skipped.slice(0, 20) })
         return { ok: false, reason: 'no-valid-turns', skipped: persisted.skipped.length }
       }
-      const firstAt = records[0]?.seq !== undefined ? session.eventAt(records[0].seq)?.time : undefined
-      const lastAt = records[records.length - 1]?.seq !== undefined ? session.eventAt(records[records.length - 1].seq)?.time : undefined
-      const markerText = archiveMarkerText({
-        turnCount: records.length,
-        firstAt: Number.isFinite(firstAt) ? new Date(firstAt).toISOString() : undefined,
-        lastAt: Number.isFinite(lastAt) ? new Date(lastAt).toISOString() : undefined,
-        style: settings.archiveMarker,
-      })
-      const tokenEstimate = measureArchiveTokens(ctx, session, range.shadowedSeqs, markerText)
+      // v2.3.1：区间里只要有一组没真正落库（旧标记 / 读回不一致 / 孤轮），整批放弃。
+      // 替换区间是连续的 startSeq..endSeq，任何没落库的节点被 shadow 掉就永久丢失；
+      // 宁可这次不归档，也绝不丢原文。
+      if (records.length !== groups.length) {
+        stats.skipped += 1
+        log('archive-skip', {
+          sessionId,
+          reason: 'skipped-in-range',
+          groups: groups.length,
+          persisted: records.length,
+          skippedSeqs: persisted.skipped.slice(0, 20),
+        })
+        return { ok: false, reason: 'skipped-in-range', groups: groups.length, persisted: records.length }
+      }
+      // 替换范围以实际落库的组为准（正常应等于 range.start..range.end）。
+      const startSeq = records[0].startSeq
+      const endSeq = records[records.length - 1].endSeq
+      const shadowedSeqs = range.shadowedSeqs.filter((seq) => seq >= startSeq && seq <= endSeq)
+      // v2.3.1：除了「有没有组没落库」，还要校验**每个将被 shadow 的节点都真的属于某个
+      // 已落库的组**。孤轮（只有 user、没有 assistant 的轮）在建组阶段就被过滤掉了，
+      // 计数对比发现不了它；这里按区间覆盖逐节点核对，漏一个就整批放弃。
+      const coveredByRecords = (seq) =>
+        records.some((record) => record.startSeq <= seq && seq <= record.endSeq)
+      const uncoveredSeqs = shadowedSeqs.filter((seq) => !coveredByRecords(seq))
+      if (shadowedSeqs.length !== range.shadowedSeqs.length || uncoveredSeqs.length > 0) {
+        stats.skipped += 1
+        log('archive-skip', {
+          sessionId,
+          reason: 'skipped-in-range',
+          stage: 'shadowed',
+          startSeq,
+          endSeq,
+          uncoveredSeqs: uncoveredSeqs.slice(0, 20),
+        })
+        return { ok: false, reason: 'skipped-in-range', stage: 'shadowed', uncovered: uncoveredSeqs.length }
+      }
+      const markerText = markerFor(records.length, atOf(startSeq), atOf(endSeq))
+      const tokenEstimate = measureArchiveTokens(ctx, session, shadowedSeqs, markerText)
       const plan = {
-        ok: true,
-        dryRun,
-        sessionId,
-        startSeq: range.start,
-        endSeq: range.end,
+        ...planBase,
+        startSeq,
+        endSeq,
         turnCount: records.length,
         turnIds: records.map((record) => record.id),
-        shadowedNodes: range.shadowedSeqs.length,
+        shadowedNodes: shadowedSeqs.length,
         shadowedTokens: tokenEstimate?.shadowedTokens ?? null,
         estimatedBefore: tokenEstimate?.estimatedBefore ?? null,
         estimatedAfter: tokenEstimate?.estimatedAfter ?? null,
         markerTokens: tokenEstimate?.markerTokens ?? null,
         marker: markerText,
-        pressureBefore: before,
-      }
-      if (dryRun) {
-        stats.dryRuns += 1
-        stats.lastAt = startedAt
-        stats.lastSessionId = sessionId
-        log('archive-dry-run', plan)
-        return plan
       }
 
       const markerMessage = {
@@ -470,8 +541,8 @@ export function createArchiver({ ctx, config, log }) {
       let appended
       try {
         appended = session.append('user/message', markerMessage, {
-          surfaceOp: { op: 'replace', startSeq: range.start, endSeq: range.end },
-          sourceEventSeqs: [...range.shadowedSeqs],
+          surfaceOp: { op: 'replace', startSeq, endSeq },
+          sourceEventSeqs: [...shadowedSeqs],
         })
       } catch (error) {
         stats.failures += 1
@@ -485,8 +556,8 @@ export function createArchiver({ ctx, config, log }) {
       const archive = memory.recordArchive({
         sessionId,
         at: startedAt,
-        startSeq: range.start,
-        endSeq: range.end,
+        startSeq,
+        endSeq,
         turnCount: records.length,
         tokensBefore: tokenEstimate?.estimatedBefore ?? before?.tokens ?? null,
         tokensAfter: tokenEstimate?.estimatedAfter ?? pressurePercent(ctx, session)?.tokens ?? null,

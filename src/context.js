@@ -152,7 +152,17 @@ function workingBudgetOf(config, moodState, traitsUser) {
  * @returns {{text: string, sections: string[], stats: object}}
  */
 export function buildContextText(input) {
-  const { config = {}, memory, mood, persona, userText = '', recentUserTexts = [], recallState } = input ?? {}
+  const {
+    config = {},
+    memory,
+    mood,
+    persona,
+    userText = '',
+    recentUserTexts = [],
+    recallState,
+    // v2.3.1：预览（`/brain`）传 false —— 只算文本，不推进冷却轮次、不写 `seen`。
+    advanceState = true,
+  } = input ?? {}
   const maxChars = Math.max(200, Number(config.maxChars ?? 1800))
   const factLimit = Number(config.factLimit ?? 6)
   const recallLimit = Math.max(0, Number(config.recallLimit ?? 3))
@@ -220,7 +230,8 @@ export function buildContextText(input) {
 
   // ---- 注入冷却状态（同一记忆不要每轮重复注入）----
   const state = recallState ?? { round: 0, seen: new Map() }
-  state.round = (Number(state.round) || 0) + 1
+  // v2.3.1：advanceState === false 时只读不写（预览不能让真实注入被冷却压制）。
+  if (advanceState) state.round = (Number(state.round) || 0) + 1
   /** 是否因为「刚注入过且本轮没再提到」而应跳过。 */
   function cooling(id, termsText) {
     const seen = state.seen.get(id)
@@ -289,11 +300,20 @@ export function buildContextText(input) {
   }
   if (factsUser.length > 0) {
     stats.facts.user = factsUser.length
-    for (const fact of factsUser) push(line(fact.text, 60), 1, 'user')
+    for (const fact of factsUser) {
+      // v2.3.1：事实也进冷却（同一句画像不要每轮都灌一遍）。
+      const id = `fact:${fact.id ?? normalizeQueryText(fact.text).slice(0, 24)}`
+      if (cooling(id, '')) continue
+      push(line(fact.text, 60), 1, 'user', id)
+    }
   }
   if (factsSelf.length > 0) {
     stats.facts.self = factsSelf.length
-    for (const fact of factsSelf) push(line(fact.text, 60), 1, 'self')
+    for (const fact of factsSelf) {
+      const id = `fact:${fact.id ?? normalizeQueryText(fact.text).slice(0, 24)}`
+      if (cooling(id, '')) continue
+      push(line(fact.text, 60), 1, 'self', id)
+    }
   }
   // 相关记忆（tier 2）：先情节（摘要索引），再旧对话原文兜底。
   // 原文永远在 memory_turns 里，这里注入的是「原文片段 + 来源标签」。
@@ -371,31 +391,34 @@ export function buildContextText(input) {
     stats.hasSummary = true
     push(`更早的印象：${line(summaries.self.text, 120)}`, 3, 'self')
   }
-  if (moodState && moodState.user) {
-    // 不再注入「此刻状态」：用户累不累由用户自己说，不从一个随时间衰减的
-    // 数值替他下结论（工作会话里这行是噪音，还会误导助手去「关心」）。
-    stats.mood = true
-  }
+  // 情绪行不再注入：用户累不累由用户自己说，不从一个随时间衰减的数值替他下结论
+  // （工作会话里这行是噪音，还会误导助手去「关心」）。v2.3.1 起 `stats.mood` 只在
+  // 真的注入了情绪行时才置 true —— 现在不注入，就保持 false。
   if (personaRender && Array.isArray(personaRender.lines?.user)) {
     stats.persona = true
     for (const traitLine of personaRender.lines.user.slice(0, 3)) push(traitLine, 4, 'user')
-  }
-  if (moodState && moodState.self) {
-    // 助手自己的状态行同样不再注入。
-    stats.mood = true
   }
   if (personaRender && Array.isArray(personaRender.lines?.self)) {
     stats.persona = true
     for (const traitLine of personaRender.lines.self.slice(0, 3)) push(traitLine, 4, 'self')
   }
 
+  // ---- v2.3.1：实体段先算，长度计入总预算 ----
+  // 原来实体段在装箱之后才拼上、完全不计预算，最后的 `slice(0, maxChars)` 会把收尾
+  // 提示和最后一行切掉（还可能是半句）。现在先算实体段，把它占的字符从预算里扣掉。
+  const entitySection = renderEntitySection(entityProfiles, {
+    maxChars: Math.max(80, Number(config.entityMaxChars ?? 400)),
+    turnLimit: Math.max(1, Number(config.entityTurnLimit ?? 3)),
+    related: entityRelated,
+  })
+  const reserved = entitySection.length > 0 ? entitySection.length + 2 : 0
+
   // ---- 预算裁剪：按 tier 从高优先级到低优先级装箱 ----
-  const budget = maxChars - PROMPT_HINT.length
+  const budget = Math.max(0, maxChars - PROMPT_HINT.length - reserved)
   const headerCost = { work: WORK_MEMORY_HEADER.length + 1, user: 14, self: 20 }
   const headerAdded = { work: false, user: false, self: false }
-  const included = { work: [], user: [], self: [] }
-  const includedIds = []
-  const workCap = Math.min(budget, workingBudgetOf(config, moodState, traitsUser))
+  const included = { work: [], user: [], self: [] } // [{ text, id }]
+  const workCap = Math.min(budget, Math.max(0, workingBudgetOf(config, moodState, traitsUser) - reserved))
   let used = 0
   let workUsed = 0
   for (const tier of [0, 1, 2, 3, 4]) {
@@ -406,50 +429,77 @@ export function buildContextText(input) {
       const extra = headerAdded[item.section] ? 0 : headerCost[item.section]
       if (used + item.cost + extra > budget) continue
       if (item.section === 'work' && workUsed + item.cost + extra > workCap) continue
-      included[item.section].push(item.text)
-      if (item.id !== undefined) includedIds.push(item.id)
+      included[item.section].push({ text: item.text, id: item.id })
       used += item.cost + extra
       if (item.section === 'work') workUsed += item.cost + extra
       headerAdded[item.section] = true
     }
   }
 
-  // ---- 渲染 ----
-  const sections = []
-  // v2.3.0：实体优先（本轮提到的对象档案）放在最前面 —— 预算不够时先保它。
-  const entitySection = renderEntitySection(entityProfiles, {
-    maxChars: Math.max(80, Number(config.entityMaxChars ?? 400)),
-    turnLimit: Math.max(1, Number(config.entityTurnLimit ?? 3)),
-    related: entityRelated,
-  })
-  if (entitySection.length > 0) sections.push(entitySection)
-  if (included.work.length > 0) {
-    sections.push([WORK_MEMORY_HEADER, ...included.work.map((item) => `- ${item}`)].join('\n'))
+  // ---- 渲染：先按段拼，再整段丢弃（不做字符级 slice）----
+  const parts = []
+  // v2.3.0：实体优先（本轮提到的对象档案）放在最前面 —— 预算不够时最后丢它。
+  if (entitySection.length > 0) parts.push({ kind: 'entity', text: entitySection, ids: [] })
+  const workItems = included.work
+  if (workItems.length > 0) {
+    parts.push({
+      kind: 'work',
+      text: [WORK_MEMORY_HEADER, ...workItems.map((item) => `- ${item.text}`)].join('\n'),
+      ids: workItems.map((item) => item.id).filter((id) => id !== undefined),
+    })
   }
   if (config.includeUser !== false && included.user.length > 0) {
-    sections.push(['【关于你（用户）】', ...included.user.map((item) => `- ${item}`)].join('\n'))
+    parts.push({
+      kind: 'user',
+      text: ['【关于你（用户）】', ...included.user.map((item) => `- ${item.text}`)].join('\n'),
+      ids: included.user.map((item) => item.id).filter((id) => id !== undefined),
+    })
   }
   if (config.includeSelf !== false && included.self.length > 0) {
-    sections.push(['【关于我（这个助手）】', ...included.self.map((item) => `- ${item}`)].join('\n'))
+    parts.push({
+      kind: 'self',
+      text: ['【关于我（这个助手）】', ...included.self.map((item) => `- ${item.text}`)].join('\n'),
+      ids: included.self.map((item) => item.id).filter((id) => id !== undefined),
+    })
   }
-  if (sections.length === 0) return { text: '', sections: [], stats }
+  if (parts.length === 0) return { text: '', sections: [], stats }
+  const renderParts = () => [...parts.map((part) => part.text), PROMPT_HINT].join('\n\n')
+  // 丢弃顺序：self → user → work（实体段最后，且只能按整行裁）。
+  for (const kind of ['self', 'user', 'work']) {
+    if (renderParts().length <= maxChars) break
+    const index = parts.findIndex((part) => part.kind === kind)
+    if (index >= 0) parts.splice(index, 1)
+  }
+  while (renderParts().length > maxChars) {
+    const entityPart = parts.find((part) => part.kind === 'entity')
+    if (entityPart === undefined) break
+    const rows = entityPart.text.split('\n')
+    if (rows.length <= 1) {
+      parts.splice(parts.indexOf(entityPart), 1)
+      break
+    }
+    entityPart.text = rows.slice(0, -1).join('\n')
+  }
+  if (parts.length === 0) return { text: '', sections: [], stats }
 
-  const text = [...sections, PROMPT_HINT].join('\n\n').slice(0, maxChars)
+  const text = renderParts()
+  const injectedIds = parts.flatMap((part) => part.ids)
+  const keptWork = parts.some((part) => part.kind === 'work') ? workItems : []
   stats.chars = text.length
-  stats.workingMemory.count = included.work.length
-  stats.workingMemory.ids = includedIds
-  stats.workingMemory.chars = included.work.reduce((total, item) => total + item.length + 3, 0)
+  stats.workingMemory.count = keptWork.length
+  stats.workingMemory.ids = injectedIds
+  stats.workingMemory.chars = keptWork.reduce((total, item) => total + item.text.length + 3, 0)
   // 来源元数据：episode 给 turnIds 指针，旧对话给 turn id / sessionId / seq / 时间——
   // 需要原文时调用 brainMemory.fetchTurn(id) / fetchRange(sessionId, from, to) 精确取回。
-  const includedSet = new Set(includedIds)
+  const includedSet = new Set(injectedIds)
   stats.workingMemory.sources = sources.filter(
     (source) => includedSet.has(`ep:${source.id}`) || includedSet.has(`turn:${source.id}`),
   )
-  stats.recalls.count = included.work.length
-  // 记录本轮真正注入过的记忆：下一轮起按冷却窗口抑制重复注入。
+  stats.recalls.count = keptWork.length
+  // 记录本轮真正注入过的记忆：下一轮起按冷却窗口抑制重复注入（预览时不写）。
   const round = state.round
-  for (const id of includedIds) state.seen.set(id, { round })
-  return { text, sections, stats }
+  if (advanceState) for (const id of injectedIds) state.seen.set(id, { round })
+  return { text, sections: parts.map((part) => part.text), stats }
 }
 
 /**
@@ -529,7 +579,11 @@ export function createContextService({ ctx, config, log }) {
   function applyAttribution(memory, items, attribution, sessionId) {
     try {
       memory.applyRecallAttribution({ items, attribution })
-      if (Array.isArray(attribution.missedTopicTerms) && attribution.missedTopicTerms.length > 0) {
+      if (
+        Array.isArray(attribution.missedTopicTerms) &&
+        attribution.missedTopicTerms.length > 0 &&
+        recallLearningEnabled(memory)
+      ) {
         memory.recordRecallMiss({
           sessionId,
           at: new Date().toISOString(),
@@ -599,20 +653,32 @@ export function createContextService({ ctx, config, log }) {
     return typeof latest?.user === 'string' ? latest.user : ''
   }
 
-  /** 取最近 1–2 轮用户文本（扩展检索词；去掉本轮那条）。 */
+  /** 取最近 1–N 轮用户文本（扩展检索词；去掉本轮那条）。N 由 recallTopicTurns 控制。 */
   function recentTextsFor(sessionId, memory, currentText) {
+    // v2.3.1：话题窗口不再写死 2，跟 config.recallTopicTurns 对齐（1..3，默认 2）。
+    const topicTurns = Math.min(3, Math.max(1, Number(config.recallTopicTurns ?? 2)))
     const own = typeof sessionId === 'string' ? recentUserBySession.get(sessionId) : undefined
     if (own !== undefined && own.length > 1) {
-      return own.slice(0, -1).slice(-2).filter((text) => text !== currentText)
+      return own.slice(0, -1).slice(-topicTurns).filter((text) => text !== currentText)
     }
     if (memory && typeof memory.recentTurns === 'function') {
       return memory
-        .recentTurns(3)
+        .recentTurns(topicTurns + 1)
         .map((turn) => turn.user)
         .filter((text) => typeof text === 'string' && text.length > 0 && text !== currentText)
-        .slice(-2)
+        .slice(-topicTurns)
     }
     return []
+  }
+
+  /** 召回学习是否开着（关闭时不记 miss、不写表；M 组会保证读写都短路）。 */
+  function recallLearningEnabled(memory) {
+    try {
+      const info = memory && typeof memory.recallLearning === 'function' ? memory.recallLearning() : undefined
+      return info?.enabled === true
+    } catch {
+      return false
+    }
   }
 
   /** 订阅用户消息（只读事件，带回执 disposer）。 */
@@ -638,8 +704,8 @@ export function createContextService({ ctx, config, log }) {
           const memory = layer(ctx, 'brainMemory')
           // 1) 上一轮注入的归因（用本轮 user 文本 + 上一轮 assistant 回复）。
           finalizeInjection(memory, sessionId, text)
-          // 2) 遗忘信号：记 miss 并加权相关词，下一轮召回优先。
-          if (memory && typeof memory.recordRecallMiss === 'function') {
+          // 2) 遗忘信号：记 miss 并加权相关词，下一轮召回优先（学习关闭时不落表）。
+          if (memory && typeof memory.recordRecallMiss === 'function' && recallLearningEnabled(memory)) {
             const signal = detectForgetSignal(text)
             if (signal !== null) {
               const terms = forgetTopicTerms(text, previousUserText(sessionId))
@@ -737,6 +803,8 @@ export function createContextService({ ctx, config, log }) {
     const mood = layer(ctx, 'brainMood')
     const persona = layer(ctx, 'brainPersona')
     const sessionId = typeof input.sessionId === 'string' ? input.sessionId : undefined
+    // v2.3.1：预览传 advanceState:false —— 不动冷却状态、不记「已注入」。
+    const advanceState = input.advanceState !== false
     const userText =
       typeof input.userText === 'string' && input.userText.length > 0 ? input.userText : queryTextFor(sessionId, memory)
     const recentUserTexts = Array.isArray(input.recentUserTexts)
@@ -751,8 +819,9 @@ export function createContextService({ ctx, config, log }) {
       recentUserTexts,
       recallState,
       sessionId,
+      advanceState,
     })
-    noteInjection(memory, sessionId, result)
+    if (advanceState) noteInjection(memory, sessionId, result)
     lastRecall = {
       count: result.stats.workingMemory.count,
       chars: result.stats.workingMemory.chars,
@@ -769,7 +838,9 @@ export function createContextService({ ctx, config, log }) {
 
   /** 预览（命令 / 调试用）。 */
   function preview() {
-    const assembled = assemble({})
+    // v2.3.1：预览不得推进注入冷却、不得写召回学习统计（原来每看一次 `/brain`
+    // 都会让下一轮真实注入被冷却压制）。
+    const assembled = assemble({ advanceState: false })
     return {
       text: assembled.text,
       sections: assembled.systemSections,
