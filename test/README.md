@@ -13,11 +13,21 @@ $node = 'C:\Users\Administrator\.dsh\dsh-runtimes\dsh-next-primary-runtime\depen
 & $node test\role.test.mjs        # 16 项：域角色（通用规范 + 红线不丢 + 信号否定词）
 & $node test\fixes.test.mjs       # 9 项：v2.3.1 修复回归
 & $node test\scope.test.mjs       # 13 项：v2.3.2 事实作用域 + schema 6→7 迁移
+& $node test\case.test.mjs        # 12 项：v2.3.3 匿名病例（没有名字也能认人）
 & $node test\mood-fix-check.mjs   # 情绪回归探针
 & $node tools\verify-learning.mjs # 召回自学习端到端
 ```
 
 全部跑完都是退出码 0（`e2e.mjs` 在 v2.3.1 修好了收尾的 EPERM）。
+
+## v2.3.3 回归（`test/case.test.mjs`）
+
+- 锚点规则：症状 + 患者语境才算；「我头疼」是用户自己，不建；闲聊不建；「另一个病人」标记换人。
+- 同一会话多轮 → 同一个病例；换人词 → 同会话新建第二个病例；病例渲染成
+  「未命名患者（病例 · 头晕）」，不把症状当人名。
+- 后来给出真名 → 病例并入具名对象、病例让出「当前对象」；升级时轮次与要点一起搬走。
+- `resolveForTurn`：没点名时用本会话病例兜底；闲聊不注入；首次说症状就能建档。
+- schema 8：`entities.session_id` 让同名症状在不同会话不互相复用。
 
 ## v2.3.2 回归（`test/scope.test.mjs`）
 

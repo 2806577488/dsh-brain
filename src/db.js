@@ -25,7 +25,7 @@ import { classifyTextOrigin } from './roles.js'
 import { readJsonFile, stampNow } from './store.js'
 
 /** 当前 schema 版本（`meta.schema_version`，同时写 `PRAGMA user_version`）。 */
-export const SCHEMA_VERSION = 7
+export const SCHEMA_VERSION = 8
 
 /** 召回学习：全局特征权重的初始行（v2.1.0）。 */
 export const RECALL_FEATURES = Object.freeze(['relevance', 'salience', 'recency', 'topic', 'affection'])
@@ -237,6 +237,8 @@ const SCHEMA_SQL = [
      PRIMARY KEY(character_id, version)
    )`,
   // 实体（患者 / 客户 / 项目 / 宠物…）：跨会话的对象档案。
+  // v2.3.3：`session_id` 只给「匿名病例」（kind='case'）用——用户不喊名字时按症状建的本会话对象，
+  // 不能跨会话复用同名的另一个病例。
   `CREATE TABLE IF NOT EXISTS entities (
      id TEXT PRIMARY KEY,
      kind TEXT NOT NULL DEFAULT 'person',
@@ -244,6 +246,7 @@ const SCHEMA_SQL = [
      aliases TEXT NOT NULL DEFAULT '',
      attrs TEXT NOT NULL DEFAULT '{}',
      source TEXT NOT NULL DEFAULT 'rule',
+     session_id TEXT,
      created_at TEXT NOT NULL,
      updated_at TEXT
    )`,
@@ -308,6 +311,8 @@ const INDEX_SQL = [
   // 不再重复建 `idx_memory_turns_session_seq`。
   'CREATE INDEX IF NOT EXISTS idx_entities_name ON entities(name)',
   'CREATE INDEX IF NOT EXISTS idx_entity_facts_entity_text ON entity_facts(entity_id, text)',
+  // v2.3.3：匿名病例按会话查（一个会话一个「当前病例」）。
+  'CREATE INDEX IF NOT EXISTS idx_entities_session ON entities(kind, session_id)',
   // v2.3.2：事实作用域查询（factsForPrompt 会按 side + scope 过滤）。
   'CREATE INDEX IF NOT EXISTS idx_memory_facts_scope ON memory_facts(side, scope_kind, scope_id)',
 ]
@@ -364,6 +369,8 @@ function ensureSchema(db, meta) {
   ensureColumn(db, 'memory_turns', 'archived', 'archived INTEGER NOT NULL DEFAULT 0')
   ensureColumn(db, 'memory_turns', 'archive_id', 'archive_id TEXT')
   ensureColumn(db, 'memory_turns', 'origin', 'origin TEXT')
+  // v2.3.3：匿名病例（kind='case'）按会话区分，旧库补列。
+  ensureColumn(db, 'entities', 'session_id', 'session_id TEXT')
   // v2.1.0：召回特征权重初始化（幂等；只补缺的行）。
   seedRecallFeatures(db)
   // 注意：历史 origin 清洗（migrateTurnOrigins）已挪到 `acquireDatabase` 里、旧 JSON 导入之后执行——
