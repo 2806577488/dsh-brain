@@ -1,4 +1,9 @@
-# DSH 助手大脑（@shenyue/dsh-brain v2.3.2）
+# DSH 助手大脑（@shenyue/dsh-brain v2.3.3）
+
+v2.3.3 是**匿名病例**版：用户不知道患者姓名时，按「症状 + 患者语境」在本会话建匿名病例
+（`kind='case'`，显示「未命名患者（病例 · 头晕）」），后来知道名字再整体并入具名对象。
+schema 8：`entities` 加 `session_id`。设计见 `docs/DESIGN-anonymous-case-v2.3.3.md`，
+手机端迁移见 `docs/MIGRATION-v2.3.3.md`。
 
 v2.3.2 是**事实作用域**版：给事实加 `scope_kind / scope_id / source_session`（schema 6 → 7），
 写入时按"长期画像 vs 本场事件"归因，注入时按"global ∨ 本会话 ∨ 本轮焦点对象 ∨ 本角色"
@@ -27,8 +32,9 @@ v2.1.0 的核心：**角色隔离（系统/代理消息永不进 user 侧）+ �
   `recall_item_stats` / `recall_term_weights` / `recall_misses` / `recall_feature_weights`；
   schema 6（v2.3.0）：新增 `entities` / `entity_facts` / `entity_turns` / `characters` /
   `character_versions` / `wm_state`。schema 7（v2.3.2）：`memory_facts` 加
-  `scope_kind / scope_id / source_session` 并改用 `UNIQUE(side, scope_kind, scope_id, norm)`
-  （当前 schema 版本 = 7）。
+  `scope_kind / scope_id / source_session` 并改用 `UNIQUE(side, scope_kind, scope_id, norm)`。
+  schema 8（v2.3.3）：`entities` 加 `session_id`（匿名病例按会话区分）。
+  （当前 schema 版本 = 8）。
   历史轮次在打开时按内容清洗（`turns-origin-migrated` 日志给出 user/system 数字；
   v2.3.1 起只标 `origin`，不再把 system 文本复制进 `memory_events`）。
 - 学习在 `src/learning.js`：`attributeUse`（rule；只有下一轮 user 确认才 used，助手复述算 echo
@@ -458,7 +464,7 @@ surface 替换（`session.append(..., { surfaceOp:{op:'replace', startSeq, endSe
 | `collector_pending(session_id, layer, user_text, seq, at)` | 等待助手回复的「用户消息」（v1.1.1 起）；插件重载/DSH 重启后仍可配对，不丢人类消息 |
 | `characters(id, name, emoji, definition, evidence_turns, last_evidence_seq, version, source, updated_at, created_at)` | 角色（v2.2.0）：模型从对话写出的「我是谁」；`version`=0 表示还没 bootstrap |
 | `character_versions(character_id, version, definition, reason, evidence_turns, created_at)` | 角色定义历史（只增不改）：每一版是谁、因为什么（bootstrap / revise） |
-| `entities(id, kind, name, aliases, attrs, source, created_at, updated_at)` | 实体（v2.2.0 建表，v2.3.0 接逻辑）：患者/客户/项目…跨会话对象档案 |
+| `entities(id, kind, name, aliases, attrs, source, session_id, created_at, updated_at)` | 实体（v2.2.0 建表，v2.3.0 接逻辑）：患者/客户/项目…跨会话对象档案；v2.3.3 起 `kind='case'` 是**匿名病例**（按症状建、`session_id` 标所属会话） |
 | `entity_facts(id, entity_id, kind, text, at, turn_id, session_id, created_at)` | 实体事实：挂到具体对象上的带时间要点 |
 | `entity_turns(entity_id, turn_id, at, session_id)` | 实体 ↔ 轮次：对象最近聊过什么、原文溯源 |
 | `wm_state(session_id, kind, data, updated_at)` | 表意识槽位（v2.3.0）：「眼下在说谁」的实体 id + 时间，带 TTL |

@@ -1,5 +1,36 @@
 # 变更记录
 
+## v2.3.3 — 匿名病例（不知道名字也能认人）
+
+> 设计：[`docs/DESIGN-anonymous-case-v2.3.3.md`](docs/DESIGN-anonymous-case-v2.3.3.md)
+> 手机端迁移：[`docs/MIGRATION-v2.3.3.md`](docs/MIGRATION-v2.3.3.md)
+
+**问题**：v2.3.2 之前实体层只认名字（`患者张三` / `病人：李姐` / `张三先生`），但真实使用里
+用户往往**不知道对方姓名**，只会说「这个病人头晕三天」。没有名字就抽不出对象 → 当前对象为空、
+记忆退回"关于用户的一锅粥"、跨患者讨论时仍然只能靠相似度猜。
+
+**改法**：用「症状 + 患者语境」在本会话建**匿名病例**，后来知道名字再合并。
+
+- `src/entities.js` 新增：
+  - `CASE_SYMPTOM_TERMS`（通用症状词表，可扩展）+ `extractCaseAnchor(text)`
+    → `{anchor, switched} | null`：必须命中症状词 + 患者语境；句首「我/咱/本人」且无强语境词时不建
+    （那是用户自己的症状）；锚点取最长症状词。
+  - store：`sessionCase(sessionId)` / `currentCase(sessionId)`（焦点里的病例）/
+    `ensureSessionCase({sessionId, anchor, switched})` / `upgradeCaseToEntity(caseId, entityId)`。
+- 「当前病例」由**焦点**决定（不是"最近创建的那个"）：说「他/这个」接回焦点病例；
+  换人词（另一个/换个/下一个…）在同会话新建病例（一个会话可有多位患者）。
+- 后来给出真名（或点到具名对象）：病例的 `entity_turns` / `entity_facts` **整体迁移**到具名实体，
+  删病例、焦点切过去——"先按症状记、后来知道叫张三"的合并路径。
+- 注入渲染：`【当前对象 · 未命名患者（病例 · 头晕）】`（不把症状当人名）；
+  `kindLabelOf('case') === '病例'`。
+- DB：schema 8，`entities` 加 `session_id`（旧库 `ensureColumn` 幂等补列）+ `idx_entities_session`；
+  命名实体 `session_id = NULL`，同名症状在不同会话不会复用成同一个病例。
+- 测试：新增 `test/case.test.mjs`（12 条：锚点规则、同会话多轮同一病例、换人新建、
+  "我头疼"不建、闲聊不注入、首次说症状就建档、名字升级时轮次/要点一起搬走）。
+
+**取舍**：跨会话同一患者**不自动合并**（没有名字就没有可靠身份，自动合并=串味）；
+不覆盖的症状表述不建病例（可通过词表扩展）；LLM 判对象暂不做。
+
 ## v2.3.2 — 事实作用域（跨患者串味的根治）
 
 > schema 6 → 7（`memory_facts` 重建表）。设计见

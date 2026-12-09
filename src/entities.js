@@ -173,6 +173,49 @@ const SURNAMES = new Set(
 const MAX_NAME_CHARS = 12
 
 /**
+ * v2.3.3：**通用症状词表** —— 用户通常不知道患者姓名（「这个病人头晕三天」），
+ * 所以对象不能只靠名字识别。这里只用通用症状词，不绑定任何科室；调用方可自行扩展。
+ */
+export const CASE_SYMPTOM_TERMS = Object.freeze([
+  '头晕', '头痛', '头疼', '偏头痛', '眩晕', '咳嗽', '咳痰', '发烧', '发热', '低烧', '高烧',
+  '咽痛', '嗓子疼', '鼻塞', '流鼻涕', '胃胀', '胃痛', '腹胀', '腹痛', '腹泻', '便秘',
+  '恶心', '呕吐', '反酸', '烧心', '食欲不振', '失眠', '多梦', '嗜睡', '乏力', '疲劳',
+  '胸闷', '心悸', '心慌', '气短', '气喘', '腰痛', '腿麻', '关节痛', '水肿', '口干', '口苦',
+  '盗汗', '怕冷', '出汗', '皮疹', '瘙痒', '过敏', '月经', '痛经', '白带', '尿频', '尿痛', '便血',
+])
+
+/** 患者语境词（出现这些才算「在说某个患者」）。 */
+const CASE_CONTEXT_RE = /患者|病人|病号|这位|那位|对方|他|她|复诊|来看|又来|主诉|病例|一例/u
+/** 强语境词（有它就不怕句首是「我」）。 */
+const CASE_STRONG_CONTEXT_RE = /患者|病人|病号|复诊|主诉|病例/u
+/** 显式换人（另一个病人 / 换个病人 / 下一位…）。 */
+const CASE_SWITCH_RE = /另一个|换个|换一个|下一个|下一位|又来一个|新病人|另一位|又一例|再看一个/u
+
+/**
+ * 从一条用户消息里抽「病例锚」（v2.3.3）。
+ *
+ * 规则（宁缺毋滥）：
+ *   - 必须命中一个症状词；
+ *   - 必须有患者语境词；
+ *   - 句首是「我/咱/本人」且没有强语境词 → 这是用户自己的症状，不建病例；
+ *   - 锚点取最长的症状词（更具体、更稳定），并标记是否显式换人。
+ *
+ * @param {string} text 用户消息。
+ * @returns {{anchor: string, switched: boolean}|null}
+ */
+export function extractCaseAnchor(text) {
+  const source = String(text ?? '')
+  if (source.trim().length === 0) return null
+  const symptoms = CASE_SYMPTOM_TERMS.filter((term) => source.includes(term))
+  if (symptoms.length === 0) return null
+  if (!CASE_CONTEXT_RE.test(source)) return null
+  const strong = CASE_STRONG_CONTEXT_RE.test(source)
+  if (!strong && /^\s*(我|咱|本人)/u.test(source)) return null
+  const anchor = [...symptoms].sort((left, right) => right.length - left.length)[0]
+  return { anchor, switched: CASE_SWITCH_RE.test(source) }
+}
+
+/**
  * 候选名是否达到「可以建号」的门槛（v2.3.1）。
  *
  * 规则抽取的所有入口（前缀、敬称后缀、resolve 提及）都要过这一关，避免
@@ -371,6 +414,8 @@ export function rowToEntity(row) {
       .filter((item) => item.length > 0),
     attrs: row.attrs ?? '{}',
     source: row.source ?? 'rule',
+    // v2.3.3：匿名病例按会话区分（命名实体为 null）。
+    sessionId: typeof row.session_id === 'string' && row.session_id.length > 0 ? row.session_id : null,
     createdAt: row.created_at ?? null,
     updatedAt: row.updated_at ?? null,
   }
@@ -385,7 +430,11 @@ export function renderEntitySection(profiles, { maxChars = 400, turnLimit = 3, r
     const turns = (profile.turns ?? []).slice(0, turnLimit)
     // v2.3.1：既没有要点也没有轮次的对象整块跳过，避免空的「【当前对象 · xxx】」白占预算。
     if (facts.length === 0 && turns.length === 0) continue
-    const header = `【当前对象 · ${profile.name}${profile.kindLabel ? `（${profile.kindLabel}）` : ''}】`
+    // v2.3.3：匿名病例显示成「未命名患者（病例 · 头晕）」，而不是把症状当人名。
+    const header =
+      profile.kind === 'case'
+        ? `【当前对象 · 未命名患者（病例 · ${profile.name}）】`
+        : `【当前对象 · ${profile.name}${profile.kindLabel ? `（${profile.kindLabel}）` : ''}】`
     lines.push(header)
     for (const fact of facts) {
       const at = fact.at ? `${String(fact.at).slice(5, 10)} ` : ''
@@ -436,6 +485,9 @@ export function kindLabelOf(kind) {
     // v2.3.1：后缀规则建的实体 kind 就是 person，原来掉进 default 显示成「对象」。
     case 'person':
       return '人物'
+    // v2.3.3：没有名字、按症状建的匿名病例。
+    case 'case':
+      return '病例'
     default:
       return '对象'
   }
@@ -455,7 +507,7 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
   const selectAllRows = db.prepare('SELECT * FROM entities')
   const selectAllNames = db.prepare('SELECT id, kind, name, aliases FROM entities')
   const insert = db.prepare(
-    'INSERT INTO entities(id, kind, name, aliases, attrs, source, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)',
+    'INSERT INTO entities(id, kind, name, aliases, attrs, source, session_id, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)',
   )
   const touch = db.prepare('UPDATE entities SET updated_at = ? WHERE id = ?')
   const linkTurnStmt = db.prepare(
@@ -519,7 +571,7 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
     // v2.3.1：原来 `ent-${shortId()}` 会生成 `ent-undefined-…`（shortId 需要前缀）。
     const id = shortId('ent')
     const at = now()
-    insert.run(id, kind, cleanName, aliases.join(','), '{}', source, at, at)
+    insert.run(id, kind, cleanName, aliases.join(','), '{}', source, null, at, at)
     log?.('entity-created', { id, kind, name: cleanName })
     return get(id)
   }
@@ -579,6 +631,86 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // v2.3.3：匿名病例（没有名字时按症状建的本会话对象）
+  // ---------------------------------------------------------------------------
+
+  const selectCaseBySession = db.prepare(
+    "SELECT * FROM entities WHERE kind = 'case' AND session_id = ? ORDER BY updated_at DESC, rowid DESC LIMIT 1",
+  )
+  const updateTurnsEntity = db.prepare('UPDATE OR IGNORE entity_turns SET entity_id = ? WHERE entity_id = ?')
+  const deleteTurnsOf = db.prepare('DELETE FROM entity_turns WHERE entity_id = ?')
+  const updateFactsEntity = db.prepare('UPDATE OR IGNORE entity_facts SET entity_id = ? WHERE entity_id = ?')
+  const deleteFactsOf = db.prepare('DELETE FROM entity_facts WHERE entity_id = ?')
+  const deleteEntityById = db.prepare('DELETE FROM entities WHERE id = ?')
+  const dedupeFactsOf = db.prepare(
+    'DELETE FROM entity_facts WHERE entity_id = ? AND id NOT IN (SELECT MIN(id) FROM entity_facts WHERE entity_id = ? GROUP BY text)',
+  )
+
+  /** 本会话的匿名病例（没有就返回 null）。 */
+  function sessionCase(sessionId) {
+    const key = String(sessionId ?? '').trim()
+    if (key.length === 0) return null
+    return rowToEntity(selectCaseBySession.get(key))
+  }
+
+  /** 建一个匿名病例（kind='case'，名字=症状锚）。 */
+  function createCase({ sessionId, anchor }) {
+    const key = String(sessionId ?? '').trim()
+    const cleanAnchor = flatten(anchor ?? '未命名', 24)
+    if (key.length === 0 || cleanAnchor.length === 0) return null
+    const id = shortId('case')
+    const at = now()
+    insert.run(id, 'case', cleanAnchor, '', JSON.stringify({ sessionId: key }), 'case', key, at, at)
+    log?.('case-created', { id, anchor: cleanAnchor, sessionId: key })
+    // 建出来就记为「眼下在说谁」，这样下一轮「他/这个」能接回本病例。
+    rememberFocus(key, [id])
+    return get(id)
+  }
+
+  /** 本会话「眼下在说」的匿名病例（焦点里的 case；没有就 null）。 */
+  function currentCase(sessionId) {
+    return focusEntities(sessionId).find((entity) => entity && entity.kind === 'case') ?? null
+  }
+
+  /**
+   * 确保本会话有「当前病例」：没有就按锚建；显式换人（另一个/换个…）就再建一个。
+   * @returns {object|null}
+   */
+  function ensureSessionCase({ sessionId, anchor, switched = false } = {}) {
+    const key = String(sessionId ?? '').trim()
+    if (key.length === 0) return null
+    const existing = sessionCase(key)
+    if (!existing) return createCase({ sessionId: key, anchor })
+    if (!switched) {
+      touch.run(now(), existing.id)
+      return existing
+    }
+    return createCase({ sessionId: key, anchor })
+  }
+
+  /**
+   * 后来知道了名字：把本会话匿名病例的轮次/要点并入具名实体，删掉病例。
+   * @returns {number} 迁移的关联数
+   */
+  function upgradeCaseToEntity(caseId, entityId) {
+    if (!caseId || !entityId || caseId === entityId) return 0
+    const caseEntity = get(caseId)
+    if (!caseEntity || caseEntity.kind !== 'case') return 0
+    if (!get(entityId)) return 0
+    const movedTurns = Number(updateTurnsEntity.run(entityId, caseId).changes) || 0
+    deleteTurnsOf.run(caseId)
+    const movedFacts = Number(updateFactsEntity.run(entityId, caseId).changes) || 0
+    deleteFactsOf.run(caseId)
+    dedupeFactsOf.run(entityId, entityId)
+    deleteEntityById.run(caseId)
+    touch.run(now(), entityId)
+    // 知道了名字：焦点改指具名对象（旧病例不再是「当前对象」）。
+    if (caseEntity.sessionId) rememberFocus(caseEntity.sessionId, [entityId])
+    log?.('case-upgraded', { caseId, entityId, turns: movedTurns, facts: movedFacts })
+    return movedTurns + movedFacts
+  }
+
   /**
    * 从一批轮次里抽取实体并建立关联（规则；幂等）。
    *
@@ -611,15 +743,40 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
     for (const turn of Array.isArray(turns) ? turns : []) {
       const text = `${turn.user ?? ''}\n${turn.assistant ?? ''}`
       if (text.trim().length === 0) continue
+      const namedHere = []
       for (const candidate of extractEntityCandidates(text)) {
         const before = findByName(candidate.name)
         const entity = upsert({ kind: candidate.kind, name: candidate.name })
         if (!entity) continue
         if (!before) created += 1
+        namedHere.push(entity)
         handleOne(entity, turn)
       }
       for (const entity of resolveMentions(text, 5)) {
+        if (!namedHere.some((item) => item.id === entity.id)) namedHere.push(entity)
         handleOne(entity, turn)
+      }
+      // v2.3.3：没有名字也行 —— 患者语境 + 症状 → 本会话匿名病例。
+      const anchorInfo = extractCaseAnchor(turn.user)
+      const namedEntity = namedHere.find((item) => item.kind !== 'case') ?? null
+      if (anchorInfo) {
+        const caseEntity = ensureSessionCase({
+          sessionId: turn.sessionId,
+          anchor: anchorInfo.anchor,
+          switched: anchorInfo.switched,
+        })
+        if (caseEntity) {
+          if (namedEntity) {
+            // 同一轮/同会话里既说了症状又给了名字：病例并入具名对象。
+            upgradeCaseToEntity(caseEntity.id, namedEntity.id)
+          } else {
+            handleOne(caseEntity, turn)
+          }
+        }
+      } else if (namedEntity) {
+        // 之前是匿名病例，本轮才给出名字：并入具名对象（轮次/要点一起搬走）。
+        const existingCase = sessionCase(turn.sessionId)
+        if (existingCase) upgradeCaseToEntity(existingCase.id, namedEntity.id)
       }
     }
     return { entities: created, links }
@@ -731,15 +888,36 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
     let entities = mentioned
     if (entities.length > 0) {
       rememberFocus(sessionId, entities.map((entity) => entity.id))
+      // 本会话已有匿名病例、本轮却点名了：把病例并进具名对象。
+      const existingCase = sessionCase(sessionId)
+      const named = entities.find((item) => item.kind !== 'case')
+      if (existingCase && named) upgradeCaseToEntity(existingCase.id, named.id)
     } else {
-      // v2.3.1：焦点继承必须有**指代词**（「他今天怎么样」「那个患者呢」）。
-      // 之前只要本轮没点名就继承上一个对象，换个病人/换个话题（没点名）时会把上一个
-      // 患者的档案当「当前对象」注入——这正是「不同病人串味」的来源之一。
-      if (!ANAPHOR_RE.test(String(text ?? ''))) {
+      // v2.3.3：没有名字时的对象识别 —— 先说「病例锚」，再退指代词。
+      const source = String(text ?? '')
+      const anchorInfo = extractCaseAnchor(source)
+      const hasAnaphor = ANAPHOR_RE.test(source)
+      let caseEntity = null
+      if (anchorInfo) {
+        caseEntity = ensureSessionCase({
+          sessionId,
+          anchor: anchorInfo.anchor,
+          switched: anchorInfo.switched,
+        })
+      } else if (hasAnaphor) {
+        // 已有病例 + 本轮在说「他/这个」→ 继续当前病例（焦点里的 case）。
+        caseEntity = currentCase(sessionId)
+      }
+      if (caseEntity) {
+        entities = [caseEntity]
+        viaFocus = true
+      } else if (hasAnaphor) {
+        // v2.3.1：焦点继承必须有**指代词**；没有病例时才退回历史焦点。
+        entities = focusEntities(sessionId, ttlMs === undefined ? {} : { ttlMs })
+        viaFocus = entities.length > 0
+      } else {
         return { profiles: [], viaFocus: false, related: [] }
       }
-      entities = focusEntities(sessionId, ttlMs === undefined ? {} : { ttlMs })
-      viaFocus = entities.length > 0
     }
     const profiles = entities.map((entity) => profile(entity.id, { factLimit, turnLimit })).filter(Boolean)
     let relatedList = []
@@ -798,6 +976,11 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
     profile,
     ingestTurns,
     resolveMentions,
+    // v2.3.3：匿名病例
+    sessionCase,
+    currentCase,
+    ensureSessionCase,
+    upgradeCaseToEntity,
     related,
     rememberFocus,
     focusEntities,
