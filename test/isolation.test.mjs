@@ -148,9 +148,9 @@ try {
   const liveCtx = boot({ dir: path.join(ROOT, 'live') })
   const memory = liveCtx.get('brainMemory')
   const handle = memory.handle()
-  check('schema 10：版本号 + 四张表补列 + 两张新表 + 索引', () => {
-    assert.equal(handle.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()?.value, '10')
-    assert.equal(handle.prepare('PRAGMA user_version').get()?.user_version, 10)
+  check('schema 10+：版本号 + 四张表补列 + 两张新表 + 索引', () => {
+    assert.equal(handle.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()?.value, '11')
+    assert.equal(handle.prepare('PRAGMA user_version').get()?.user_version, 11)
     for (const [table, columns] of [
       ['memory_turns', ['character_id', 'narrative']],
       ['memory_facts', ['character_id', 'narrative']],
@@ -390,7 +390,7 @@ try {
     assert.equal(name.source, 'inferred')
     assert.equal(
       legacyMemory.handle().prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()?.value,
-      '10',
+      '11',
     )
   })
   legacyCtx.disposeAll()

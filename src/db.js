@@ -25,7 +25,7 @@ import { classifyTextOrigin } from './roles.js'
 import { readJsonFile, stampNow } from './store.js'
 
 /** 当前 schema 版本（`meta.schema_version`，同时写 `PRAGMA user_version`）。 */
-export const SCHEMA_VERSION = 10
+export const SCHEMA_VERSION = 11
 
 /** 召回学习：全局特征权重的初始行（v2.1.0）。 */
 export const RECALL_FEATURES = Object.freeze(['relevance', 'salience', 'recency', 'topic', 'affection'])
@@ -320,6 +320,29 @@ const SCHEMA_SQL = [
      source TEXT NOT NULL DEFAULT 'user_declared',
      updated_at TEXT NOT NULL
    )`,
+  // v2.3.6（心智回路 P0.6）：能力档案 K —— **用户级**（不按角色卡）。
+  // 能力描述的是"这个用户在这个域的水平"，证据是启发式的；E/level 是派生结果，
+  // 原始计数在 `meta` 的 `competence.counters.<domain>`（见 src/competence.js）。
+  `CREATE TABLE IF NOT EXISTS user_competence (
+     domain TEXT PRIMARY KEY,
+     declared TEXT,
+     evidence REAL NOT NULL DEFAULT 0,
+     level TEXT,
+     updated_at TEXT
+   )`,
+  // v2.3.6（心智回路 P0.6）：护栏日志 —— 每次护栏评估落一行（可回放"当时按什么档位、
+  // 命中哪些硬检查、最后是直接给还是等确认"）。
+  `CREATE TABLE IF NOT EXISTS guardrail_log (
+     id TEXT PRIMARY KEY,
+     session_id TEXT,
+     turn INTEGER,
+     domain TEXT,
+     tier TEXT,
+     level TEXT,
+     hard_checks TEXT,
+     action TEXT,
+     at TEXT
+   )`,
 ]
 
 /** 索引 DDL（幂等）。 */
@@ -360,6 +383,9 @@ const INDEX_SQL = [
   'CREATE INDEX IF NOT EXISTS idx_memory_facts_character ON memory_facts(character_id, side)',
   'CREATE INDEX IF NOT EXISTS idx_memory_episodes_character ON memory_episodes(character_id, at)',
   'CREATE INDEX IF NOT EXISTS idx_entities_character ON entities(character_id, kind)',
+  // v2.3.6（P0.6）：护栏日志按时间/会话回放。
+  'CREATE INDEX IF NOT EXISTS idx_guardrail_log_at ON guardrail_log(at DESC)',
+  'CREATE INDEX IF NOT EXISTS idx_guardrail_log_session ON guardrail_log(session_id, at DESC)',
 ]
 
 /** 旧版本（v1.0.0）在同一目录写的 JSON 文件。 */

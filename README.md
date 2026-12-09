@@ -13,6 +13,23 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v2.3.6：心智回路 P0.6 —— 能力档案 K + 三级护栏（本版重点）
+
+模型该"按什么水平对待这个人"，以及**不随能力变的安全线**：
+
+- **能力档案 K（用户级，不按角色卡）**：`user_competence(domain, declared, evidence, level)`。
+  证据 = 产出（边际递减）+ 显式确认 + 纠正（权重更高）+ 术语密度（启发式）+ 回退；
+  `E = clamp(Σ, 0, 0.75)`，180 天半衰期。**证据最多抬到"熟手"，专家只能用户显式声明**；
+  `auto` 回到证据档。`/brain competence` 可看逐项分项，`/brain competence set <domain> <level>` 一键改档。
+- **三级护栏（跟随 / 提示 / 说明）**：只改说明深度与"要不要一句确认"，**不提供"拒绝"档**。
+- **硬安全不随能力变**：剂量上限/下限、配伍禁忌、过敏/禁忌（U 层安全字段）、法定红线命中就提示，
+  **不能因为对方是专家就跳过**；不可逆动作永远要求确认（`requiresConfirm: true`）。
+- **可解释**：每次评估落一行 `guardrail_log`（按什么档位、命中哪些硬检查、是直接给还是等确认）；
+  `debugSection: true` 时 `recall-explain` 也带当前档位与硬检查。
+- schema 11：`user_competence` + `guardrail_log`（旧库自动建表）。
+  设计见 [docs/DESIGN-mind-loop-v0.7.md](docs/DESIGN-mind-loop-v0.7.md)，
+  手机端迁移见 [docs/MIGRATION-v2.3.6.md](docs/MIGRATION-v2.3.6.md)，测试 `test/competence.test.mjs`。
+
 ## v2.3.5：心智回路 P0.5 —— 角色隔离 / U 层 / narrative（本版重点）
 
 记忆挂**角色卡**、不挂会话：一个角色卡下多个会话共享记忆，换卡不共享；设备级用户档案（U）
@@ -267,12 +284,12 @@ v2.3.1 用"相关性下限"缓解了串味，但 `memory_facts` 只有 `side`（
 - **可单层启停**：四个行各自独立 config，任一层 `enabled: false` 就真的不建库、不订阅、不 provide，
   停用不会拖垮其它层或注入本身。
 - **数据**：`%USERPROFILE%\.dsh\dsh-brain\` 下的 **SQLite** 数据库 `brain.db`
-  （`node:sqlite`，WAL，schema 10；表：memory_turns / memory_facts / memory_episodes /
+  （`node:sqlite`，WAL，schema 11；表：memory_turns / memory_facts / memory_episodes /
   memory_archives / memory_events / memory_summaries / recall_item_stats /
   recall_term_weights / recall_misses / recall_feature_weights / mood_state / mood_history /
   persona_traits / persona_baseline / collector_state / collector_pending /
   entities / entity_facts / entity_turns / characters / character_versions / wm_state /
-  session_character / user_profile），
+  session_character / user_profile / user_competence / guardrail_log），
   另有 `brain.md` 镜像（原子写 + 2s 节流）与 `brain.log` 日志。
   旧 v1.0.0 JSON 会在首次打开时自动导入并改名 `*.imported-<ts>`。
 - **核查工具**：`node tools/brain-db.mjs stats|turns|facts|mood|persona|learn|sql`；
@@ -283,19 +300,24 @@ v2.3.1 用"相关性下限"缓解了串味，但 `memory_facts` 只有 `side`（
   （按关键词列原文）、`/brain recall <关键词>`（召回打分 + 学习词倍率）、`/brain learn`
   （召回学习命中率/top 词/miss/特征权重）、`/brain mood`、`/brain persona`、
   `/brain character [set <id>]`、`/brain narrative on|off`、`/brain user [set …]`、
+  `/brain competence [set <domain> <level>]`、
   `/brain consolidate`（立即整理一次）、`/brain reset confirm`。
 - **诊断**：`collect-skip` / `collect-filtered` 日志默认开启（只记原因与长度，不记内容）；
   `debugSection: true` 可让注入文本每次组装时打 `section-text` 日志，并额外写 `recall-explain`
-  （每条注入记忆的 id / kind / score / conf / sourceKind / 当前角色，v2.3.4 + v2.3.5）。
+  （每条注入记忆的 id / kind / score / conf / sourceKind / 当前角色 + 能力档位与硬检查，v2.3.4–v2.3.6）。
 
 完整说明见 [docs/DETAIL.md](docs/DETAIL.md)；版本变更见 [CHANGELOG.md](CHANGELOG.md)；
 **手机端（Flutter）迁移清单见 [docs/MIGRATION-v2.3.1.md](docs/MIGRATION-v2.3.1.md) /
 [docs/MIGRATION-v2.3.2.md](docs/MIGRATION-v2.3.2.md) /
 [docs/MIGRATION-v2.3.4.md](docs/MIGRATION-v2.3.4.md) /
-[docs/MIGRATION-v2.3.5.md](docs/MIGRATION-v2.3.5.md)**；
+[docs/MIGRATION-v2.3.5.md](docs/MIGRATION-v2.3.5.md) /
+[docs/MIGRATION-v2.3.6.md](docs/MIGRATION-v2.3.6.md)**；
+**文游（角色扮演/叙事）不属于本包**：边界见
+[docs/DESIGN-wenyou-boundary.md](docs/DESIGN-wenyou-boundary.md)，引擎在独立仓库
+`https://github.com/2806577488/dsh-story`；
 离线自测见 [test/README.md](test/README.md)（含 v2.3.1 回归 `test/fixes.test.mjs`、
 v2.3.2 回归 `test/scope.test.mjs`、v2.3.4 回归 `test/confidence.test.mjs`、
-v2.3.5 回归 `test/isolation.test.mjs`）。
+v2.3.5 回归 `test/isolation.test.mjs`、v2.3.6 回归 `test/competence.test.mjs`）。
 
 ```powershell
 # 从本地目录安装（Plugin Manager 的 Plugins > Add plugin 也可以）

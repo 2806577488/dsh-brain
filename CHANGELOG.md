@@ -1,5 +1,53 @@
 # 变更记录
 
+## v2.3.6 — 心智回路 P0.6：能力档案 K + 三级护栏（schema 10 → 11）
+
+> 设计：[`docs/DESIGN-mind-loop-v0.7.md`](docs/DESIGN-mind-loop-v0.7.md) §2.4（能力/硬安全/三级护栏）、§8、§9-P0.6
+> 手机端迁移：[`docs/MIGRATION-v2.3.6.md`](docs/MIGRATION-v2.3.6.md)
+
+**问题**：模型不知道"该按什么水平对待这个人"，更危险的是**没有独立于能力的硬安全**——
+剂量上限、配伍禁忌、过敏/禁忌、法定红线可能被"对方是专家"这种理由绕过；不可逆动作也没有强制确认。
+
+**改法**（只做能力 + 护栏，不做 access/配额/抑制）：
+
+- **schema 11**：新表
+  `user_competence(domain, declared, evidence, level, updated_at)`（**用户级**，不按角色卡）与
+  `guardrail_log(id, session_id, turn, domain, tier, level, hard_checks, action, at)` + 2 条索引；幂等建表。
+- **`src/competence.js`**（纯函数优先）：
+  - 证据聚合：产出 `0.30×(1−e^(−n/20))`、显式确认/复用 `0.25×(1−e^(−c/2))`、
+    纠正/否定 `−0.40`（单次即满权重）、术语密度 `0.15`（**永远标 heuristic**）、
+    回退 `−0.30`（单次即扣）、"坚持"最多 `+0.05`；
+  - `E = clamp(Σ, 0, 0.75)`，按 `0.5^(未用天数/180)` 衰减；权重之和恰好等于 0.75（封顶即上限）；
+  - `combineLevel(declared, E)`：**证据最多抬到"熟手"，专家只能来自用户声明**；
+    声明是硬覆盖（声明 novice 不会被证据抬档）；`overrideDeclared` 支持 `auto` 回到证据档；
+  - `explainCompetence` 返回逐项分项（可解释、可覆盖）；服务层 `competenceOf / setDeclaredLevel /
+    explainCompetence`；证据只接**已有信号**（事实确认/否定、召回 used、miss、规则抽取产出），不新造事件。
+- **`src/guardrail.js`**（纯函数）：
+  - `evaluateGuardrail({domain,text,competence,rules,redlines,safety,irreversible,refuseAllowed})`
+    → `{tier, hardChecks, objection, requiresConfirm, ...}`；
+  - **硬安全与 tier/能力无关**：剂量上限/下限（从 `role.rules/redlines` 解析 `X g/克/mg`、
+    `上限/以内/区间/至少`）、配伍禁忌（红线关键词）、过敏/禁忌（U 层 safety 字段）——命中即提示；
+  - **不可逆动作永远 `requiresConfirm: true`**；三级 tier 只改说明深度与是否要一句确认；
+    **不提供"拒绝"档**，`refuseAllowed` 只在调用方显式允许且不可逆时为 true。
+- **接线**：`memory` 暴露 `competenceOf / setDeclaredLevel / explainCompetence / evaluateGuardrail /
+  logGuardrail / guardrailLog / competencePromptLines`；`context` 注入一行
+  `能力档位：<domain> 按 <档> 对待（<tier>）` + 命中硬安全时的"必须提示"约束（**不加"拒绝"**）；
+  `evaluate` 每次落一行 `guardrail_log`（会话最近 turn/seq）。
+- **命令**：`/brain competence`（档案 + 分项 + 最近护栏评估）、
+  `/brain competence set <domain> <novice|practitioner|expert|auto>`。
+- **测试**：新增 `test/competence.test.mjs`（24 条：schema 11、E 公式/封顶/衰减、沉默不计分、
+  纠正>确认、声明覆盖、E 不封顶专家、tier 映射、**同一请求 expert/novice 硬检查完全相同**、
+  不可逆确认、剂量/配伍/过敏命中、日志落库、命令、reset）；`smoke` schema 11；`confidence`/`isolation`
+  的版本断言同步。
+- **文档/版本**：README / DETAIL / test/README 同步；新增 `docs/MIGRATION-v2.3.6.md`；
+  `package.json` → `2.3.6`；`DESIGN-mind-loop-v0.7.md` §8/§9 的 P0.6 标 「✅ 已实现 v2.3.6」。
+
+**取舍 / 没做**：能力 K 是启发式（术语密度只是弱代理，标 heuristic；权重先记录分项、样本够了再拟合）；
+`access` / 配额 / 曝光惩罚 / 抑制 / supersession（P1）、即时体验 X（P2）不在本版；
+每个域的证据计数放 `meta` 的 `competence.counters.<domain>`（JSON），`user_competence.evidence`
+只存派生的 E；`/brain reset` 连能力档案与护栏日志一起清（用户级也算"忘掉一切"）。
+（`narrative`/叙事相关语义不属于本插件，本版不新增任何叙事概念。）
+
 ## v2.3.5 — 心智回路 P0.5：角色隔离 + U 层 + narrative（schema 9 → 10）
 
 > 设计：[`docs/DESIGN-mind-loop-v0.6.md`](docs/DESIGN-mind-loop-v0.6.md)（§2 / §2.3 / §2.6 / §8.1 / §9-P0.5）

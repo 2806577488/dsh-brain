@@ -217,6 +217,8 @@ function workingBudgetOf(config, moodState, traitsUser) {
  * @param {string} [input.userText] 本轮用户输入（用于相关度）。
  * @param {string[]} [input.recentUserTexts] 最近 1–2 轮用户输入（扩展检索词）。
  * @param {{round: number, seen: Map<string, {round: number}>}} [input.recallState] 注入冷却状态。
+ * @param {string} [input.competenceText] v2.3.6：能力档位那一行（已渲染）。
+ * @param {string} [input.hardSafetyText] v2.3.6：命中硬安全时的"必须提示"约束（已渲染）。
  * @returns {{text: string, sections: string[], stats: object}}
  */
 export function buildContextText(input) {
@@ -234,6 +236,9 @@ export function buildContextText(input) {
     characterId = '',
     narrativeLevel = 'work',
     userProfile = [],
+    // v2.3.6（P0.6）：能力档位行 + 命中硬安全时的"必须提示"约束（由 context 服务注入）。
+    competenceText = '',
+    hardSafetyText = '',
   } = input ?? {}
   const maxChars = Math.max(200, Number(config.maxChars ?? 1800))
   const factLimit = Number(config.factLimit ?? 6)
@@ -548,10 +553,15 @@ export function buildContextText(input) {
   // 再加一行「当前角色 + 叙事态」——切换角色必须显式、且常驻可见。
   const profileSection = renderUserProfileSection(userProfile)
   const characterLine = renderCharacterLine(scopedCharacter, scopedNarrative)
+  // v2.3.6（P0.6）：能力档位行 + 命中硬安全时的"必须提示"约束（两者都预留预算）。
+  const normalizedCompetenceText = typeof competenceText === 'string' ? competenceText.trim() : ''
+  const normalizedSafetyText = typeof hardSafetyText === 'string' ? hardSafetyText.trim() : ''
   const reserved =
     (entitySection.length > 0 ? entitySection.length + 2 : 0) +
     (profileSection.length > 0 ? profileSection.length + 2 : 0) +
-    (characterLine.length > 0 ? characterLine.length + 2 : 0)
+    (characterLine.length > 0 ? characterLine.length + 2 : 0) +
+    (normalizedCompetenceText.length > 0 ? normalizedCompetenceText.length + 2 : 0) +
+    (normalizedSafetyText.length > 0 ? normalizedSafetyText.length + 2 : 0)
 
   // ---- 预算裁剪：按 tier 从高优先级到低优先级装箱 ----
   const budget = Math.max(0, maxChars - PROMPT_HINT.length - reserved)
@@ -580,6 +590,8 @@ export function buildContextText(input) {
   const parts = []
   // v2.3.5：U 层（设备级）在最前 —— 安全字段必须 100% 注入，不参与丢段。
   if (profileSection.length > 0) parts.push({ kind: 'profile', text: profileSection, ids: [] })
+  // v2.3.6（P0.6）：命中硬安全时，"必须提示"约束紧跟 U 层（最关键、不参与丢段）。
+  if (normalizedSafetyText.length > 0) parts.push({ kind: 'hardSafety', text: normalizedSafetyText, ids: [] })
   // v2.3.0：实体优先（本轮提到的对象档案）放在最前面 —— 预算不够时最后丢它。
   if (entitySection.length > 0) parts.push({ kind: 'entity', text: entitySection, ids: [] })
   const workItems = included.work
@@ -607,6 +619,8 @@ export function buildContextText(input) {
   if (parts.length === 0) return { text: '', sections: [], stats }
   // v2.3.5：有内容注入时才附「当前角色」行（空注入保持旧行为：返回空串）。
   if (characterLine.length > 0) parts.push({ kind: 'character', text: characterLine, ids: [] })
+  // v2.3.6（P0.6）：能力档位行（只改说明深度，不改变"给不给"）。
+  if (normalizedCompetenceText.length > 0) parts.push({ kind: 'competence', text: normalizedCompetenceText, ids: [] })
   // v2.3.4（P0a）：元认知 —— 只有「真正被注入的低置信或推测事实」才加一句短约束；
   // 因为随段丢弃动态变化，所以放到 renderParts 里按当前 parts 现算。
   const needsUncertainHint = () => {
@@ -966,6 +980,54 @@ export function createContextService({ ctx, config, log }) {
     return { characterId, narrativeLevel, userProfile }
   }
 
+  /**
+   * v2.3.6（P0.6）：能力档位行 + 命中硬安全时的"必须提示"约束。
+   *
+   * 域取域角色的 `domain`（没配就用 `title`，再退 `general`）；规则/红线来自同一份域角色配置。
+   * **硬安全与能力档位无关**：即使没有配置能力档案，U 层的过敏/禁忌也照样参与评估。
+   */
+  function competenceContextFor(memory, sessionId, userText) {
+    const role = config?.role ?? {}
+    const configuredDomain = typeof role.domain === 'string' && role.domain.trim().length > 0
+      ? role.domain.trim()
+      : typeof role.title === 'string' && role.title.trim().length > 0
+        ? role.title.trim()
+        : ''
+    const domain = configuredDomain.length > 0 ? configuredDomain : 'general'
+    let turn
+    try {
+      if (memory && typeof memory.recentTurns === 'function' && typeof sessionId === 'string' && sessionId.length > 0) {
+        const latest = memory.recentTurns(1)[0]
+        turn = Number.isFinite(latest?.turn) ? latest.turn : Number.isFinite(latest?.seq) ? latest.seq : undefined
+      }
+    } catch {
+      turn = undefined
+    }
+    try {
+      if (memory && typeof memory.competencePromptLines === 'function') {
+        const info = memory.competencePromptLines({
+          domain,
+          text: userText,
+          rules: Array.isArray(role.rules) ? role.rules : [],
+          redlines: Array.isArray(role.redlines) ? role.redlines : [],
+          sessionId,
+          turn,
+        })
+        // 只有配置了域角色、或已有能力档案（声明/证据）时才显示档位行，避免无配置时的噪音。
+        const record = typeof memory.competenceOf === 'function' ? memory.competenceOf(domain) : undefined
+        const showLine = configuredDomain.length > 0 || record?.declared !== null || record?.hasRecord === true
+        return {
+          competenceText: showLine ? info.line : '',
+          hardSafetyText: info.hardSafetyLine,
+          guardrail: info.result ?? null,
+        }
+      }
+    } catch (error) {
+      log('competence-context-failed', { message: error?.message ?? String(error) })
+    }
+    return { competenceText: '', hardSafetyText: '', guardrail: null }
+  }
+
   /** 现算一次注入文本（异常返回 ''）。 */
   function sectionText(sessionId) {
     let memory
@@ -980,6 +1042,9 @@ export function createContextService({ ctx, config, log }) {
       const effectiveSession = typeof sessionId === 'string' && sessionId.length > 0 ? sessionId : activeSessionId
       const userText = queryTextFor(effectiveSession, memory)
       const recentUserTexts = recentTextsFor(effectiveSession, memory, userText)
+      const characterCtx = characterContextFor(effectiveSession, memory)
+      // v2.3.6（P0.6）：能力档位 + 硬安全（每次评估都会在 guardrail_log 留一行）。
+      const competenceCtx = competenceContextFor(memory, effectiveSession, userText)
       const result = buildContextText({
         config,
         memory,
@@ -989,7 +1054,9 @@ export function createContextService({ ctx, config, log }) {
         recentUserTexts,
         recallState,
         sessionId: effectiveSession,
-        ...characterContextFor(effectiveSession, memory),
+        ...characterCtx,
+        competenceText: competenceCtx.competenceText,
+        hardSafetyText: competenceCtx.hardSafetyText,
       })
       noteInjection(memory, sessionId, result)
       // v2.3.4（P0a）：记住本轮注入的事实 —— 下一轮用户文本命中确认/否定词时给它计数。
@@ -1015,6 +1082,16 @@ export function createContextService({ ctx, config, log }) {
           sessionId: effectiveSession ?? null,
           character: result.stats.character ?? null,
           narrativeLevel: result.stats.narrativeLevel ?? 'work',
+          // v2.3.6（P0.6）：这一轮按什么能力档位、命中哪些硬检查、要不要确认。
+          competence: competenceCtx.guardrail === null
+            ? null
+            : {
+                domain: competenceCtx.guardrail.domain,
+                level: competenceCtx.guardrail.level,
+                tier: competenceCtx.guardrail.tier,
+                requiresConfirm: competenceCtx.guardrail.requiresConfirm,
+                hardChecks: competenceCtx.guardrail.hardChecks,
+              },
           items: result.stats.explain ?? [],
           hint: result.text.includes('没把握/是猜的'),
         })
@@ -1067,6 +1144,7 @@ export function createContextService({ ctx, config, log }) {
       sessionId,
       advanceState,
       ...characterContextFor(sessionId, memory),
+      ...competenceContextFor(memory, sessionId, userText),
     })
     if (advanceState) noteInjection(memory, sessionId, result)
     // v2.3.4（P0a）：只有真实注入（advanceState）才记待反馈事实；预览不污染。
@@ -1428,6 +1506,10 @@ export function buildCommandDefinition({ ctx, config, log }) {
       if (command === 'user' || command === '用户档案') {
         return userProfileView({ memory, args, rawArgs })
       }
+      // v2.3.6（P0.6）：能力档案 K（用户级）+ 三级护栏观测。
+      if (command === 'competence' || command === '能力' || command === '能力档案') {
+        return competenceView({ memory, config, args, rawArgs })
+      }
       if (command === 'consolidate' || command === '整理') {
         return consolidateView({ context, sessionId })
       }
@@ -1439,7 +1521,7 @@ export function buildCommandDefinition({ ctx, config, log }) {
       }
       return {
         kind: 'error',
-        text: '用法：/brain [memory|recall|learn|mood|persona|profile|who|patient|character|narrative|user|consolidate|reset confirm]',
+        text: '用法：/brain [memory|recall|learn|mood|persona|profile|who|patient|character|narrative|user|competence|consolidate|reset confirm]',
       }
     } catch (error) {
       log('command-failed', { message: error?.message ?? String(error) })
@@ -1450,9 +1532,9 @@ export function buildCommandDefinition({ ctx, config, log }) {
   return {
     name: 'brain',
     description:
-      '查看/整理 DSH 助手大脑（双向记忆、情绪、人格、域角色、角色自我定义、工作记忆、召回学习、角色隔离、用户档案）',
+      '查看/整理 DSH 助手大脑（双向记忆、情绪、人格、域角色、角色自我定义、工作记忆、召回学习、角色隔离、用户档案、能力档案与护栏）',
     input: {
-      hint: '[memory|recall|learn|mood|persona|profile|who|patient|character|narrative|user|consolidate|reset confirm]',
+      hint: '[memory|recall|learn|mood|persona|profile|who|patient|character|narrative|user|competence|consolidate|reset confirm]',
     },
     handler: (invocation) => execute(invocation),
   }
@@ -1941,6 +2023,76 @@ function userProfileView({ memory, args, rawArgs }) {
     lines.push(`- ${label}：${row.value}${flags.length > 0 ? `（${flags.join(' · ')}）` : ''}`)
   }
   lines.push('', '写：/brain user set <field> <value> [share=1|0] [safety=1|0]')
+  return { kind: 'success', text: lines.join('\n') }
+}
+
+/**
+ * `/brain competence [set <domain> <level>]`（v2.3.6 P0.6）。
+ *
+ * 能力是**用户级**（不按角色卡）；证据只能把档位抬到"熟手"，专家必须用户声明。
+ * 这里同时展示分项（可解释）并说明硬安全与档位无关。
+ */
+function competenceView({ memory, config, args, rawArgs }) {
+  if (!memory || typeof memory.competenceOf !== 'function') return { kind: 'error', text: missing('记忆') }
+  const role = config?.role ?? {}
+  const configuredDomain =
+    typeof role.domain === 'string' && role.domain.trim().length > 0
+      ? role.domain.trim()
+      : typeof role.title === 'string' && role.title.trim().length > 0
+        ? role.title.trim()
+        : ''
+  const defaultDomain = configuredDomain.length > 0 ? configuredDomain : 'general'
+  const action = args?.[1] ?? ''
+  if (action === 'set' || action === '改') {
+    const domain = String(rawArgs?.[2] ?? '').trim() || defaultDomain
+    const rawLevel = String(rawArgs?.[3] ?? '').trim()
+    if (rawLevel.length === 0) {
+      return { kind: 'error', text: '用法：/brain competence set <domain> <novice|practitioner|expert|auto>' }
+    }
+    const level = rawLevel.toLowerCase() === 'auto' || rawLevel === '自动' ? 'auto' : rawLevel.toLowerCase()
+    if (level !== 'auto' && !['novice', 'practitioner', 'expert'].includes(level)) {
+      return { kind: 'error', text: '档位只能是 novice / practitioner / expert / auto（自动=按证据）' }
+    }
+    const record = memory.setDeclaredLevel(domain, level)
+    if (!record) return { kind: 'error', text: '改档失败（能力层不可用）。' }
+    return {
+      kind: 'success',
+      text: `已改档：${record.domain} → ${record.levelLabel}（声明：${record.declared ?? 'auto'}，E=${record.evidence}）`,
+    }
+  }
+  const formatRecord = (record, { title } = {}) => {
+    const components = record.components ?? {}
+    const parts = [
+      `产出 ${components.produce.toFixed(2)}`,
+      `确认 ${components.confirm.toFixed(2)}`,
+      `纠正 ${components.reject.toFixed(2)}`,
+      `术语 ${components.term.toFixed(2)}（启发式）`,
+      `回退 ${components.fallback.toFixed(2)}`,
+      `坚持 ${components.insist.toFixed(2)}`,
+    ]
+    return [
+      `${title ? `${title}：` : ''}${record.domain} 按 ${record.levelLabel} 对待（声明：${record.declared ?? 'auto'}）`,
+      `证据 E=${record.evidence}（上限 0.75，证据只能到熟手；衰减 ×${record.decay}${record.capped ? '，已封顶' : ''}）`,
+      `分项：${parts.join(' · ')}`,
+    ]
+  }
+  const list = typeof memory.competenceList === 'function' ? memory.competenceList() : []
+  const records = list.length > 0 ? list : [memory.competenceOf(defaultDomain)].filter(Boolean)
+  const lines = ['能力档案（用户级，不按角色卡）：']
+  for (const record of records) {
+    if (!record) continue
+    lines.push(...formatRecord(record, {}).map((line, index) => (index === 0 ? `- ${line}` : `  ${line}`)))
+  }
+  lines.push('', '改档：/brain competence set <domain> <novice|practitioner|expert|auto>')
+  lines.push('护栏：硬安全（剂量上限/配伍禁忌/过敏禁忌/法定红线）与档位无关，命中一律提示；不可逆动作永远要确认（不提供"拒绝"档）。')
+  const logs = typeof memory.guardrailLog === 'function' ? memory.guardrailLog(5) : []
+  if (logs.length > 0) {
+    lines.push('', `最近护栏评估 ${logs.length} 条：`)
+    for (const entry of logs) {
+      const hits = Array.isArray(entry.hardChecks) && entry.hardChecks.length > 0 ? `硬检查 ${entry.hardChecks.length} 项` : '无硬检查'
+      lines.push(`- ${String(entry.at ?? '').slice(0, 16)} ${entry.domain} · ${entry.tier ?? '?'} · ${entry.level ?? '?'} · ${hits} · ${entry.action}`)
+    }
+  }
   return { kind: 'success', text: lines.join('\n') }
 }
 

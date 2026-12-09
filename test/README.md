@@ -16,11 +16,29 @@ $node = 'C:\Users\Administrator\.dsh\dsh-runtimes\dsh-next-primary-runtime\depen
 & $node test\case.test.mjs        # 12 项：v2.3.3 匿名病例（没有名字也能认人）
 & $node test\confidence.test.mjs  # 22 项：v2.3.4 置信度/来源/元认知/explain（P0a）
 & $node test\isolation.test.mjs   # 21 项：v2.3.5 角色隔离/U 层/narrative（P0.5, schema 10）
+& $node test\competence.test.mjs  # 24 项：v2.3.6 能力档案/三级护栏/日志（P0.6, schema 11）
+& $node test\access.test.mjs      # 26 项：P1 前置 access 打分/归一化/shadow（未接线）
 & $node test\mood-fix-check.mjs   # 情绪回归探针
 & $node tools\verify-learning.mjs # 召回自学习端到端
 ```
 
 全部跑完都是退出码 0（`e2e.mjs` 在 v2.3.1 修好了收尾的 EPERM）。
+
+## v2.3.6 回归（`test/competence.test.mjs`）
+
+- schema 11：`user_competence` / `guardrail_log` 两表 + 索引；旧库幂等建表。
+- 证据：产出边际递减 `1−e^(−n/20)`、确认几轮接近上限、纠正单次即满权重（**纠正 > 确认**）、
+  术语密度 +0.15（启发式）、回退单次 −0.30、"坚持"最多 +0.05；沉默不计分；
+  `E = clamp(Σ,0,0.75)`；180 天半衰期。
+- 档位：`combineLevel` —— 证据最多到熟手，**专家只能声明**；声明硬覆盖；`auto` 回证据档。
+- 服务：能力是**用户级**（切角色不变）；`noteSignal` 落库；`explainCompetence` 分项齐全。
+- 护栏：tier 映射（说明/提示/跟随）；**同一请求 expert / novice 硬检查结果完全相同**；
+  剂量上限/下限、区间、配伍禁忌、U 层过敏命中；**不可逆动作永远 requiresConfirm**；无"拒绝"档。
+- 日志：`memory.evaluateGuardrail` 每次落一行 `guardrail_log`（session/turn/domain/tier/level/
+  hard_checks/action），`/brain competence` 可回看最近评估。
+- 注入：配置了域角色时出现「能力档位：…」；命中硬安全时出现「硬安全（必须提示…）」且不含"拒绝"。
+- 命令：`/brain competence`、`/brain competence set <domain> <level|auto>`。
+- `reset confirm` 连能力档案与护栏日志一起清。
 
 ## v2.3.5 回归（`test/isolation.test.mjs`）
 
