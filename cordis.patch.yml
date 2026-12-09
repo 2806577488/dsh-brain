@@ -45,6 +45,8 @@
         minTextChars: 2
         # v2.1.0：系统/工具事件只在 true 时落 memory_events（默认只隔离不存）
         includeSystemEvents: false
+        # v2.3.2：事实按作用域注入（global + 本会话 + 本轮焦点对象）。false = 退回全池行为。
+        factScopeFilter: true
 
     - id: dsh-mood
       name: '@shenyue/dsh-brain/plugins/mood'

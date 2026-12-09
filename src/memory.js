@@ -18,7 +18,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
-import { acquireDatabase, getMetaValue, normalizeForDb, seedRecallFeatures, setMeta } from './db.js'
+import { acquireDatabase, FACT_SCOPE_KINDS, getMetaValue, normalizeForDb, seedRecallFeatures, setMeta } from './db.js'
 import { createCharacterStore } from './character.js'
 import { createEntityStore } from './entities.js'
 import { createLearningStore } from './learning.js'
@@ -34,6 +34,65 @@ export const USER_FACT_KINDS = Object.freeze(['profile', 'preference', 'project'
 
 /** self 侧（关于助手自己）允许的事实类型。 */
 export const SELF_FACT_KINDS = Object.freeze(['memory', 'promise', 'relation', 'habit', 'other'])
+
+/**
+ * v2.3.2：**长期画像**类事实——跨会话都该带着（名字、偏好、习惯、承诺、在做的事、关系、记忆）。
+ *
+ * 其余类型（`event` / `other`）默认只属于**当场会话**：它们是"这场对话里发生的事"，
+ * 没有理由在别的会话里被当成已知前提注入（医疗场景尤其要 fail-closed）。
+ */
+export const GLOBAL_FACT_KINDS = Object.freeze([
+  'profile',
+  'preference',
+  'style',
+  'promise',
+  'project',
+  'relation',
+  'habit',
+  'memory',
+])
+
+/** 作用域键：同一侧里只有 `scope_kind + scope_id` 相同的事实才参与相似度合并。 */
+function scopeKeyOf(scopeKind, scopeId) {
+  return `${scopeKind ?? 'global'}|${scopeId ?? ''}`
+}
+
+/** 归一化作用域：非法 kind 一律当 global（宁可全局可见，也不静默丢事实）。 */
+export function normalizeFactScope(scopeKind, scopeId) {
+  const kind = typeof scopeKind === 'string' && scopeKind.length > 0 ? scopeKind : 'global'
+  if (kind === 'global') return { scopeKind: 'global', scopeId: '' }
+  return { scopeKind: kind, scopeId: typeof scopeId === 'string' ? scopeId : String(scopeId ?? '') }
+}
+
+/**
+ * 一条事实在给定上下文里是否可见（读取侧 fail-closed）。
+ *
+ * - global：任何会话都可见；
+ * - session：只有 `scope.sessionId` 相同才可见；
+ * - character：只有 `scope.characterId` 相同才可见（手机端多角色）；
+ * - entity：只有该实体在**本轮焦点**里才可见；
+ * - 未知 kind、或缺当前会话/角色/焦点：**不可见**（宁缺毋滥，绝不跨对象硬塞）。
+ *
+ * @param {{scopeKind?: string, scopeId?: string}} fact 事实。
+ * @param {{sessionId?: string, characterId?: string, entityIds?: string[]}} [scope] 当前上下文。
+ * @returns {boolean}
+ */
+export function factVisibleInScope(fact, scope) {
+  const kind = typeof fact?.scopeKind === 'string' && fact.scopeKind.length > 0 ? fact.scopeKind : 'global'
+  if (kind === 'global') return true
+  const id = typeof fact?.scopeId === 'string' ? fact.scopeId : ''
+  if (scope === undefined || scope === null) return false
+  if (kind === 'session') {
+    return typeof scope.sessionId === 'string' && scope.sessionId.length > 0 && id === scope.sessionId
+  }
+  if (kind === 'character') {
+    return typeof scope.characterId === 'string' && scope.characterId.length > 0 && id === scope.characterId
+  }
+  if (kind === 'entity') {
+    return Array.isArray(scope.entityIds) && scope.entityIds.includes(id)
+  }
+  return false
+}
 
 /** 每侧各类型的初始权重。 */
 const KIND_WEIGHT = Object.freeze({
@@ -349,6 +408,10 @@ function rowToFact(row) {
     createdAt: row.created_at,
     lastSeenAt: row.last_seen_at,
     hits: Number(row.hits),
+    // v2.3.2：事实作用域（旧库缺列时按 global 兜底）。
+    scopeKind: typeof row.scope_kind === 'string' && row.scope_kind.length > 0 ? row.scope_kind : 'global',
+    scopeId: typeof row.scope_id === 'string' ? row.scope_id : '',
+    sourceSession: typeof row.source_session === 'string' && row.source_session.length > 0 ? row.source_session : null,
   }
 }
 
@@ -561,6 +624,12 @@ export function createMemoryService({ ctx, config, log, dir }) {
       user: Number(handle.prepare("SELECT COUNT(*) AS c FROM memory_facts WHERE side = 'user'").get()?.c) || 0,
       self: Number(handle.prepare("SELECT COUNT(*) AS c FROM memory_facts WHERE side = 'self'").get()?.c) || 0,
     }
+    // v2.3.2：按作用域分布（global / session / entity / character），/brain memory 会展示。
+    const factsByScope = { global: 0, session: 0, entity: 0, character: 0 }
+    for (const row of handle.prepare('SELECT scope_kind AS kind, COUNT(*) AS c FROM memory_facts GROUP BY scope_kind').all()) {
+      const key = FACT_SCOPE_KINDS.includes(row.kind) ? row.kind : 'global'
+      factsByScope[key] += Number(row.c) || 0
+    }
     const summaryChars = {
       user: 0,
       self: 0,
@@ -581,6 +650,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
       systemTurns,
       events,
       facts,
+      factsByScope,
       summaryChars,
       collected: turns,
       lastTurnAt,
@@ -847,36 +917,77 @@ export function createMemoryService({ ctx, config, log, dir }) {
   /** 插入一条事实（不做相似度合并，调用方负责判断）；返回是否真的插入（UNIQUE 忽略时 false）。 */
   function insertFactRow(fact) {
     const norm = normalizeFactText(fact.text)
+    const scope = normalizeFactScope(fact.scopeKind, fact.scopeId)
     const result = handle
       .prepare(
-        `INSERT OR IGNORE INTO memory_facts(id, side, text, norm, kind, weight, hits, created_at, last_seen_at)
-         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT OR IGNORE INTO memory_facts(id, side, text, norm, kind, weight, hits, created_at, last_seen_at, scope_kind, scope_id, source_session)
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(fact.id, fact.side, fact.text, norm, fact.kind, fact.weight, fact.hits, fact.createdAt, fact.lastSeenAt)
+      .run(
+        fact.id,
+        fact.side,
+        fact.text,
+        norm,
+        fact.kind,
+        fact.weight,
+        fact.hits,
+        fact.createdAt,
+        fact.lastSeenAt,
+        scope.scopeKind,
+        scope.scopeId,
+        typeof fact.sourceSession === 'string' && fact.sourceSession.length > 0 ? fact.sourceSession : null,
+      )
     return (Number(result.changes) || 0) > 0
   }
 
-  /** 一侧全部事实（DB 行 → 服务对象）。 */
-  function facts(side) {
-    if (side === undefined) return { user: facts('user'), self: facts('self') }
+  /**
+   * 一侧事实（默认全部；可给 `{scopeKind, scopeId}` 只看某个作用域）。
+   * @param {'user'|'self'} [side]
+   * @param {{scopeKind?: string, scopeId?: string}} [options]
+   */
+  function facts(side, options = {}) {
+    if (side === undefined) return { user: facts('user', options), self: facts('self', options) }
     if (!FACT_SIDES.includes(side)) return []
-    return handle
-      .prepare('SELECT * FROM memory_facts WHERE side = ? ORDER BY weight DESC, last_seen_at DESC')
-      .all(side)
-      .map(rowToFact)
-  }
-
-  /** 一侧给提示词挑选的事实。 */
-  function factsForPrompt(side, query, limit) {
-    const pool = FACT_SIDES.includes(side) ? facts(side) : []
-    return selectFacts(pool, query, limit)
+    const scopeKind = typeof options?.scopeKind === 'string' && options.scopeKind.length > 0 ? options.scopeKind : ''
+    const rows =
+      scopeKind.length > 0
+        ? handle
+            .prepare(
+              'SELECT * FROM memory_facts WHERE side = ? AND scope_kind = ? AND scope_id = ? ORDER BY weight DESC, last_seen_at DESC',
+            )
+            .all(side, scopeKind, String(options.scopeId ?? ''))
+        : handle.prepare('SELECT * FROM memory_facts WHERE side = ? ORDER BY weight DESC, last_seen_at DESC').all(side)
+    return rows.map(rowToFact)
   }
 
   /**
-   * 把一条事实并入一侧：相似度 ≥0.8 合并，否则插入；每侧超出上限时淘汰最弱的一条。
+   * 一侧给提示词挑选的事实（v2.3.2：按作用域过滤，fail-closed）。
+   * @param {'user'|'self'} side 侧。
+   * @param {string} query 本轮输入（相关度）。
+   * @param {number} limit 最多几条。
+   * @param {{sessionId?: string, characterId?: string, entityIds?: string[], filterEnabled?: boolean}} [scope]
+   *   当前上下文的作用域；`filterEnabled: false` 退回 v2.3.1 的"全池"行为（滚动升级用）。
+   */
+  function factsForPrompt(side, query, limit, scope) {
+    const pool = FACT_SIDES.includes(side) ? facts(side) : []
+    if (scope?.filterEnabled === false) return selectFacts(pool, query, limit)
+    const visible = pool.filter((fact) => factVisibleInScope(fact, scope))
+    return selectFacts(visible, query, limit)
+  }
+
+  /**
+   * 把事实并入一侧：**同一作用域内**相似度 ≥0.8 合并，否则插入；每侧超出上限时淘汰最弱的一条。
+   *
+   * v2.3.2：`incoming` 的每一项可带自己的 `scopeKind/scopeId`（按来源轮次的会话归因）；
+   * 没带时用 `options` 的默认作用域。合并只在同一作用域内发生——同一句话不会在两个对象之间
+   * 被合并成一条（那是"把 A 病人的要点合并进 B 病人档案"的另一种形态）。
+   *
+   * @param {'user'|'self'} side 侧。
+   * @param {object[]} incoming 事实。
+   * @param {{scopeKind?: string, scopeId?: string, sourceSession?: string}} [options] 默认作用域。
    * @returns {{added: number, merged: number, evicted: number}}
    */
-  function mergeIntoDb(side, incoming) {
+  function mergeIntoDb(side, incoming, options = {}) {
     const allowed = side === 'self' ? SELF_FACT_KINDS : USER_FACT_KINDS
     let added = 0
     let merged = 0
@@ -892,7 +1003,17 @@ export function createMemoryService({ ctx, config, log, dir }) {
       const weight = clamp01(item.weight ?? KIND_WEIGHT[kind], KIND_WEIGHT[kind])
       const text = trimFactText(raw, config.maxFactChars)
       if (text.length === 0) continue
-      const match = rows.find((row) => factSimilarity(row.text, raw) >= 0.8)
+      const scope = normalizeFactScope(item?.scopeKind ?? options.scopeKind, item?.scopeId ?? options.scopeId)
+      const sourceSession =
+        typeof item?.sourceSession === 'string' && item.sourceSession.length > 0
+          ? item.sourceSession
+          : typeof options.sourceSession === 'string' && options.sourceSession.length > 0
+            ? options.sourceSession
+            : null
+      const key = scopeKeyOf(scope.scopeKind, scope.scopeId)
+      const match = rows.find(
+        (row) => scopeKeyOf(row.scopeKind, row.scopeId) === key && factSimilarity(row.text, raw) >= 0.8,
+      )
       if (match !== undefined) {
         const nextWeight = Math.min(1, (Number(match.weight) || 0.5) + 0.04)
         const nextHits = (Number(match.hits) || 1) + 1
@@ -913,13 +1034,16 @@ export function createMemoryService({ ctx, config, log, dir }) {
         createdAt: now,
         lastSeenAt: now,
         hits: 1,
+        scopeKind: scope.scopeKind,
+        scopeId: scope.scopeId,
+        sourceSession,
       }
       if (!insertFactRow(fact)) {
-        // UNIQUE(side, norm) 忽略：库里已有归一化相同的一条，按「合并」计（不动文本、hits + 1），
-        // 不计入 added —— 避免日志和实际库不一致。
+        // UNIQUE(side, scope_kind, scope_id, norm) 忽略：同一作用域里已有归一化相同的一条，
+        // 按「合并」计（不动文本、hits + 1），不计入 added —— 避免日志和实际库不一致。
         const existing = handle
-          .prepare('SELECT * FROM memory_facts WHERE side = ? AND norm = ?')
-          .get(side, normalizeFactText(text))
+          .prepare('SELECT * FROM memory_facts WHERE side = ? AND scope_kind = ? AND scope_id = ? AND norm = ?')
+          .get(side, scope.scopeKind, scope.scopeId, normalizeFactText(text))
         if (existing !== undefined) {
           handle
             .prepare('UPDATE memory_facts SET hits = hits + 1, weight = ?, last_seen_at = ? WHERE id = ?')
@@ -949,13 +1073,17 @@ export function createMemoryService({ ctx, config, log, dir }) {
     return { added, merged, evicted }
   }
 
-  /** 手动新增 / 合并一条事实。 */
+  /** 手动新增 / 合并一条事实（可指定作用域；手机端多角色场景传 `scopeKind: 'character'`）。 */
   function upsertFact(input) {
     const side = FACT_SIDES.includes(input?.side) ? input.side : 'user'
     const text = trimFactText(input?.text, config.maxFactChars)
     if (text.length === 0) throw new Error('事实文本不能为空')
     const before = new Set(facts(side).map((fact) => fact.id))
-    const result = mergeIntoDb(side, [{ ...input, text }])
+    const result = mergeIntoDb(side, [{ ...input, text }], {
+      scopeKind: input?.scopeKind ?? 'global',
+      scopeId: input?.scopeId ?? '',
+      sourceSession: input?.sourceSession,
+    })
     const userName = extractUserName(text)
     if (side === 'user' && userName) setMeta(handle, 'profile.user_name', userName)
     // 手工改事实：镜像立即落盘（不受 2s 节流影响）。
@@ -1540,19 +1668,80 @@ export function createMemoryService({ ctx, config, log, dir }) {
     )
   }
 
-  /** 规则抽取 + 可选 LLM 补充并写入 DB。 */
-  function applyFacts(userTexts, selfTexts, llmFacts, options = {}) {
+  /**
+   * 规则抽取 + 可选 LLM 补充并写入 DB（v2.3.2：按来源轮次的作用域写）。
+   *
+   * 作用域规则：长期画像类（`GLOBAL_FACT_KINDS`）→ global；其余（event/other）→
+   * 该轮所属会话（`scope_kind='session'`，`scope_id=sessionId`）。
+   * LLM 补充的事实看不到具体来源：整批来自同一会话就归该会话，否则按 global。
+   *
+   * @param {Array<{user: string, assistant: string, sessionId?: string}>} turns 来源轮次（必须带 sessionId 才能做会话隔离）。
+   * @param {{user?: object[], self?: object[]}|undefined} llmFacts LLM 补充事实。
+   * @param {{watermark?: number}} [options]
+   */
+  function applyFacts(turns, llmFacts, options = {}) {
+    // v2.3.2 兼容旧签名 applyFacts(userTexts, selfTexts, llmFacts, options)：
+    // 没有会话信息时一律按 global 写（旧调用方不丢事实，但也不假装能按会话隔离）。
+    if (Array.isArray(turns) && turns.length > 0 && turns.every((item) => typeof item === 'string')) {
+      const userTexts = turns
+      const selfTexts = Array.isArray(llmFacts) ? llmFacts : []
+      const oldLlmFacts = options !== null && typeof options === 'object' ? options : undefined
+      const oldOptions = arguments[3] !== null && typeof arguments[3] === 'object' ? arguments[3] : {}
+      const total = Math.max(userTexts.length, selfTexts.length)
+      turns = Array.from({ length: total }, (_, index) => ({
+        user: userTexts[index] ?? '',
+        assistant: selfTexts[index] ?? '',
+        sessionId: '',
+      }))
+      llmFacts = oldLlmFacts
+      options = oldOptions
+    }
+    const list = Array.isArray(turns) ? turns : []
     let userResult = { added: 0, merged: 0, evicted: 0 }
     let selfResult = { added: 0, merged: 0, evicted: 0 }
     handle.transaction(() => {
       const userIncoming = []
-      for (const text of userTexts) userIncoming.push(...extractUserFacts(text))
       const selfIncoming = []
-      for (const text of selfTexts) selfIncoming.push(...extractSelfFacts(text))
-      userResult = mergeIntoDb('user', [...userIncoming, ...(llmFacts?.user ?? [])])
-      selfResult = mergeIntoDb('self', [...selfIncoming, ...(llmFacts?.self ?? [])])
-      for (const text of userTexts) {
-        const userName = extractUserName(text)
+      const sessions = new Set()
+      const scopeForFact = (fact, sessionId) => {
+        if (sessionId.length === 0) return { scopeKind: 'global', scopeId: '' }
+        return GLOBAL_FACT_KINDS.includes(fact.kind)
+          ? { scopeKind: 'global', scopeId: '' }
+          : { scopeKind: 'session', scopeId: sessionId }
+      }
+      for (const turn of list) {
+        const sessionId = typeof turn?.sessionId === 'string' && turn.sessionId.length > 0 ? turn.sessionId : ''
+        if (sessionId.length > 0) sessions.add(sessionId)
+        for (const fact of extractUserFacts(turn?.user ?? '')) {
+          userIncoming.push({ ...fact, ...scopeForFact(fact, sessionId), sourceSession: sessionId || null })
+        }
+        for (const fact of extractSelfFacts(turn?.assistant ?? '')) {
+          selfIncoming.push({ ...fact, ...scopeForFact(fact, sessionId), sourceSession: sessionId || null })
+        }
+      }
+      const llmScope =
+        sessions.size === 1
+          ? { scopeKind: 'session', scopeId: [...sessions][0] }
+          : { scopeKind: 'global', scopeId: '' }
+      const llmSourceSession = sessions.size === 1 ? [...sessions][0] : null
+      for (const fact of llmFacts?.user ?? []) {
+        userIncoming.push({
+          ...fact,
+          ...(GLOBAL_FACT_KINDS.includes(fact.kind) ? { scopeKind: 'global', scopeId: '' } : llmScope),
+          sourceSession: llmSourceSession,
+        })
+      }
+      for (const fact of llmFacts?.self ?? []) {
+        selfIncoming.push({
+          ...fact,
+          ...(GLOBAL_FACT_KINDS.includes(fact.kind) ? { scopeKind: 'global', scopeId: '' } : llmScope),
+          sourceSession: llmSourceSession,
+        })
+      }
+      userResult = mergeIntoDb('user', userIncoming)
+      selfResult = mergeIntoDb('self', selfIncoming)
+      for (const turn of list) {
+        const userName = extractUserName(turn?.user ?? '')
         if (userName) setMeta(handle, 'profile.user_name', userName)
       }
       // 水位：优先用调用方在 await 之前记下的值（见 runFactExtraction），
@@ -1563,6 +1752,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
     writeMarkdown()
     log('fact-extract', {
       mode: config.factExtractMode,
+      sessions: [...new Set(list.map((turn) => turn?.sessionId).filter(Boolean))].length,
       user: { added: userResult.added, merged: userResult.merged, total: facts('user').length },
       self: { added: selfResult.added, merged: selfResult.merged, total: facts('self').length },
     })
@@ -1607,12 +1797,8 @@ export function createMemoryService({ ctx, config, log, dir }) {
           log('fact-llm-failed', { message: error?.message ?? String(error) })
         }
       }
-      applyFacts(
-        recent.map((turn) => turn.user),
-        recent.map((turn) => turn.assistant),
-        llmFacts,
-        { watermark },
-      )
+      // v2.3.2：把带 sessionId 的轮次整批交给 applyFacts，由它按来源会话/长期画像分配作用域。
+      applyFacts(recent, llmFacts, { watermark })
     } finally {
       extracting = false
     }

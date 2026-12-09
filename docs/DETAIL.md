@@ -1,4 +1,9 @@
-# DSH 助手大脑（@shenyue/dsh-brain v2.3.1）
+# DSH 助手大脑（@shenyue/dsh-brain v2.3.2）
+
+v2.3.2 是**事实作用域**版：给事实加 `scope_kind / scope_id / source_session`（schema 6 → 7），
+写入时按"长期画像 vs 本场事件"归因，注入时按"global ∨ 本会话 ∨ 本轮焦点对象 ∨ 本角色"
+fail-closed 过滤。设计见 `docs/DESIGN-fact-scope-v2.3.2.md`，手机端迁移见
+`docs/MIGRATION-v2.3.2.md`。
 
 v2.3.1 是**基线缺陷修复版**（不含新功能）。要点：
 
@@ -21,7 +26,9 @@ v2.1.0 的核心：**角色隔离（系统/代理消息永不进 user 侧）+ �
 - schema 5（v2.1.0）：新增 `memory_events`（系统/工具事件隔离区，`salience:0.05`）与 4 张学习表
   `recall_item_stats` / `recall_term_weights` / `recall_misses` / `recall_feature_weights`；
   schema 6（v2.3.0）：新增 `entities` / `entity_facts` / `entity_turns` / `characters` /
-  `character_versions` / `wm_state`（当前 schema 版本 = 6）。
+  `character_versions` / `wm_state`。schema 7（v2.3.2）：`memory_facts` 加
+  `scope_kind / scope_id / source_session` 并改用 `UNIQUE(side, scope_kind, scope_id, norm)`
+  （当前 schema 版本 = 7）。
   历史轮次在打开时按内容清洗（`turns-origin-migrated` 日志给出 user/system 数字；
   v2.3.1 起只标 `origin`，不再把 system 文本复制进 `memory_events`）。
 - 学习在 `src/learning.js`：`attributeUse`（rule；只有下一轮 user 确认才 used，助手复述算 echo
@@ -333,6 +340,7 @@ surface 替换（`session.append(..., { surfaceOp:{op:'replace', startSeq, endSe
 | `factExtractInterval` | `3` | 每几轮做一次事实抽取 |
 | `factExtractMode` | `rule` | `rule` / `llm` / `off` |
 | `maxFactsPerSide` / `maxFactChars` | `80` / `60` | 每侧事实上限 / 单条长度 |
+| `factScopeFilter` | `true` | v2.3.2：事实按作用域注入（global + 本会话 + 焦点对象）；`false` = 退回全池（排障用） |
 | `writeMarkdown` | `true` | 是否写 `brain.md` |
 | `collectSubagents` | `false` | 是否采集子代理会话（开启后子会话里的 agent-message 也视为用户侧输入） |
 | `excludeSessionIdPattern` | `pet` | 跳过匹配的会话（id 或 cwd） |
@@ -439,7 +447,7 @@ surface 替换（`session.append(..., { surfaceOp:{op:'replace', startSeq, endSe
 | `meta(key, value)` | schema 版本、创建时间、主人名、抽取/摘要水位线、上次整理时间、persona 更新时间等 |
 | `memory_turns(id, session_id, seq, at, user_text, assistant_text, mood, provider, model, consolidated, turn, archived, archive_id)` | 原文轮次（**无损**）；`consolidated`=已后台消化，`turn`=会话内 turn 号，`archived/archive_id`=已从 surface 换出 |
 | `memory_archives(id, session_id, at, start_seq, end_seq, turn_count, tokens_before, tokens_after, marker_seq, marker_message_id, turn_ids, status, created_at)` | 归档记录（v2.0.0）：哪段 surface 被换成标记、原文 turn_ids |
-| `memory_facts(id, side, text, norm, kind, weight, hits, created_at, last_seen_at)` | 双向事实；`UNIQUE(side, norm)` 兜底去重 |
+| `memory_facts(id, side, text, norm, kind, weight, hits, created_at, last_seen_at, scope_kind, scope_id, source_session)` | 双向事实；`UNIQUE(side, scope_kind, scope_id, norm)` 兜底去重（v2.3.2：同一句话在不同会话/对象各存一条） |
 | `memory_episodes(id, session_id, at, summary, turn_ids, mood, salience, terms, created_at)` | 情节记忆（v1.2.0）：摘要 + 原文指针 + 情绪 + 重要度 + 检索项 |
 | `memory_summaries(side, summary, chars, updated_at)` | 双向滚动摘要 |
 | `mood_state(side, name, status, valence, affection, energy, updated_at)` | 双向情绪当前状态 |

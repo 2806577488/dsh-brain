@@ -1,5 +1,43 @@
 # 变更记录
 
+## v2.3.2 — 事实作用域（跨患者串味的根治）
+
+> schema 6 → 7（`memory_facts` 重建表）。设计见
+> [`docs/DESIGN-fact-scope-v2.3.2.md`](docs/DESIGN-fact-scope-v2.3.2.md)，
+> 手机端迁移见 [`docs/MIGRATION-v2.3.2.md`](docs/MIGRATION-v2.3.2.md)。
+
+**问题**：`memory_facts` 只有 `side`（user/self），没有"这条事实讲的是谁/哪场对话"。
+所有会话的事实混在一个池子里，问"李四的降压药"时"张三青霉素过敏"照样进候选
+（v2.3.1 只是用相关性下限压住零重叠，语义上它仍属于全局池）；实体层有 `entity_facts`，
+但事实注入仍走全局池，没有对象约束。
+
+**改法**：给事实加作用域，写入时归因、读取时 fail-closed 过滤。
+
+- schema 7：`memory_facts` 重建为
+  `(side, text, norm, kind, weight, hits, created_at, last_seen_at, scope_kind, scope_id, source_session)`，
+  唯一键 `UNIQUE(side, scope_kind, scope_id, norm)`；新增 `idx_memory_facts_scope`。
+  迁移（`src/db.js:migrateFactScope`）幂等、失败不阻塞打开；旧事实一律 `global`。
+- 写入归因（`src/memory.js`）：
+  - 长期画像类（`GLOBAL_FACT_KINDS`：profile/preference/style/promise/project/relation/habit/memory）
+    → `global`（跨会话都带）；
+  - `event` / `other` → `session`，`scope_id` = 来源轮次的 sessionId（`source_session` 同步记录）；
+  - LLM 补充事实：整批同一会话归该会话，否则 `global`；
+  - `upsertFact` 可显式传 `scopeKind/scopeId`（`entity` / `character` 留给手机端多角色/对象档案用）；
+  - 旧签名 `applyFacts(userTexts, selfTexts, llmFacts)` 仍兼容（按 `global` 写）。
+- 读取过滤：新增已导出的 `factVisibleInScope` / `normalizeFactScope`；
+  `factsForPrompt(side, query, limit, scope)` 按
+  `global ∨ 本会话 ∨ 本轮焦点对象 ∨ 本角色` 过滤，**拿不到当前会话就不注入会话级事实**。
+- 新开关 `factScopeFilter`（默认 `true`；`false` 退回 v2.3.1 全池行为，排障/滚动升级用）。
+- `snapshot().counts.factsByScope` + `/brain memory` 展示作用域分布。
+- `buildContextText({ characterId })`：手机端多角色可传入，事实过滤会带上该角色作用域。
+- `facts(side, { scopeKind, scopeId })` 可选过滤（不传 = 旧行为）。
+- 测试：新增 `test/scope.test.mjs`（13 条：schema 6→7 迁移、会话隔离、fail-closed、
+  entity/character 过滤、跨作用域不合并、旧签名兼容、计数）。
+
+**已知取舍**：v6 旧库里的 `event` 事实迁移后仍是 `global`（没有来源可回溯），
+升级后老数据仍可能跨会话可见，新写入才真正隔离；要立刻干净就 `/brain reset confirm`（会先备份）。
+自动把规则事实绑到实体、session 事实的 TTL、跨作用域提升，均留给后续版本。
+
 ## v2.3.1 — 基线缺陷修复（2026-12-09）
 
 > 不含新功能。目标是"别编、别串、别丢原文、开关说话算数"。
