@@ -186,10 +186,6 @@ export function buildContextText(input) {
   } catch {
     traitsUser = undefined
   }
-  const factsUser =
-    memory && typeof memory.factsForPrompt === 'function' ? memory.factsForPrompt('user', userText, factLimit) : []
-  const factsSelf =
-    memory && typeof memory.factsForPrompt === 'function' ? memory.factsForPrompt('self', userText, factLimit) : []
   const summaries = memory && typeof memory.summaries === 'function' ? memory.summaries() : undefined
   const profile = memory && typeof memory.profile === 'function' ? memory.profile() : undefined
 
@@ -218,6 +214,27 @@ export function buildContextText(input) {
   }
   stats.entities = entityProfiles.length
   stats.entityViaFocus = entityViaFocus
+
+  // ---- v2.3.2：事实按作用域取（global + 本会话 + 本轮焦点对象）----
+  // fail-closed：没有会话 id 时只取 global，绝不把别场对话的事件事实硬塞进来；
+  // 手机端多角色时传 `characterId`，就会额外带上该角色作用域的事实。
+  const factScope = {
+    sessionId: typeof input?.sessionId === 'string' && input.sessionId.length > 0 ? input.sessionId : undefined,
+    characterId:
+      typeof input?.characterId === 'string' && input.characterId.length > 0 ? input.characterId : undefined,
+    entityIds: entityProfiles
+      .map((item) => item?.id)
+      .filter((id) => typeof id === 'string' && id.length > 0),
+    filterEnabled: config.factScopeFilter !== false,
+  }
+  const factsUser =
+    memory && typeof memory.factsForPrompt === 'function'
+      ? memory.factsForPrompt('user', userText, factLimit, factScope)
+      : []
+  const factsSelf =
+    memory && typeof memory.factsForPrompt === 'function'
+      ? memory.factsForPrompt('self', userText, factLimit, factScope)
+      : []
 
   // ---- 检索查询：本轮输入 + 最近 1–2 轮（扩展召回面）----
   const query = [userText, ...(Array.isArray(recentUserTexts) ? recentUserTexts : [])]
@@ -1421,6 +1438,14 @@ function memoryView({ memory, context }) {
           .join('\n')
   lines.push(`用户侧事实：\n${kindList(snapshot.facts.user)}`)
   lines.push(`助手侧事实：\n${kindList(snapshot.facts.self)}`)
+  // v2.3.2：事实作用域分布（global 跨会话可见；session 只在本会话注入；entity 只在本轮焦点对象时注入）。
+  const byScope = snapshot.counts.factsByScope
+  if (byScope !== undefined && byScope !== null) {
+    lines.push(
+      `事实作用域：全局 ${byScope.global ?? 0} · 会话 ${byScope.session ?? 0} · 对象 ${byScope.entity ?? 0} · 角色 ${byScope.character ?? 0}` +
+        `（过滤 ${memoryConfig.factScopeFilter === false ? '关' : '开'}）`,
+    )
+  }
   if (snapshot.summaries.user.text.length > 0) lines.push(`用户侧摘要：${oneLine(snapshot.summaries.user.text, 120)}`)
   if (snapshot.summaries.self.text.length > 0) lines.push(`助手侧摘要：${oneLine(snapshot.summaries.self.text, 120)}`)
   // 情节记忆：后台消化产出的小摘要（原文仍在 memory_turns，这里只是指针摘要）。

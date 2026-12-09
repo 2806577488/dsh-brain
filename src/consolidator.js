@@ -510,11 +510,10 @@ export function createConsolidator({ ctx, config, log }) {
       }
 
       const llm = await askLlm(cleanTurns)
-      const userTexts = cleanTurns.map((turn) => turn.user)
-      const selfTexts = cleanTurns.map((turn) => turn.assistant)
       let facts = { user: { added: 0, merged: 0 }, self: { added: 0, merged: 0 } }
       if (typeof memory.applyFacts === 'function') {
-        facts = memory.applyFacts(userTexts, selfTexts, llm?.facts)
+        // v2.3.2：传整批轮次（带 sessionId），让事实按来源会话分配作用域。
+        facts = memory.applyFacts(cleanTurns, llm?.facts)
       }
 
       const rule = buildEpisode(cleanTurns, { maxChars: Number(settings.consolidateEpisodeMaxChars) || 160 })

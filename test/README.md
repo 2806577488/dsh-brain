@@ -12,11 +12,21 @@ $node = 'C:\Users\Administrator\.dsh\dsh-runtimes\dsh-next-primary-runtime\depen
 & $node test\character.test.mjs   # 10 项：角色层（版本化存储/降级）
 & $node test\role.test.mjs        # 16 项：域角色（通用规范 + 红线不丢 + 信号否定词）
 & $node test\fixes.test.mjs       # 9 项：v2.3.1 修复回归
+& $node test\scope.test.mjs       # 13 项：v2.3.2 事实作用域 + schema 6→7 迁移
 & $node test\mood-fix-check.mjs   # 情绪回归探针
 & $node tools\verify-learning.mjs # 召回自学习端到端
 ```
 
 全部跑完都是退出码 0（`e2e.mjs` 在 v2.3.1 修好了收尾的 EPERM）。
+
+## v2.3.2 回归（`test/scope.test.mjs`）
+
+- schema 6 → 7：旧库重建表后事实一条不少、全按 `global`、`hits` 保留；重复打开不重复迁移。
+- 写入归因：`event` 归来源会话、`preference` 归全局。
+- 读取：会话事实只在本会话注入；换会话 / 没有会话 id 都不注入（fail-closed）；全局画像处处可见。
+- `entity` 作用域只在【当前对象】命中时注入；`character` 作用域按 characterId 过滤。
+- 同一句话在 session / entity 作用域各存一条（不被跨作用域合并）；`factScopeFilter:false` 退回全池。
+- 旧签名 `applyFacts(userTexts, selfTexts, llmFacts)` 仍兼容（按 global 写）。
 
 ## v2.3.1 回归（`test/fixes.test.mjs`）
 

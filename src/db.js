@@ -25,10 +25,40 @@ import { classifyTextOrigin } from './roles.js'
 import { readJsonFile, stampNow } from './store.js'
 
 /** 当前 schema 版本（`meta.schema_version`，同时写 `PRAGMA user_version`）。 */
-export const SCHEMA_VERSION = 6
+export const SCHEMA_VERSION = 7
 
 /** 召回学习：全局特征权重的初始行（v2.1.0）。 */
 export const RECALL_FEATURES = Object.freeze(['relevance', 'salience', 'recency', 'topic', 'affection'])
+
+/**
+ * v2.3.2：事实的作用域（"这条事实讲的是谁/哪场对话"）。
+ *
+ * - `global`：跨会话都成立的长期画像（名字、偏好、习惯、承诺、在做的事）；
+ * - `session`：只属于某一场对话的事件/上下文（`scope_id` = 会话 id）；
+ * - `entity`：绑在某个对象上的事实（`scope_id` = 实体 id）；
+ * - `character`：手机端多角色（`scope_id` = characterId），基线仓库不写，留给 App 用。
+ *
+ * 读取侧 fail-closed：拿不到当前会话就**不注入** session/entity 作用域的事实，
+ * 只留 global（见 memory.factsForPrompt）。
+ */
+export const FACT_SCOPE_KINDS = Object.freeze(['global', 'session', 'entity', 'character'])
+
+/** v2.3.2 的 memory_facts 建表语句（迁移时复用同一份）。 */
+const MEMORY_FACTS_SQL = `CREATE TABLE IF NOT EXISTS memory_facts (
+     id TEXT PRIMARY KEY,
+     side TEXT NOT NULL CHECK(side IN ('user','self')),
+     text TEXT NOT NULL,
+     norm TEXT NOT NULL,
+     kind TEXT NOT NULL,
+     weight REAL NOT NULL DEFAULT 0.5,
+     hits INTEGER NOT NULL DEFAULT 1,
+     created_at TEXT NOT NULL,
+     last_seen_at TEXT NOT NULL,
+     scope_kind TEXT NOT NULL DEFAULT 'global',
+     scope_id TEXT NOT NULL DEFAULT '',
+     source_session TEXT,
+     UNIQUE(side, scope_kind, scope_id, norm)
+   )`
 
 /** dbFile → 连接句柄（进程内单例）。 */
 const handles = new Map()
@@ -62,18 +92,7 @@ const SCHEMA_SQL = [
      text TEXT NOT NULL,
      meta TEXT
    )`,
-  `CREATE TABLE IF NOT EXISTS memory_facts (
-     id TEXT PRIMARY KEY,
-     side TEXT NOT NULL CHECK(side IN ('user','self')),
-     text TEXT NOT NULL,
-     norm TEXT NOT NULL,
-     kind TEXT NOT NULL,
-     weight REAL NOT NULL DEFAULT 0.5,
-     hits INTEGER NOT NULL DEFAULT 1,
-     created_at TEXT NOT NULL,
-     last_seen_at TEXT NOT NULL,
-     UNIQUE(side, norm)
-   )`,
+  MEMORY_FACTS_SQL,
   `CREATE TABLE IF NOT EXISTS memory_summaries (
      side TEXT PRIMARY KEY CHECK(side IN ('user','self')),
      summary TEXT NOT NULL DEFAULT '',
@@ -289,6 +308,8 @@ const INDEX_SQL = [
   // 不再重复建 `idx_memory_turns_session_seq`。
   'CREATE INDEX IF NOT EXISTS idx_entities_name ON entities(name)',
   'CREATE INDEX IF NOT EXISTS idx_entity_facts_entity_text ON entity_facts(entity_id, text)',
+  // v2.3.2：事实作用域查询（factsForPrompt 会按 side + scope 过滤）。
+  'CREATE INDEX IF NOT EXISTS idx_memory_facts_scope ON memory_facts(side, scope_kind, scope_id)',
 ]
 
 /** 旧版本（v1.0.0）在同一目录写的 JSON 文件。 */
@@ -333,6 +354,9 @@ export function getMetaValue(handle, key) {
 /** 建立 schema（幂等；首次写入版本号）。 */
 function ensureSchema(db, meta) {
   applySql(db, SCHEMA_SQL)
+  // v2.3.2：v6 的 memory_facts 只有 `UNIQUE(side, norm)`，没有作用域列；
+  // 唯一键变了，SQLite 不能 ALTER 约束，只能重建表。索引放到迁移之后统一创建。
+  migrateFactScope(db, meta.log)
   applySql(db, INDEX_SQL)
   // 旧库补列（幂等）：memory_turns 增加 consolidated / turn / archived / archive_id / origin。
   ensureColumn(db, 'memory_turns', 'consolidated', 'consolidated INTEGER NOT NULL DEFAULT 0')
@@ -357,8 +381,7 @@ function ensureSchema(db, meta) {
   }
 }
 
-/** 初始化召回特征权重行（v2.1.0；供打开时与 reset 后重建调用）。 */
-export function seedRecallFeatures(db) {
+/** 初始化召回特征权重行（v2.1.0；供打开时与 reset 后重建调用）。 */export function seedRecallFeatures(db) {
   try {
     const statement = db.prepare(
       'INSERT OR IGNORE INTO recall_feature_weights(feature, weight, updated_at) VALUES(?, 1, ?)',
@@ -367,6 +390,59 @@ export function seedRecallFeatures(db) {
     for (const feature of RECALL_FEATURES) statement.run(feature, at)
   } catch {
     // 建表失败时读取侧会按默认 1 兜底。
+  }
+}
+
+/**
+ * v2.3.2：把 v6 的 `memory_facts` 迁移到带作用域的新表。
+ *
+ * 旧库的唯一键是 `UNIQUE(side, norm)`，新库是 `UNIQUE(side, scope_kind, scope_id, norm)`——
+ * SQLite 不支持改约束，只能「改名旧表 → 建新表 → 拷贝 → 删旧表」。
+ * 旧事实没有来源信息，一律按 `scope_kind = 'global'` 处理（跨会话仍可见，行为不比 v2.3.1 差；
+ * 新写入的事实才会按会话/对象隔离）。
+ *
+ * @returns {boolean} 是否真的做了迁移（新库/已迁移返回 false）。
+ */
+function migrateFactScope(db, log) {
+  try {
+    const columns = db.prepare('PRAGMA table_info(memory_facts)').all()
+    if (!Array.isArray(columns) || columns.length === 0) return false
+    if (columns.some((column) => column.name === 'scope_kind')) {
+      // 上次迁移中断留下的中间表：清掉，避免旧数据一直占空间。
+      try {
+        db.exec('DROP TABLE IF EXISTS memory_facts_v6')
+      } catch {
+        /* 忽略 */
+      }
+      return false
+    }
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      db.exec('DROP TABLE IF EXISTS memory_facts_v6')
+      db.exec('ALTER TABLE memory_facts RENAME TO memory_facts_v6')
+      db.exec(MEMORY_FACTS_SQL)
+      db.exec(
+        `INSERT INTO memory_facts(id, side, text, norm, kind, weight, hits, created_at, last_seen_at, scope_kind, scope_id, source_session)
+         SELECT id, side, text, norm, kind, weight, hits, created_at, last_seen_at, 'global', '', NULL
+           FROM memory_facts_v6`,
+      )
+      const moved = Number(db.prepare('SELECT COUNT(*) AS c FROM memory_facts').get()?.c) || 0
+      db.exec('DROP TABLE memory_facts_v6')
+      db.exec('COMMIT')
+      log?.('facts-scope-migrated', { facts: moved, note: '旧事实按 global 处理' })
+      return true
+    } catch (error) {
+      try {
+        db.exec('ROLLBACK')
+      } catch {
+        /* 回滚失败保留原错误 */
+      }
+      throw error
+    }
+  } catch (error) {
+    // 迁移失败不阻塞打开：旧表结构仍可读（读取侧会按缺列兜底成 global）。
+    log?.('facts-scope-migrate-failed', { message: error?.message ?? String(error) })
+    return false
   }
 }
 
@@ -466,12 +542,12 @@ function importTurns(db, turns) {
   return imported
 }
 
-/** 把旧 JSON 的一侧事实导入 DB（norm 唯一去重）。 */
+/** 把旧 JSON 的一侧事实导入 DB（v2.3.2：按「全局作用域 + norm」去重）。 */
 function importFacts(db, facts) {
   let imported = 0
   const statement = db.prepare(
-    `INSERT OR IGNORE INTO memory_facts(id, side, text, norm, kind, weight, hits, created_at, last_seen_at)
-     VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT OR IGNORE INTO memory_facts(id, side, text, norm, kind, weight, hits, created_at, last_seen_at, scope_kind, scope_id, source_session)
+     VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, 'global', '', NULL)`,
   )
   for (const side of ['user', 'self']) {
     for (const fact of Array.isArray(facts?.[side]) ? facts[side] : []) {

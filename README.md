@@ -13,6 +13,25 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v2.3.2：事实作用域（跨患者串味的根治）
+
+v2.3.1 用"相关性下限"缓解了串味，但 `memory_facts` 只有 `side`（user/self）一维——
+**"这条事实讲的是谁/哪场对话"根本没进数据**，所以问"李四的降压药"时"张三青霉素过敏"
+在语义上仍属于同一个池子。这一版把作用域写进事实本身：
+
+- **schema 7**：`memory_facts` 重建为带 `scope_kind / scope_id / source_session`，
+  唯一键 `(side, scope_kind, scope_id, norm)` —— 同一句话在不同会话/对象各存一条，不会被合并掉。
+  旧库自动迁移，旧事实按 `global` 处理（幂等、失败不阻塞打开）。
+- **写入归因**：长期画像（名字/偏好/习惯/承诺/在做的事/关系/记忆）→ `global`；
+  `event`/`other` → 只属于**来源会话**（`session`）；`upsertFact` 可显式指定
+  `entity` / `character`（手机端多角色）。
+- **读取 fail-closed**：`factsForPrompt` 只注入 `global ∨ 本会话 ∨ 本轮焦点对象 ∨ 本角色`；
+  拿不到当前会话就只注入 global，绝不跨对象硬塞。
+- 开关 `factScopeFilter`（默认开；关掉退回 v2.3.1 全池行为，排障用）；
+  `snapshot().counts.factsByScope` 与 `/brain memory` 展示分布。
+- 设计见 [docs/DESIGN-fact-scope-v2.3.2.md](docs/DESIGN-fact-scope-v2.3.2.md)，
+  手机端迁移见 [docs/MIGRATION-v2.3.2.md](docs/MIGRATION-v2.3.2.md)，测试 `test/scope.test.mjs`。
+
 ## v2.3.1：修基线缺陷（本版重点）
 
 这一版不新增功能，专门修 v2.3.0 里会被线上用出来的问题：
@@ -213,8 +232,10 @@ DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关�
   `debugSection: true` 可让注入文本每次组装时打 `section-text` 日志。
 
 完整说明见 [docs/DETAIL.md](docs/DETAIL.md)；版本变更见 [CHANGELOG.md](CHANGELOG.md)；
-**手机端（Flutter）迁移清单见 [docs/MIGRATION-v2.3.1.md](docs/MIGRATION-v2.3.1.md)**；
-离线自测见 [test/README.md](test/README.md)（含 v2.3.1 回归 `test/fixes.test.mjs`）。
+**手机端（Flutter）迁移清单见 [docs/MIGRATION-v2.3.1.md](docs/MIGRATION-v2.3.1.md) /
+[docs/MIGRATION-v2.3.2.md](docs/MIGRATION-v2.3.2.md)**；
+离线自测见 [test/README.md](test/README.md)（含 v2.3.1 回归 `test/fixes.test.mjs`、
+v2.3.2 回归 `test/scope.test.mjs`）。
 
 ```powershell
 # 从本地目录安装（Plugin Manager 的 Plugins > Add plugin 也可以）

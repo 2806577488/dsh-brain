@@ -69,8 +69,14 @@ export const DEFAULT_MEMORY_CONFIG = Object.freeze({
   recallFeatureRate: 0.05,
   /** 检索词权重写回时每天向 1 回落的因子（只作用于 recall_term_weights；全局特征权重不衰减）。 */
   recallWeightDecayPerDay: 0.95,
-  /** 用户说「你忘了」时相关词的加权倍数。 */
+  /** v2.1.0：用户说「你忘了」时相关词的加权倍数。 */
   recallMissBoost: 1.5,
+  /**
+   * v2.3.2：事实按作用域注入。
+   * true：只注入 global + 本会话 + 本轮焦点对象的事实（默认，fail-closed）；
+   * false：退回 v2.3.1 的"全池"行为（滚动升级/排障用）。
+   */
+  factScopeFilter: true,
   /** 采集过滤。 */
   ...COLLECT_DEFAULTS,
 })
@@ -267,6 +273,8 @@ export function normalizeMemoryConfig(raw) {
         1,
       ),
       recallMissBoost: clamp(numberOr(input.recallMissBoost, DEFAULT_MEMORY_CONFIG.recallMissBoost), 1, 3),
+      // v2.3.2：事实按作用域注入（global + 本会话 + 焦点对象）。false = 退回 v2.3.1 的全池行为。
+      factScopeFilter: booleanOr(input.factScopeFilter, DEFAULT_MEMORY_CONFIG.factScopeFilter),
       ...collectConfig(input),
     }),
   }
