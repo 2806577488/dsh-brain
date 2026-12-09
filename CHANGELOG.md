@@ -1,5 +1,52 @@
 # 变更记录
 
+## v2.3.5 — 心智回路 P0.5：角色隔离 + U 层 + narrative（schema 9 → 10）
+
+> 设计：[`docs/DESIGN-mind-loop-v0.6.md`](docs/DESIGN-mind-loop-v0.6.md)（§2 / §2.3 / §2.6 / §8.1 / §9-P0.5）
+> 手机端迁移：[`docs/MIGRATION-v2.3.5.md`](docs/MIGRATION-v2.3.5.md)
+
+**问题**：所有会话/角色共用一个记忆池；没有"设备级用户档案"（过敏/禁忌这类安全信息只能靠
+碰运气被召回）；叙事态（角色扮演）写入的内容会污染工作态检索。
+
+**改法**（只做 P0.5：数据层默认 `self`、会话绑定、U 白名单、narrative 标记；不做能力档案/护栏/access）：
+
+- **schema 10**：`memory_turns / memory_facts / memory_episodes / entities` 加 `character_id`
+  （默认 `'self'`）；前三张再加 `narrative`（1 = 叙事态写入）。新表
+  `session_character(session_id, character_id, owner_id, narrative_level, updated_at)` 与
+  `user_profile(field, value, shareable, safety, pinned, confirmed, source, updated_at)`；
+  按角色索引 4 条；旧库 `ensureColumn` 幂等补列。
+- **一次性迁移（schema < 10）**：旧 `scope_kind='global'` 事实 → `character/self`
+  （新语义：`global` 只留给 U 白名单）；`meta.profile.user_name` → `user_profile(name, …,
+  shareable=1, source='inferred', confirmed=0)`；日志 `schema-migrated`。
+- **会话 → 角色绑定**（`src/memory.js`）：`characterOf / setCharacter / narrativeOf / setNarrative`。
+  默认 `self`/`work`；切角色必须显式（`/brain character set <id>`），旧角色的记忆留在旧
+  `character_id` 下，新角色读不到；会话切换不迁移任何数据。
+- **写入带角色/叙事**：`rememberTurn` 从会话绑定取角色并写 `narrative`；`applyFacts` 的
+  user 长期画像 → `scope_kind='character'`（跨会话、本角色内），`event/other` → `session`，
+  self 侧 → `character`；`rememberEpisode` 也带角色/叙事（consolidator 无需改动）；
+  实体层（`createEntityStore`）所有读写按 `characterId`（默认 `self`），匿名病例同样只在本角色内。
+- **读取过滤（打分之前）**：`recallOriginals / recallEpisodes / searchTurns / recentTurns /
+  factsForPrompt` 只取当前会话角色；工作态默认不读 `narrative=1`（`includeNarrative:true` 回溯）；
+  `factsForPrompt` 的 `character` 作用域要求 `scope_id === 当前角色`；单角色默认行为不变。
+- **U 层**（设备级、跨角色共享）：白名单 `name / language / timezone / allergy / contraindication /
+  medical_warning / emergency_contact`；安全字段强制 `safety=1 pinned=1 shareable=1`；
+  `userProfileForPrompt()` 只给 `shareable=1` 或 `safety/pinned` 的字段。
+  **自动抽取永远不写 U**（代码里没有任何抽取路径调用 `upsertUserProfile`）；只有
+  `/brain user set`（`source=user_declared, confirmed=1`）与迁移来的旧名字（`inferred`）。
+- **注入**（`src/context.js`）：U 层安全/共享字段先注入（**预留预算、不参与配额/冷却**，
+  过敏/禁忌 100% 注入），末尾加一行 `当前角色：<id>（叙事态：是/否）`；其他注入格式不变。
+- **命令**：`/brain character [set <id>]`、`/brain narrative on|off`、
+  `/brain user [set <field> <value> [share=1|0] [safety=1|0]]`；`/brain patient` 只看当前角色。
+- **测试**：新增 `test/isolation.test.mjs`（21 条：schema 10、默认 self、事实/轮次/情节/实体隔离、
+  切换角色、U 白名单与 pinned、narrative 过滤、9→10 迁移、命令）；
+  `smoke` 的 schema 断言 9→10；`scope` 的迁移断言改成 `character/self`、`case` 测试的本地 DDL 补列。
+- **文档/版本**：README / DETAIL / test/README 同步；新增 `docs/MIGRATION-v2.3.5.md`；
+  `package.json` → `2.3.5`；`DESIGN-mind-loop-v0.6.md` §9 的 P0.5 标成「已实现 v2.3.5」。
+
+**取舍 / 没做**：`persona` / `mood` 的角色维度本轮不做（基线单角色，App 已有）；
+能力档案 K 与三级护栏（P0.6）、access/配额/抑制/supersession（P1+）不在本版；
+每侧事实上限仍跨角色共享（§5.3 已知取舍）；`/brain reset` 连 U 层一起清（设备级"忘掉一切"）。
+
 ## v2.3.4 — 心智回路 P0a：置信度 / 来源 / 元认知 / 可解释
 
 > 设计：[`docs/DESIGN-mind-loop-v0.3.md`](docs/DESIGN-mind-loop-v0.3.md)（§3.2 / §7 / §8 / §9-P0a）

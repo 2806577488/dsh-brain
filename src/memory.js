@@ -57,6 +57,61 @@ function scopeKeyOf(scopeKind, scopeId) {
   return `${scopeKind ?? 'global'}|${scopeId ?? ''}`
 }
 
+/** v2.3.5（心智回路 P0.5）：默认单角色。基线（桌面端单用户）始终用 `'self'`；App 传真实角色卡 id。 */
+export const DEFAULT_CHARACTER_ID = 'self'
+
+/** 叙事态取值：`work`（工作）/ `simulation`（叙事/演绎）。 */
+export const NARRATIVE_LEVELS = Object.freeze(['work', 'simulation'])
+
+/** 归一化叙事态（未知值一律当 work）。 */
+export function normalizeNarrativeLevel(level) {
+  return NARRATIVE_LEVELS.includes(level) ? level : 'work'
+}
+
+/**
+ * v2.3.5：检索时是否排除 `narrative=1` 的条目。
+ *
+ * 默认（工作态）排除叙事内容，避免"演完戏回工作"被剧情污染；
+ * `narrativeLevel: 'simulation'` 或显式 `includeNarrative: true` 时包含（测试/回溯用）。
+ */
+export function shouldExcludeNarrative(options) {
+  if (options?.includeNarrative === true) return false
+  return normalizeNarrativeLevel(options?.narrativeLevel) !== 'simulation'
+}
+
+/**
+ * v2.3.5：U 层（设备级用户档案）白名单字段。
+ * **只收身份 + 安全**，不收偏好/习惯/关系（那些属于角色级 R 层）。
+ */
+export const USER_PROFILE_FIELDS = Object.freeze([
+  'name',
+  'language',
+  'timezone',
+  'allergy',
+  'contraindication',
+  'medical_warning',
+  'emergency_contact',
+])
+
+/** 安全字段：写入时强制 `safety=1`、`pinned=1`、`shareable=1`（强制共享、不提供关闭开关）。 */
+export const USER_PROFILE_SAFETY_FIELDS = Object.freeze([
+  'allergy',
+  'contraindication',
+  'medical_warning',
+  'emergency_contact',
+])
+
+/** U 字段的中文标签（注入/命令用）。 */
+export const USER_PROFILE_LABELS = Object.freeze({
+  name: '称呼',
+  language: '语言',
+  timezone: '时区',
+  allergy: '过敏',
+  contraindication: '禁忌',
+  medical_warning: '医疗警告',
+  emergency_contact: '紧急联系人',
+})
+
 /**
  * v2.3.4（心智回路 P0a）：事实的**来源种类**。
  *
@@ -123,26 +178,35 @@ export function normalizeFactScope(scopeKind, scopeId) {
 /**
  * 一条事实在给定上下文里是否可见（读取侧 fail-closed）。
  *
- * - global：任何会话都可见；
+ * - global：**只有拿不到角色信息时**才按旧行为可见（新语义 global 只留给 U 层白名单；
+ *   历史事实在 schema 10 迁移里已改成 `character/self`）；
  * - session：只有 `scope.sessionId` 相同才可见；
- * - character：只有 `scope.characterId` 相同才可见（手机端多角色）；
+ * - character：只有 `scope.characterId` 相同才可见（v2.3.5 起基线也用 `'self'`）；
  * - entity：只有该实体在**本轮焦点**里才可见；
+ * - 有角色信息时，任何作用域的事实还必须属于同一角色（`fact.characterId`）；
  * - 未知 kind、或缺当前会话/角色/焦点：**不可见**（宁缺毋滥，绝不跨对象硬塞）。
  *
- * @param {{scopeKind?: string, scopeId?: string}} fact 事实。
+ * @param {{scopeKind?: string, scopeId?: string, characterId?: string}} fact 事实。
  * @param {{sessionId?: string, characterId?: string, entityIds?: string[]}} [scope] 当前上下文。
  * @returns {boolean}
  */
 export function factVisibleInScope(fact, scope) {
   const kind = typeof fact?.scopeKind === 'string' && fact.scopeKind.length > 0 ? fact.scopeKind : 'global'
-  if (kind === 'global') return true
+  const currentCharacter =
+    typeof scope?.characterId === 'string' && scope.characterId.length > 0 ? scope.characterId : ''
+  if (kind === 'global') {
+    // v2.3.5：有角色信息时 global 不再兜底注入（旧事实已被迁移成 character/self）。
+    return currentCharacter.length === 0
+  }
   const id = typeof fact?.scopeId === 'string' ? fact.scopeId : ''
   if (scope === undefined || scope === null) return false
+  const factCharacter = typeof fact?.characterId === 'string' && fact.characterId.length > 0 ? fact.characterId : ''
+  if (currentCharacter.length > 0 && factCharacter.length > 0 && factCharacter !== currentCharacter) return false
   if (kind === 'session') {
     return typeof scope.sessionId === 'string' && scope.sessionId.length > 0 && id === scope.sessionId
   }
   if (kind === 'character') {
-    return typeof scope.characterId === 'string' && scope.characterId.length > 0 && id === scope.characterId
+    return currentCharacter.length > 0 && id === currentCharacter
   }
   if (kind === 'entity') {
     return Array.isArray(scope.entityIds) && scope.entityIds.includes(id)
@@ -477,6 +541,9 @@ function rowToFact(row) {
     nPlus,
     nMinus,
     conf: factConfidence(nPlus, nMinus),
+    // v2.3.5（P0.5）：角色隔离 + narrative 标记。
+    characterId: typeof row.character_id === 'string' && row.character_id.length > 0 ? row.character_id : DEFAULT_CHARACTER_ID,
+    narrative: Number(row.narrative) || 0,
   }
 }
 
@@ -499,6 +566,9 @@ function rowToTurn(row) {
     archiveId: typeof row.archive_id === 'string' ? row.archive_id : null,
     // v2.1.0：user | assistant | system | unknown（旧库未清洗时按 user 兜底）。
     origin: typeof row.origin === 'string' && row.origin.length > 0 ? row.origin : 'user',
+    // v2.3.5（P0.5）：角色 + narrative 标记（旧库缺列时按 self / 0 兜底）。
+    characterId: typeof row.character_id === 'string' && row.character_id.length > 0 ? row.character_id : DEFAULT_CHARACTER_ID,
+    narrative: Number(row.narrative) || 0,
   }
 }
 
@@ -527,6 +597,9 @@ function rowToEpisode(row) {
     salience: Number(row.salience) || 0.5,
     terms: typeof row.terms === 'string' ? row.terms : '',
     createdAt: row.created_at,
+    // v2.3.5（P0.5）：角色 + narrative 标记（旧库缺列时按 self / 0 兜底）。
+    characterId: typeof row.character_id === 'string' && row.character_id.length > 0 ? row.character_id : DEFAULT_CHARACTER_ID,
+    narrative: Number(row.narrative) || 0,
   }
 }
 
@@ -662,6 +735,157 @@ export function createMemoryService({ ctx, config, log, dir }) {
       .prepare('SELECT COUNT(*) AS count FROM memory_turns WHERE rowid > ?')
       .get(metaNumber(key))
     return Number(row?.count) || 0
+  }
+
+  // -------------------------------------------------------------------------
+  // v2.3.5（P0.5）：会话 → 角色绑定 + narrative 态
+  // -------------------------------------------------------------------------
+
+  /** 会话绑定行（没有返回 undefined）。 */
+  function sessionCharacterRow(sessionId) {
+    const key = String(sessionId ?? '').trim()
+    if (key.length === 0) return undefined
+    return handle.prepare('SELECT * FROM session_character WHERE session_id = ?').get(key)
+  }
+
+  /** 这个会话在和哪个角色说话（默认单角色 `'self'`）。 */
+  function characterOf(sessionId) {
+    const row = sessionCharacterRow(sessionId)
+    return typeof row?.character_id === 'string' && row.character_id.length > 0 ? row.character_id : DEFAULT_CHARACTER_ID
+  }
+
+  /** 这个会话的叙事态（默认 `'work'`）。 */
+  function narrativeOf(sessionId) {
+    const row = sessionCharacterRow(sessionId)
+    return normalizeNarrativeLevel(row?.narrative_level)
+  }
+
+  /**
+   * 显式切换会话绑定的角色（切角色 = 换一个人，必须由用户触发）。
+   * 不动任何旧角色的记忆：旧数据留在旧 character_id 下，新角色读不到。
+   *
+   * @param {string} sessionId 会话 id。
+   * @param {string} characterId 角色 id（空串回落 `'self'`）。
+   * @param {{ownerId?: string, narrativeLevel?: 'work'|'simulation'}} [options]
+   * @returns {{sessionId: string, characterId: string, ownerId: string|null, narrativeLevel: string}|null}
+   */
+  function setCharacter(sessionId, characterId, options = {}) {
+    const key = String(sessionId ?? '').trim()
+    if (key.length === 0) return null
+    const existing = sessionCharacterRow(key)
+    const next =
+      typeof characterId === 'string' && characterId.trim().length > 0 ? characterId.trim() : DEFAULT_CHARACTER_ID
+    const ownerId =
+      typeof options?.ownerId === 'string' && options.ownerId.length > 0
+        ? options.ownerId
+        : typeof existing?.owner_id === 'string' && existing.owner_id.length > 0
+          ? existing.owner_id
+          : null
+    const level =
+      options?.narrativeLevel === undefined
+        ? normalizeNarrativeLevel(existing?.narrative_level)
+        : normalizeNarrativeLevel(options.narrativeLevel)
+    const at = new Date().toISOString()
+    handle
+      .prepare(
+        `INSERT INTO session_character(session_id, character_id, owner_id, narrative_level, updated_at) VALUES(?, ?, ?, ?, ?)
+         ON CONFLICT(session_id) DO UPDATE SET character_id = excluded.character_id, owner_id = excluded.owner_id,
+           narrative_level = excluded.narrative_level, updated_at = excluded.updated_at`,
+      )
+      .run(key, next, ownerId, level, at)
+    log('session-character', { sessionId: key, characterId: next, narrativeLevel: level })
+    return { sessionId: key, characterId: next, ownerId, narrativeLevel: level }
+  }
+
+  /** 显式切换叙事态（`work` / `simulation`）。不动记忆，只影响"下一轮写入的 narrative 标记"与检索默认。 */
+  function setNarrative(sessionId, level) {
+    const key = String(sessionId ?? '').trim()
+    if (key.length === 0) return null
+    const next = normalizeNarrativeLevel(level)
+    const current = characterOf(key)
+    return setCharacter(key, current, { narrativeLevel: next })
+  }
+
+  // -------------------------------------------------------------------------
+  // v2.3.5（P0.5）：U 层（设备级用户档案；只收显式声明与安全字段）
+  // -------------------------------------------------------------------------
+
+  /** DB 行 → U 字段对象（camelCase）。 */
+  function rowToUserProfile(row) {
+    if (row === undefined || row === null) return undefined
+    return {
+      field: row.field,
+      value: row.value,
+      shareable: Number(row.shareable) || 0,
+      safety: Number(row.safety) || 0,
+      pinned: Number(row.pinned) || 0,
+      confirmed: Number(row.confirmed) || 0,
+      source: typeof row.source === 'string' && row.source.length > 0 ? row.source : 'user_declared',
+      updatedAt: row.updated_at,
+    }
+  }
+
+  /** U 层全部字段（按白名单顺序）。 */
+  function listUserProfile() {
+    const rows = handle.prepare('SELECT * FROM user_profile').all().map(rowToUserProfile)
+    const order = new Map(USER_PROFILE_FIELDS.map((field, index) => [field, index]))
+    return rows.sort((left, right) => (order.get(left.field) ?? 99) - (order.get(right.field) ?? 99))
+  }
+
+  /**
+   * 写一个 U 字段（**只有显式写入路径**会调用这里；自动抽取永远不写 U）。
+   *
+   * - 白名单外的字段直接拒绝（`{ok:false, reason:'unknown-field'}`）；
+   * - 安全字段（过敏/禁忌/医疗警告/紧急联系人）强制 `safety=1`、`pinned=1`、`shareable=1`；
+   * - 用户显式声明默认 `source='user_declared'`、`confirmed=1`（迁移来的旧名字是 `inferred/0`）。
+   *
+   * @param {{field: string, value: string, shareable?: boolean|number, safety?: boolean|number,
+   *          pinned?: boolean|number, confirmed?: boolean|number, source?: string}} input
+   * @returns {{ok: boolean, field?: string, reason?: string, profile?: object}}
+   */
+  function upsertUserProfile(input = {}) {
+    const field = String(input?.field ?? '').trim()
+    if (!USER_PROFILE_FIELDS.includes(field)) {
+      return { ok: false, reason: 'unknown-field', field }
+    }
+    const value = String(input?.value ?? '').trim()
+    if (value.length === 0) return { ok: false, reason: 'empty-value', field }
+    const safetyField = USER_PROFILE_SAFETY_FIELDS.includes(field)
+    const safety = input?.safety === undefined ? (safetyField ? 1 : 0) : input.safety ? 1 : 0
+    const pinned = input?.pinned === undefined ? (safety ? 1 : 0) : input.pinned ? 1 : 0
+    const shareable = input?.shareable === undefined ? (safety ? 1 : 1) : input.shareable ? 1 : 0
+    const source =
+      typeof input?.source === 'string' && input.source.length > 0
+        ? input.source
+        : field === 'name' && input?.confirmed === 0
+          ? 'inferred'
+          : 'user_declared'
+    const confirmed =
+      input?.confirmed === undefined ? (source === 'user_declared' ? 1 : 0) : input.confirmed ? 1 : 0
+    const at = new Date().toISOString()
+    handle
+      .prepare(
+        `INSERT INTO user_profile(field, value, shareable, safety, pinned, confirmed, source, updated_at)
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(field) DO UPDATE SET value = excluded.value, shareable = excluded.shareable,
+           safety = excluded.safety, pinned = excluded.pinned, confirmed = excluded.confirmed,
+           source = excluded.source, updated_at = excluded.updated_at`,
+      )
+      .run(field, value, shareable, safety, pinned, confirmed, source, at)
+    log('user-profile-set', { field, safety, pinned, shareable, confirmed, source })
+    return { ok: true, field, profile: rowToUserProfile(handle.prepare('SELECT * FROM user_profile WHERE field = ?').get(field)) }
+  }
+
+  /** U 层里**可以注入给角色**的字段：shareable=1，或 safety/pinned（安全字段无条件包含）。 */
+  function userProfileForPrompt() {
+    return listUserProfile().filter((row) => row.shareable === 1 || row.safety === 1 || row.pinned === 1)
+  }
+
+  /** 从 `{characterId}` / `{sessionId}` 解析当前角色（缺省默认单角色 'self'）。 */
+  function characterIdOf(options = {}) {
+    if (typeof options?.characterId === 'string' && options.characterId.length > 0) return options.characterId
+    if (typeof options?.sessionId === 'string' && options.sessionId.length > 0) return characterOf(options.sessionId)
+    return DEFAULT_CHARACTER_ID
   }
 
   function init() {
@@ -847,6 +1071,9 @@ export function createMemoryService({ ctx, config, log, dir }) {
       turn: Number.isFinite(turn.turn) ? Math.round(turn.turn) : null,
       origin: turn.origin === 'system' ? 'system' : turn.origin === 'assistant' ? 'assistant' : 'user',
     }
+    // v2.3.5（P0.5）：写入时从会话绑定取角色；叙事态来自会话的 narrative_level。
+    const characterId = characterOf(entry.sessionId)
+    const narrative = narrativeOf(entry.sessionId) === 'simulation' ? 1 : 0
     let inserted = 0
     let evicted = 0
     handle.transaction(() => {
@@ -854,26 +1081,53 @@ export function createMemoryService({ ctx, config, log, dir }) {
         // 无 seq 的轮次（手工写入）不做 UNIQUE 幂等，直接插入。
         const result = handle
           .prepare(
-            `INSERT INTO memory_turns(id, session_id, seq, turn, at, user_text, assistant_text, mood, provider, model, origin)
-             VALUES(?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO memory_turns(id, session_id, seq, turn, at, user_text, assistant_text, mood, provider, model, origin, character_id, narrative)
+             VALUES(?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
-          .run(entry.id, entry.sessionId, entry.turn, entry.at, entry.user, entry.assistant, entry.mood, null, null, entry.origin)
+          .run(
+            entry.id,
+            entry.sessionId,
+            entry.turn,
+            entry.at,
+            entry.user,
+            entry.assistant,
+            entry.mood,
+            null,
+            null,
+            entry.origin,
+            characterId,
+            narrative,
+          )
         inserted = Number(result.changes) || 0
       } else {
         const result = handle
           .prepare(
-            `INSERT OR IGNORE INTO memory_turns(id, session_id, seq, turn, at, user_text, assistant_text, mood, provider, model, origin)
-             VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT OR IGNORE INTO memory_turns(id, session_id, seq, turn, at, user_text, assistant_text, mood, provider, model, origin, character_id, narrative)
+             VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
-          .run(entry.id, entry.sessionId, entry.seq, entry.turn, entry.at, entry.user, entry.assistant, entry.mood, null, null, entry.origin)
+          .run(
+            entry.id,
+            entry.sessionId,
+            entry.seq,
+            entry.turn,
+            entry.at,
+            entry.user,
+            entry.assistant,
+            entry.mood,
+            null,
+            null,
+            entry.origin,
+            characterId,
+            narrative,
+          )
         inserted = Number(result.changes) || 0
       }
       if (inserted === 0) return
 
-      // 关系进展：self 侧维护一条 relation 事实，随轮数缓慢加权。
+      // 关系进展：self 侧按角色维护一条 relation 事实，随轮数缓慢加权。
       const relation = handle
-        .prepare("SELECT * FROM memory_facts WHERE side = 'self' AND kind = 'relation' LIMIT 1")
-        .get()
+        .prepare("SELECT * FROM memory_facts WHERE side = 'self' AND kind = 'relation' AND character_id = ? LIMIT 1")
+        .get(characterId)
       const totalTurns = Number(handle.prepare('SELECT COUNT(*) AS c FROM memory_turns').get()?.c) || 1
       if (relation === undefined) {
         insertFactRow({
@@ -885,6 +1139,10 @@ export function createMemoryService({ ctx, config, log, dir }) {
           createdAt: entry.at,
           lastSeenAt: entry.at,
           hits: 1,
+          scopeKind: 'character',
+          scopeId: characterId,
+          characterId,
+          narrative,
         })
       } else {
         handle
@@ -918,7 +1176,14 @@ export function createMemoryService({ ctx, config, log, dir }) {
     })
     if (inserted > 0) {
       writeMarkdown()
-      log('memory-turn', { turnId: entry.id, sessionId: entry.sessionId, seq: entry.seq, evicted })
+      log('memory-turn', {
+        turnId: entry.id,
+        sessionId: entry.sessionId,
+        seq: entry.seq,
+        evicted,
+        characterId,
+        narrative,
+      })
     }
     return { entry: inserted > 0 ? entry : undefined, evicted, turns: counts().turns, inserted }
   }
@@ -986,10 +1251,13 @@ export function createMemoryService({ ctx, config, log, dir }) {
     const norm = normalizeFactText(fact.text)
     const scope = normalizeFactScope(fact.scopeKind, fact.scopeId)
     const sourceKind = normalizeFactSource(fact.sourceKind)
+    const characterId =
+      typeof fact.characterId === 'string' && fact.characterId.length > 0 ? fact.characterId : DEFAULT_CHARACTER_ID
+    const narrative = Number(fact.narrative) ? 1 : 0
     const result = handle
       .prepare(
-        `INSERT OR IGNORE INTO memory_facts(id, side, text, norm, kind, weight, hits, created_at, last_seen_at, scope_kind, scope_id, source_session, source_kind, n_plus, n_minus)
-         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT OR IGNORE INTO memory_facts(id, side, text, norm, kind, weight, hits, created_at, last_seen_at, scope_kind, scope_id, source_session, source_kind, n_plus, n_minus, character_id, narrative)
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         fact.id,
@@ -1007,42 +1275,63 @@ export function createMemoryService({ ctx, config, log, dir }) {
         sourceKind,
         Number.isFinite(Number(fact.nPlus)) ? Math.max(0, Math.round(Number(fact.nPlus))) : 0,
         Number.isFinite(Number(fact.nMinus)) ? Math.max(0, Math.round(Number(fact.nMinus))) : 0,
+        characterId,
+        narrative,
       )
     return (Number(result.changes) || 0) > 0
   }
 
   /**
-   * 一侧事实（默认全部；可给 `{scopeKind, scopeId}` 只看某个作用域）。
+   * 一侧事实（默认全部；可给 `{scopeKind, scopeId}` 只看某个作用域，`{characterId}` 只看某角色）。
    * @param {'user'|'self'} [side]
-   * @param {{scopeKind?: string, scopeId?: string}} [options]
+   * @param {{scopeKind?: string, scopeId?: string, characterId?: string}} [options]
    */
   function facts(side, options = {}) {
     if (side === undefined) return { user: facts('user', options), self: facts('self', options) }
     if (!FACT_SIDES.includes(side)) return []
     const scopeKind = typeof options?.scopeKind === 'string' && options.scopeKind.length > 0 ? options.scopeKind : ''
-    const rows =
-      scopeKind.length > 0
-        ? handle
-            .prepare(
-              'SELECT * FROM memory_facts WHERE side = ? AND scope_kind = ? AND scope_id = ? ORDER BY weight DESC, last_seen_at DESC',
-            )
-            .all(side, scopeKind, String(options.scopeId ?? ''))
-        : handle.prepare('SELECT * FROM memory_facts WHERE side = ? ORDER BY weight DESC, last_seen_at DESC').all(side)
+    const characterId = typeof options?.characterId === 'string' && options.characterId.length > 0 ? options.characterId : ''
+    const where = ['side = ?']
+    const params = [side]
+    if (scopeKind.length > 0) {
+      where.push('scope_kind = ?', 'scope_id = ?')
+      params.push(scopeKind, String(options.scopeId ?? ''))
+    }
+    if (characterId.length > 0) {
+      where.push('character_id = ?')
+      params.push(characterId)
+    }
+    const rows = handle
+      .prepare(`SELECT * FROM memory_facts WHERE ${where.join(' AND ')} ORDER BY weight DESC, last_seen_at DESC`)
+      .all(...params)
     return rows.map(rowToFact)
   }
 
   /**
-   * 一侧给提示词挑选的事实（v2.3.2：按作用域过滤，fail-closed）。
+   * 一侧给提示词挑选的事实（v2.3.2 按作用域过滤，v2.3.5 起按角色过滤；都在打分之前）。
+   *
    * @param {'user'|'self'} side 侧。
    * @param {string} query 本轮输入（相关度）。
    * @param {number} limit 最多几条。
    * @param {{sessionId?: string, characterId?: string, entityIds?: string[], filterEnabled?: boolean}} [scope]
-   *   当前上下文的作用域；`filterEnabled: false` 退回 v2.3.1 的"全池"行为（滚动升级用）。
+   *   当前上下文的作用域；`characterId` 缺省时按默认角色 `'self'`（单角色行为不变）；
+   *   `filterEnabled: false` 退回 v2.3.1 的"全池"行为（排障/滚动升级用）。
    */
   function factsForPrompt(side, query, limit, scope) {
-    const pool = FACT_SIDES.includes(side) ? facts(side) : []
+    if (!FACT_SIDES.includes(side)) return []
+    const hasScope = scope !== undefined && scope !== null
+    // v2.3.5：角色优先取显式 `characterId`；否则由会话绑定推（会话属于哪张卡）；
+    // 没给会话时按默认单角色 'self'（旧行为）。
+    const currentCharacter = hasScope ? characterIdOf(scope) : ''
+    const pool = hasScope ? facts(side, { characterId: currentCharacter }) : facts(side)
     if (scope?.filterEnabled === false) return selectFacts(pool, query, limit)
-    const visible = pool.filter((fact) => factVisibleInScope(fact, scope))
+    const effectiveScope = hasScope ? { ...scope, characterId: currentCharacter } : undefined
+    const visible = pool.filter(
+      (fact) =>
+        factVisibleInScope(fact, effectiveScope) &&
+        // v2.3.5：工作态默认不注入叙事态（narrative=1）的事实。
+        !(shouldExcludeNarrative(scope) && Number(fact.narrative) === 1),
+    )
     return selectFacts(visible, query, limit)
   }
 
@@ -1084,9 +1373,22 @@ export function createMemoryService({ ctx, config, log, dir }) {
       // v2.3.4：来源种类。默认 `consolidated`（旧数据/兜底），写入方显式给 user_said / inferred。
       // 合并到已有事实时**保留原有来源与计数**（不从 user_said 降级成 inferred，也不重置用户的确认）。
       const sourceKind = normalizeFactSource(item?.sourceKind ?? options.sourceKind)
+      // v2.3.5：角色隔离 + narrative 标记（默认单角色 'self' / 非叙事）。
+      const characterId =
+        typeof item?.characterId === 'string' && item.characterId.length > 0
+          ? item.characterId
+          : typeof options.characterId === 'string' && options.characterId.length > 0
+            ? options.characterId
+            : DEFAULT_CHARACTER_ID
+      const narrative = Number(item?.narrative ?? options.narrative) ? 1 : 0
       const key = scopeKeyOf(scope.scopeKind, scope.scopeId)
       const match = rows.find(
-        (row) => scopeKeyOf(row.scopeKind, row.scopeId) === key && factSimilarity(row.text, raw) >= 0.8,
+        (row) =>
+          scopeKeyOf(row.scopeKind, row.scopeId) === key &&
+          (typeof row.characterId === 'string' && row.characterId.length > 0
+            ? row.characterId
+            : DEFAULT_CHARACTER_ID) === characterId &&
+          factSimilarity(row.text, raw) >= 0.8,
       )
       if (match !== undefined) {
         const nextWeight = Math.min(1, (Number(match.weight) || 0.5) + 0.04)
@@ -1114,6 +1416,8 @@ export function createMemoryService({ ctx, config, log, dir }) {
         sourceKind,
         nPlus: 0,
         nMinus: 0,
+        characterId,
+        narrative,
       }
       if (!insertFactRow(fact)) {
         // UNIQUE(side, scope_kind, scope_id, norm) 忽略：同一作用域里已有归一化相同的一条，
@@ -1161,11 +1465,23 @@ export function createMemoryService({ ctx, config, log, dir }) {
     const text = trimFactText(input?.text, config.maxFactChars)
     if (text.length === 0) throw new Error('事实文本不能为空')
     const before = new Set(facts(side).map((fact) => fact.id))
+    // v2.3.5：默认落**本角色**作用域（character/self），不再写 global（global 只留给 U 白名单）。
+    // 显式指定 `scopeKind: 'character'` + `scopeId` 时，角色默认取 scopeId（手机端多角色写法）。
+    const explicitCharacter =
+      typeof input?.characterId === 'string' && input.characterId.length > 0 ? input.characterId : ''
+    const characterId =
+      explicitCharacter.length > 0
+        ? explicitCharacter
+        : input?.scopeKind === 'character' && typeof input?.scopeId === 'string' && input.scopeId.length > 0
+          ? input.scopeId
+          : DEFAULT_CHARACTER_ID
     const result = mergeIntoDb(side, [{ ...input, text }], {
-      scopeKind: input?.scopeKind ?? 'global',
-      scopeId: input?.scopeId ?? '',
+      scopeKind: input?.scopeKind ?? 'character',
+      scopeId: input?.scopeId ?? characterId,
       sourceSession: input?.sourceSession,
       sourceKind: normalizeFactSource(input?.sourceKind ?? 'user_said'),
+      characterId,
+      narrative: Number(input?.narrative) ? 1 : 0,
     })
     const userName = extractUserName(text)
     if (side === 'user' && userName) setMeta(handle, 'profile.user_name', userName)
@@ -1288,12 +1604,25 @@ export function createMemoryService({ ctx, config, log, dir }) {
     return false
   }
 
-  /** 上一轮文本（给上下文层算相关度）。 */
-  function recentTurns(limit) {
+  /**
+   * 上一轮文本（给上下文层算相关度）。
+   * @param {number} limit 条数。
+   * @param {{characterId?: string, narrativeLevel?: string, includeNarrative?: boolean}} [options]
+   *   v2.3.5：按角色 / narrative 过滤（不传 = 旧行为，全角色）。
+   */
+  function recentTurns(limit, options = {}) {
     if (limit <= 0) return []
+    const where = []
+    const params = []
+    if (typeof options?.characterId === 'string' && options.characterId.length > 0) {
+      where.push('character_id = ?')
+      params.push(options.characterId)
+    }
+    if (shouldExcludeNarrative(options)) where.push('narrative = 0')
+    const sql = `SELECT * FROM memory_turns ${where.length > 0 ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY rowid DESC LIMIT ?`
     return handle
-      .prepare('SELECT * FROM memory_turns ORDER BY rowid DESC LIMIT ?')
-      .all(limit)
+      .prepare(sql)
+      .all(...params, limit)
       .map(rowToTurn)
       .reverse()
   }
@@ -1340,7 +1669,8 @@ export function createMemoryService({ ctx, config, log, dir }) {
    * 打分 = 二元组重叠比例 + 新近度微调；只返回命中的原文轮次。
    *
    * @param {string} query 关键词/句子。
-   * @param {{limit?: number, sessionId?: string, since?: string, until?: string}} [options] 选项。
+   * @param {{limit?: number, sessionId?: string, since?: string, until?: string,
+   *          characterId?: string, narrativeLevel?: string, includeNarrative?: boolean}} [options] 选项。
    * @returns {Array<object & {score: number}>}
    */
   function searchTurns(query, options = {}) {
@@ -1362,6 +1692,12 @@ export function createMemoryService({ ctx, config, log, dir }) {
       where.push('at <= ?')
       params.push(options.until)
     }
+    // v2.3.5：角色过滤 + narrative（都在打分之前）。
+    if (typeof options.characterId === 'string' && options.characterId.length > 0) {
+      where.push('character_id = ?')
+      params.push(options.characterId)
+    }
+    if (shouldExcludeNarrative(options)) where.push('narrative = 0')
     const sql = `SELECT * FROM memory_turns ${where.length > 0 ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY rowid DESC LIMIT 1000`
     const rows = handle.prepare(sql).all(...params).map(rowToTurn).reverse().filter((turn) => turn.origin !== 'system')
     const scored = []
@@ -1487,7 +1823,8 @@ export function createMemoryService({ ctx, config, log, dir }) {
    * （`topicShiftEnabled` 可关）；用户点名的关键词命中会因 IDF 高而强加权。
    *
    * @param {string} query 本轮用户输入。
-   * @param {{limit?: number, recentTexts?: string, topicShiftEnabled?: boolean, now?: number, snippetChars?: number}} [options]
+   * @param {{limit?: number, recentTexts?: string, topicShiftEnabled?: boolean, now?: number, snippetChars?: number,
+   *          characterId?: string, narrativeLevel?: string, includeNarrative?: boolean}} [options]
    * @returns {Array<object & {score: number, relevance: number, topicOverlap: number, snippet: string}>}
    */
   function recallOriginals(query, options = {}) {
@@ -1501,9 +1838,19 @@ export function createMemoryService({ ctx, config, log, dir }) {
       .match(/[a-z0-9][a-z0-9_+.-]{1,23}/gu) ?? []
     const topicGrams =
       options.topicShiftEnabled === false ? new Set() : bigrams(normalizeFactText(options.recentTexts ?? ''))
+    // v2.3.5：角色过滤 + narrative（工作在打分之前，避免"别的角色/剧情"混进候选）。
+    const turnWhere = []
+    const turnParams = []
+    if (typeof options.characterId === 'string' && options.characterId.length > 0) {
+      turnWhere.push('character_id = ?')
+      turnParams.push(options.characterId)
+    }
+    if (shouldExcludeNarrative(options)) turnWhere.push('narrative = 0')
     const rows = handle
-      .prepare('SELECT * FROM memory_turns ORDER BY rowid DESC LIMIT 2000')
-      .all()
+      .prepare(
+        `SELECT * FROM memory_turns ${turnWhere.length > 0 ? `WHERE ${turnWhere.join(' AND ')}` : ''} ORDER BY rowid DESC LIMIT 2000`,
+      )
+      .all(...turnParams)
       .map(rowToTurn)
     if (rows.length === 0) return []
     // 每行一条「文档」算 IDF：越少见的词越值钱，避免「用户/助手」这类高频词主导。
@@ -1627,9 +1974,17 @@ export function createMemoryService({ ctx, config, log, dir }) {
     const at = typeof input?.at === 'string' ? input.at : new Date().toISOString()
     const summary = String(input?.summary ?? '').trim()
     if (summary.length === 0) return { inserted: 0, episodeId: null }
+    // v2.3.5（P0.5）：情节挂角色 + narrative 标记（调用方没给就按会话绑定推）。
+    const sessionId = typeof input?.sessionId === 'string' ? input.sessionId : null
+    const characterId =
+      typeof input?.characterId === 'string' && input.characterId.length > 0
+        ? input.characterId
+        : characterOf(sessionId)
+    const narrative =
+      input?.narrative === undefined ? (narrativeOf(sessionId) === 'simulation' ? 1 : 0) : Number(input.narrative) ? 1 : 0
     const entry = {
       id: typeof input?.id === 'string' && input.id.length > 0 ? input.id : shortId('ep'),
-      sessionId: typeof input?.sessionId === 'string' ? input.sessionId : null,
+      sessionId,
       at,
       summary: summary.length <= 400 ? summary : `${summary.slice(0, 399)}…`,
       turnIds: Array.isArray(input?.turnIds) ? input.turnIds.filter((id) => typeof id === 'string') : [],
@@ -1637,11 +1992,13 @@ export function createMemoryService({ ctx, config, log, dir }) {
       salience: clamp01(input?.salience, 0.5),
       terms: String(input?.terms ?? '').trim(),
       createdAt: typeof input?.createdAt === 'string' ? input.createdAt : new Date().toISOString(),
+      characterId,
+      narrative,
     }
     const result = handle
       .prepare(
-        `INSERT OR IGNORE INTO memory_episodes(id, session_id, at, summary, turn_ids, mood, salience, terms, created_at)
-         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT OR IGNORE INTO memory_episodes(id, session_id, at, summary, turn_ids, mood, salience, terms, created_at, character_id, narrative)
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         entry.id,
@@ -1653,6 +2010,8 @@ export function createMemoryService({ ctx, config, log, dir }) {
         entry.salience,
         entry.terms,
         entry.createdAt,
+        entry.characterId,
+        entry.narrative,
       )
     if ((Number(result.changes) || 0) > 0) writeMarkdown()
     return { inserted: Number(result.changes) || 0, episodeId: entry.id }
@@ -1669,6 +2028,9 @@ export function createMemoryService({ ctx, config, log, dir }) {
 
   /**
    * 按相关度检索情节记忆（工作记忆召回用）。
+   * @param {string} query 本轮输入。
+   * @param {{limit?: number, now?: number, characterId?: string, narrativeLevel?: string, includeNarrative?: boolean}} [options]
+   *   v2.3.5：按角色 / narrative 过滤（在打分之前）。
    * @returns {Array<object & {score: number}>} 按分数从高到低；相关度为 0 的不返回。
    */
   function recallEpisodes(query, options = {}) {
@@ -1678,9 +2040,18 @@ export function createMemoryService({ ctx, config, log, dir }) {
     const queryGrams = bigrams(normalizeFactText(query))
     if (queryGrams.size === 0) return []
     const featureWeights = learning !== undefined ? learning.featureWeights() : { relevance: 1, salience: 1, recency: 1, topic: 1, affection: 1 }
+    const episodeWhere = []
+    const episodeParams = []
+    if (typeof options.characterId === 'string' && options.characterId.length > 0) {
+      episodeWhere.push('character_id = ?')
+      episodeParams.push(options.characterId)
+    }
+    if (shouldExcludeNarrative(options)) episodeWhere.push('narrative = 0')
     const rows = handle
-      .prepare('SELECT * FROM memory_episodes ORDER BY at DESC, rowid DESC LIMIT 400')
-      .all()
+      .prepare(
+        `SELECT * FROM memory_episodes ${episodeWhere.length > 0 ? `WHERE ${episodeWhere.join(' AND ')}` : ''} ORDER BY at DESC, rowid DESC LIMIT 400`,
+      )
+      .all(...episodeParams)
       .map(rowToEpisode)
     const scored = []
     for (const episode of rows) {
@@ -1883,53 +2254,76 @@ export function createMemoryService({ ctx, config, log, dir }) {
       const userIncoming = []
       const selfIncoming = []
       const sessions = new Set()
-      const scopeForFact = (fact, sessionId) => {
-        if (sessionId.length === 0) return { scopeKind: 'global', scopeId: '' }
-        return GLOBAL_FACT_KINDS.includes(fact.kind)
-          ? { scopeKind: 'global', scopeId: '' }
-          : { scopeKind: 'session', scopeId: sessionId }
+      const characters = new Set()
+      /**
+       * v2.3.5（P0.5）：作用域归位。
+       *
+       * - user 侧长期画像类（`GLOBAL_FACT_KINDS`）→ `character`（本角色，跨会话可见）；
+       * - user 侧 event/other → `session`（本场对话）；拿不到会话 id 时退 `character`（绝不写 global）；
+       * - self 侧 → `character`（角色自身的记忆）；
+       * - `global` 从此只留给 U 层白名单，不再由抽取写入。
+       */
+      const scopeForFact = (fact, sessionId, characterId, side) => {
+        if (side !== 'self' && !GLOBAL_FACT_KINDS.includes(fact.kind) && sessionId.length > 0) {
+          return { scopeKind: 'session', scopeId: sessionId }
+        }
+        return { scopeKind: 'character', scopeId: characterId }
       }
       for (const turn of list) {
         const sessionId = typeof turn?.sessionId === 'string' && turn.sessionId.length > 0 ? turn.sessionId : ''
         if (sessionId.length > 0) sessions.add(sessionId)
+        const characterId = characterOf(sessionId)
+        characters.add(characterId)
+        const narrative = narrativeOf(sessionId) === 'simulation' ? 1 : 0
         // v2.3.4（P0a）：规则抽取 = 对话里明确说过的 → `user_said`。
         for (const fact of extractUserFacts(turn?.user ?? '')) {
           userIncoming.push({
             ...fact,
-            ...scopeForFact(fact, sessionId),
+            ...scopeForFact(fact, sessionId, characterId, 'user'),
             sourceSession: sessionId || null,
             sourceKind: 'user_said',
+            characterId,
+            narrative,
           })
         }
         for (const fact of extractSelfFacts(turn?.assistant ?? '')) {
           selfIncoming.push({
             ...fact,
-            ...scopeForFact(fact, sessionId),
+            ...scopeForFact(fact, sessionId, characterId, 'self'),
             sourceSession: sessionId || null,
             sourceKind: 'user_said',
+            characterId,
+            narrative,
           })
         }
       }
-      const llmScope =
-        sessions.size === 1
-          ? { scopeKind: 'session', scopeId: [...sessions][0] }
-          : { scopeKind: 'global', scopeId: '' }
-      const llmSourceSession = sessions.size === 1 ? [...sessions][0] : null
+      const llmCharacter = characters.size === 1 ? [...characters][0] : DEFAULT_CHARACTER_ID
+      const llmSession = sessions.size === 1 ? [...sessions][0] : ''
+      const llmNarrative = llmSession.length > 0 && narrativeOf(llmSession) === 'simulation' ? 1 : 0
+      const llmScope = (fact, side) =>
+        side !== 'self' && !GLOBAL_FACT_KINDS.includes(fact.kind) && llmSession.length > 0
+          ? { scopeKind: 'session', scopeId: llmSession }
+          : { scopeKind: 'character', scopeId: llmCharacter }
+      const llmSourceSession = llmSession.length > 0 ? llmSession : null
       // v2.3.4（P0a）：LLM 低频补充 = 模型推出来的 → `inferred`（注入时标「（推测）」）。
       for (const fact of llmFacts?.user ?? []) {
         userIncoming.push({
           ...fact,
-          ...(GLOBAL_FACT_KINDS.includes(fact.kind) ? { scopeKind: 'global', scopeId: '' } : llmScope),
+          ...llmScope(fact, 'user'),
           sourceSession: llmSourceSession,
           sourceKind: 'inferred',
+          characterId: llmCharacter,
+          narrative: llmNarrative,
         })
       }
       for (const fact of llmFacts?.self ?? []) {
         selfIncoming.push({
           ...fact,
-          ...(GLOBAL_FACT_KINDS.includes(fact.kind) ? { scopeKind: 'global', scopeId: '' } : llmScope),
+          ...llmScope(fact, 'self'),
           sourceSession: llmSourceSession,
           sourceKind: 'inferred',
+          characterId: llmCharacter,
+          narrative: llmNarrative,
         })
       }
       userResult = mergeIntoDb('user', userIncoming)
@@ -1947,6 +2341,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
     log('fact-extract', {
       mode: config.factExtractMode,
       sessions: [...new Set(list.map((turn) => turn?.sessionId).filter(Boolean))].length,
+      characters: [...new Set(list.map((turn) => characterOf(turn?.sessionId)))].length,
       user: { added: userResult.added, merged: userResult.merged, total: facts('user').length },
       self: { added: selfResult.added, merged: selfResult.merged, total: facts('self').length },
     })
@@ -2133,6 +2528,9 @@ export function createMemoryService({ ctx, config, log, dir }) {
       handle.db.exec('DELETE FROM character_versions')
       handle.db.exec('DELETE FROM memory_archives')
       handle.db.exec('DELETE FROM wm_state')
+      // v2.3.5（P0.5）：角色绑定与 U 层（"忘掉一切"必须连"我在和谁说话 / 设备级用户档案"一起忘）。
+      handle.db.exec('DELETE FROM session_character')
+      handle.db.exec('DELETE FROM user_profile')
       // v2.3.1：召回自学习数据同样清空（learning.reset 会重建特征权重初始行）。
       handle.db.exec('DELETE FROM recall_item_stats')
       handle.db.exec('DELETE FROM recall_term_weights')
@@ -2289,6 +2687,15 @@ export function createMemoryService({ ctx, config, log, dir }) {
     characterRow() {
       return service.character()
     },
+    // v2.3.5（P0.5）：会话 → 角色绑定 / 叙事态。
+    characterOf,
+    setCharacter,
+    narrativeOf,
+    setNarrative,
+    // v2.3.5（P0.5）：U 层（设备级用户档案，只收白名单字段；自动抽取永远不写）。
+    listUserProfile,
+    upsertUserProfile,
+    userProfileForPrompt,
     // v2.3.0：实体层（患者 / 客户 / 项目…）。规则抽取，宁缺毋滥。
     entities() {
       if (!handle) return null
@@ -2297,9 +2704,9 @@ export function createMemoryService({ ctx, config, log, dir }) {
       }
       return entities
     },
-    entityList(limit = 50) {
+    entityList(limit = 50, options = {}) {
       const store = service.entities()
-      return store ? store.list(limit) : []
+      return store ? store.list(limit, { characterId: characterIdOf(options) }) : []
     },
     /** 按名字或 id 取档案（`/brain patient <名字>`）。 */
     entityProfile(nameOrId, options = {}) {
@@ -2307,57 +2714,73 @@ export function createMemoryService({ ctx, config, log, dir }) {
       if (!store) return null
       const key = String(nameOrId ?? '').trim()
       if (key.length === 0) return null
-      const byId = store.get(key)
-      const entity = byId ?? store.findByName(key)
-      return entity ? store.profile(entity.id, options) : null
+      const characterId = characterIdOf(options)
+      const byId = store.get(key, { characterId })
+      const entity = byId ?? store.findByName(key, { characterId })
+      return entity ? store.profile(entity.id, { ...options, characterId }) : null
     },
     /** 从一批轮次里抽实体并建关联（后台整理时调用；同步、纯 DB）。 */
-    entityIngest(turns) {
+    entityIngest(turns, options = {}) {
       const store = service.entities()
       if (!store) return { entities: 0, links: 0 }
       try {
-        return store.ingestTurns(turns)
+        const firstSession = Array.isArray(turns)
+          ? turns.find((turn) => typeof turn?.sessionId === 'string' && turn.sessionId.length > 0)?.sessionId
+          : undefined
+        const characterId = characterIdOf({ ...options, sessionId: options.sessionId ?? firstSession })
+        return store.ingestTurns(turns, { characterId })
       } catch (error) {
         log('entity-ingest-failed', { message: error?.message ?? String(error) })
         return { entities: 0, links: 0 }
       }
     },
     /** 本轮文本里提到的已知实体（注入"当前对象"用）。 */
-    entityResolve(text, limit = 2) {
+    entityResolve(text, limit = 2, options = {}) {
       const store = service.entities()
-      return store ? store.resolveMentions(text, limit) : []
+      return store ? store.resolveMentions(text, limit, { characterId: characterIdOf(options) }) : []
     },
     /**
      * v2.3.0 表意识槽位 + 激活扩散：本轮在说谁。
      *
      * 点名优先；没点名就用本会话焦点（「他今天怎么样」能接上）；顺带给出相关对象。
+     * v2.3.5：整个解析都在当前会话绑定的角色内做（跨角色不可见）。
      */
     entityResolveForTurn({ sessionId, text, limit = 2, factLimit = 6, turnLimit = 3, ttlMs, spread = true } = {}) {
       const store = service.entities()
       if (!store) return { profiles: [], viaFocus: false, related: [] }
       try {
-        return store.resolveForTurn({ sessionId, text, limit, factLimit, turnLimit, ttlMs, spread })
+        return store.resolveForTurn({
+          sessionId,
+          text,
+          limit,
+          factLimit,
+          turnLimit,
+          ttlMs,
+          spread,
+          characterId: characterIdOf({ sessionId }),
+        })
       } catch (error) {
         log('entity-resolve-failed', { message: error?.message ?? String(error) })
         return { profiles: [], viaFocus: false, related: [] }
       }
     },
     /** 直接给 context 层用的档案列表（已带最近轮次与要点）。 */
-    entityProfilesForPrompt(text, { limit = 2, factLimit = 6, turnLimit = 3 } = {}) {
+    entityProfilesForPrompt(text, { limit = 2, factLimit = 6, turnLimit = 3, sessionId, characterId } = {}) {
       const store = service.entities()
       if (!store) return []
+      const scoped = characterIdOf({ characterId, sessionId })
       return store
-        .resolveMentions(text, limit)
-        .map((entity) => store.profile(entity.id, { factLimit, turnLimit }))
+        .resolveMentions(text, limit, { characterId: scoped })
+        .map((entity) => store.profile(entity.id, { factLimit, turnLimit, characterId: scoped }))
         .filter(Boolean)
     },
     /**
      * v2.3.0 睡眠期结构化巩固：把模型抽出的字段（主诉 / 辨证 / 处方 / 复诊…）
      * 写进对象档案。只接受已知对象，同文本去重。
      */
-    entityApplyExtraction(name, items) {
+    entityApplyExtraction(name, items, options = {}) {
       const store = service.entities()
-      return store ? store.applyExtraction(name, items) : 0
+      return store ? store.applyExtraction(name, items, { characterId: characterIdOf(options) }) : 0
     },
     getLastSeq,
     setLastSeq,

@@ -13,7 +13,28 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
-## v2.3.4：心智回路 P0a —— 置信度 / 来源 / 元认知（本版重点）
+## v2.3.5：心智回路 P0.5 —— 角色隔离 / U 层 / narrative（本版重点）
+
+记忆挂**角色卡**、不挂会话：一个角色卡下多个会话共享记忆，换卡不共享；设备级用户档案（U）
+跨卡共享但要过白名单；叙事态（角色扮演）写入的内容默认不污染工作态检索。
+
+- **schema 10**：`memory_turns / memory_facts / memory_episodes / entities` 加 `character_id`
+  （默认 `self`），前三张加 `narrative`；新表 `session_character`（会话→角色 + 叙事态）与
+  `user_profile`（U 层）。旧库自动补列；旧 `global` 事实迁到默认角色，旧用户名迁进 U 层。
+- **角色隔离**：A 会话写的事实/轮次/情节/实体（含匿名病例）B 角色读不到；切角色 = 换一个人，
+  必须显式（`/brain character set <id>`），旧角色的数据留在旧角色下。
+- **U 层（设备级用户档案）**：字段白名单（称呼/语言/时区/过敏/禁忌/医疗警告/紧急联系人）；
+  过敏等安全字段强制 `safety + pinned`，**预留预算、100% 注入**；**自动抽取永远不写 U**，
+  只认用户显式声明（`/brain user set`）。
+- **narrative**：叙事态写入的轮次/事实标 `narrative=1`，工作态检索默认不读
+  （`/brain narrative on|off` 显式切换）；单角色默认行为与 v2.3.4 **逐字不变**。
+- **注入**：先注入 U 层安全/共享字段，末尾一行 `当前角色：<id>（叙事态：是/否）`；其余格式不变。
+- 本轮不做：`persona` / `mood` 的角色维度（基线单角色；App 已有）；能力档案 K 与三级护栏（P0.6）；
+  access/配额/抑制（P1）。
+  设计见 [docs/DESIGN-mind-loop-v0.6.md](docs/DESIGN-mind-loop-v0.6.md)，
+  手机端迁移见 [docs/MIGRATION-v2.3.5.md](docs/MIGRATION-v2.3.5.md)，测试 `test/isolation.test.mjs`。
+
+## v2.3.4：心智回路 P0a —— 置信度 / 来源 / 元认知
 
 记忆不止"在不在"，还有"有多可信、从哪来"。这一版先落第一刀（不新建表、不改排序）：
 
@@ -27,7 +48,7 @@ DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关�
   两者都命中只加一个「（没把握，推测）」。
 - **元认知**：只要注入了低置信/推测事实，注入段尾部多一句「不确定的记忆要明说没把握/是猜的」。
 - **可解释**：`debugSection: true` 时每轮多写 `recall-explain` 日志（id / kind / score / conf / sourceKind）。
-- schema 9：`memory_facts` 加 `source_kind / n_plus / n_minus`（旧库自动补列，旧行 conf 0.5）。
+- schema 10：`memory_facts` 加 `source_kind / n_plus / n_minus`（旧库自动补列，旧行 conf 0.5）。
   设计见 [docs/DESIGN-mind-loop-v0.3.md](docs/DESIGN-mind-loop-v0.3.md)，
   手机端迁移见 [docs/MIGRATION-v2.3.4.md](docs/MIGRATION-v2.3.4.md)，测试 `test/confidence.test.mjs`。
 
@@ -246,11 +267,12 @@ v2.3.1 用"相关性下限"缓解了串味，但 `memory_facts` 只有 `side`（
 - **可单层启停**：四个行各自独立 config，任一层 `enabled: false` 就真的不建库、不订阅、不 provide，
   停用不会拖垮其它层或注入本身。
 - **数据**：`%USERPROFILE%\.dsh\dsh-brain\` 下的 **SQLite** 数据库 `brain.db`
-  （`node:sqlite`，WAL，schema 9；表：memory_turns / memory_facts / memory_episodes /
+  （`node:sqlite`，WAL，schema 10；表：memory_turns / memory_facts / memory_episodes /
   memory_archives / memory_events / memory_summaries / recall_item_stats /
   recall_term_weights / recall_misses / recall_feature_weights / mood_state / mood_history /
   persona_traits / persona_baseline / collector_state / collector_pending /
-  entities / entity_facts / entity_turns / characters / character_versions / wm_state），
+  entities / entity_facts / entity_turns / characters / character_versions / wm_state /
+  session_character / user_profile），
   另有 `brain.md` 镜像（原子写 + 2s 节流）与 `brain.log` 日志。
   旧 v1.0.0 JSON 会在首次打开时自动导入并改名 `*.imported-<ts>`。
 - **核查工具**：`node tools/brain-db.mjs stats|turns|facts|mood|persona|learn|sql`；
@@ -260,17 +282,20 @@ v2.3.1 用"相关性下限"缓解了串味，但 `memory_facts` 只有 `side`（
 - **命令**：`/brain`（总览）、`/brain memory`（含采集诊断与情节）、`/brain memory <关键词>`
   （按关键词列原文）、`/brain recall <关键词>`（召回打分 + 学习词倍率）、`/brain learn`
   （召回学习命中率/top 词/miss/特征权重）、`/brain mood`、`/brain persona`、
+  `/brain character [set <id>]`、`/brain narrative on|off`、`/brain user [set …]`、
   `/brain consolidate`（立即整理一次）、`/brain reset confirm`。
 - **诊断**：`collect-skip` / `collect-filtered` 日志默认开启（只记原因与长度，不记内容）；
   `debugSection: true` 可让注入文本每次组装时打 `section-text` 日志，并额外写 `recall-explain`
-  （每条注入记忆的 id / kind / score / conf / sourceKind，v2.3.4）。
+  （每条注入记忆的 id / kind / score / conf / sourceKind / 当前角色，v2.3.4 + v2.3.5）。
 
 完整说明见 [docs/DETAIL.md](docs/DETAIL.md)；版本变更见 [CHANGELOG.md](CHANGELOG.md)；
 **手机端（Flutter）迁移清单见 [docs/MIGRATION-v2.3.1.md](docs/MIGRATION-v2.3.1.md) /
 [docs/MIGRATION-v2.3.2.md](docs/MIGRATION-v2.3.2.md) /
-[docs/MIGRATION-v2.3.4.md](docs/MIGRATION-v2.3.4.md)**；
+[docs/MIGRATION-v2.3.4.md](docs/MIGRATION-v2.3.4.md) /
+[docs/MIGRATION-v2.3.5.md](docs/MIGRATION-v2.3.5.md)**；
 离线自测见 [test/README.md](test/README.md)（含 v2.3.1 回归 `test/fixes.test.mjs`、
-v2.3.2 回归 `test/scope.test.mjs`、v2.3.4 回归 `test/confidence.test.mjs`）。
+v2.3.2 回归 `test/scope.test.mjs`、v2.3.4 回归 `test/confidence.test.mjs`、
+v2.3.5 回归 `test/isolation.test.mjs`）。
 
 ```powershell
 # 从本地目录安装（Plugin Manager 的 Plugins > Add plugin 也可以）

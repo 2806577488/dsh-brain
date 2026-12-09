@@ -416,6 +416,8 @@ export function rowToEntity(row) {
     source: row.source ?? 'rule',
     // v2.3.3：匿名病例按会话区分（命名实体为 null）。
     sessionId: typeof row.session_id === 'string' && row.session_id.length > 0 ? row.session_id : null,
+    // v2.3.5（P0.5）：所属角色（旧库缺列时按默认单角色 'self' 兜底）。
+    characterId: typeof row.character_id === 'string' && row.character_id.length > 0 ? row.character_id : 'self',
     createdAt: row.created_at ?? null,
     updatedAt: row.updated_at ?? null,
   }
@@ -499,15 +501,19 @@ export function kindLabelOf(kind) {
  * @param {{db: import('node:sqlite').DatabaseSync, log?: Function, now?: () => string}} input
  */
 export function createEntityStore({ db, log, now = () => new Date().toISOString() }) {
-  const selectAll = db.prepare('SELECT * FROM entities ORDER BY updated_at DESC LIMIT ?')
+  /** v2.3.5（P0.5）：角色过滤。缺省默认单角色 `'self'`（旧行为逐字不变）。 */
+  const characterIdOf = (options = {}) =>
+    typeof options?.characterId === 'string' && options.characterId.length > 0 ? options.characterId : 'self'
+  const selectAll = db.prepare('SELECT * FROM entities WHERE character_id = ? ORDER BY updated_at DESC LIMIT ?')
   const selectOne = db.prepare('SELECT * FROM entities WHERE id = ?')
-  const selectByName = db.prepare('SELECT * FROM entities WHERE name = ?')
+  const selectByName = db.prepare('SELECT * FROM entities WHERE name = ? AND character_id = ?')
   // v2.3.1：实体解析不再依赖「按 updated_at 排序的前 N 个」（之前 500/200 的窗口会让
   // 久未提及的对象静默失效）。实体量级是百级，全表读 + JS 过滤比加模糊索引更简单。
-  const selectAllRows = db.prepare('SELECT * FROM entities')
-  const selectAllNames = db.prepare('SELECT id, kind, name, aliases FROM entities')
+  // v2.3.5：全表读也要限定在本角色内（跨角色绝不互相看见）。
+  const selectAllRows = db.prepare('SELECT * FROM entities WHERE character_id = ?')
+  const selectAllNames = db.prepare('SELECT id, kind, name, aliases FROM entities WHERE character_id = ?')
   const insert = db.prepare(
-    'INSERT INTO entities(id, kind, name, aliases, attrs, source, session_id, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    'INSERT INTO entities(id, kind, name, aliases, attrs, source, session_id, character_id, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
   )
   const touch = db.prepare('UPDATE entities SET updated_at = ? WHERE id = ?')
   const linkTurnStmt = db.prepare(
@@ -530,24 +536,30 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
   )
   const countTurnsStmt = db.prepare('SELECT COUNT(*) AS count FROM entity_turns WHERE entity_id = ?')
 
-  function list(limit = 50) {
-    return selectAll.all(Math.max(1, Number(limit) || 50)).map(rowToEntity)
+  /** 某角色下的实体列表（默认 `'self'`）。 */
+  function list(limit = 50, options = {}) {
+    return selectAll.all(characterIdOf(options), Math.max(1, Number(limit) || 50)).map(rowToEntity)
   }
 
-  function get(id) {
-    return rowToEntity(selectOne.get(String(id ?? '')))
+  /** 按 id 取实体。给了 `characterId` 时校验归属（跨角色返回 null）。 */
+  function get(id, options = {}) {
+    const entity = rowToEntity(selectOne.get(String(id ?? '')))
+    if (!entity) return null
+    if (options?.characterId !== undefined && entity.characterId !== characterIdOf(options)) return null
+    return entity
   }
 
   /** 按名字（或别名）找；找不到返回 null。 */
-  function findByName(name) {
+  function findByName(name, options = {}) {
+    const characterId = characterIdOf(options)
     const target = normalizeEntityName(name)
     if (target.length === 0) return null
-    const exact = rowToEntity(selectByName.get(String(name ?? '').trim()))
+    const exact = rowToEntity(selectByName.get(String(name ?? '').trim(), characterId))
     if (exact) return exact
     // v2.3.1：原来只扫 `list(200)`（按 updated_at 排序的最近 200 个），实体一多，
     // 老对象的别名/归一化名字就查不到，会被当成新对象重复建号。实体量级是百级，
-    // 直接扫全表。
-    for (const row of selectAllRows.all()) {
+    // 直接扫全表（v2.3.5 起限定本角色）。
+    for (const row of selectAllRows.all(characterId)) {
       const entity = rowToEntity(row)
       if (!entity) continue
       if (normalizeEntityName(entity.name) === target) return entity
@@ -556,11 +568,12 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
     return null
   }
 
-  /** 建或取一个实体（按归一化名字）。 */
-  function upsert({ kind = 'person', name, aliases = [], source = 'rule' } = {}) {
+  /** 建或取一个实体（按归一化名字；v2.3.5 起按角色隔离）。 */
+  function upsert({ kind = 'person', name, aliases = [], source = 'rule', characterId } = {}) {
+    const scoped = characterIdOf({ characterId })
     const cleanName = String(name ?? '').trim()
     if (cleanName.length === 0 || cleanName.length > MAX_NAME_CHARS) return null
-    const existing = findByName(cleanName)
+    const existing = findByName(cleanName, { characterId: scoped })
     if (existing) {
       if (existing.kind !== kind && kind !== 'person') {
         db.prepare('UPDATE entities SET kind = ? WHERE id = ?').run(kind, existing.id)
@@ -571,23 +584,25 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
     // v2.3.1：原来 `ent-${shortId()}` 会生成 `ent-undefined-…`（shortId 需要前缀）。
     const id = shortId('ent')
     const at = now()
-    insert.run(id, kind, cleanName, aliases.join(','), '{}', source, null, at, at)
-    log?.('entity-created', { id, kind, name: cleanName })
+    insert.run(id, kind, cleanName, aliases.join(','), '{}', source, null, scoped, at, at)
+    log?.('entity-created', { id, kind, name: cleanName, characterId: scoped })
     return get(id)
   }
 
   /** 把一轮挂到实体上（幂等）。 */
-  function linkTurn(entityId, { turnId, at, sessionId } = {}) {
+  function linkTurn(entityId, { turnId, at, sessionId, characterId } = {}) {
     if (!entityId || !turnId) return 0
+    if (characterId !== undefined && !get(entityId, { characterId: characterIdOf({ characterId }) })) return 0
     const result = linkTurnStmt.run(entityId, turnId, at ?? now(), sessionId ?? null)
     touch.run(now(), entityId)
     return Number(result.changes) || 0
   }
 
   /** 记一条实体事实（带时间；同一实体同一文本不重复）。 */
-  function addFact(entityId, { kind = 'note', text, at, turnId, sessionId } = {}) {
+  function addFact(entityId, { kind = 'note', text, at, turnId, sessionId, characterId } = {}) {
     const clean = flatten(text, 200)
     if (!entityId || clean.length === 0) return null
+    if (characterId !== undefined && !get(entityId, { characterId: characterIdOf({ characterId }) })) return null
     const existing = findFactStmt.get(entityId, clean)
     if (existing) return existing.id
     const id = shortId('efact')
@@ -597,7 +612,9 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
     return id
   }
 
-  function facts(entityId, limit = 10) {
+  function facts(entityId, limit = 10, options = {}) {
+    const entity = get(entityId, { characterId: characterIdOf(options) })
+    if (!entity) return []
     return factsStmt.all(entityId, Math.max(1, Number(limit) || 10)).map((row) => ({
       id: row.id,
       kind: row.kind,
@@ -608,7 +625,9 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
     }))
   }
 
-  function recentTurns(entityId, limit = 3) {
+  function recentTurns(entityId, limit = 3, options = {}) {
+    const entity = get(entityId, { characterId: characterIdOf(options) })
+    if (!entity) return []
     return turnsStmt.all(entityId, Math.max(1, Number(limit) || 3)).map((row) => ({
       turnId: row.turn_id,
       at: row.at,
@@ -618,15 +637,15 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
     }))
   }
 
-  /** 档案（`/brain patient <名字>` 与注入段共用）。 */
-  function profile(entityId, { factLimit = 6, turnLimit = 3 } = {}) {
-    const entity = get(entityId)
+  /** 档案（`/brain patient <名字>` 与注入段共用；v2.3.5 按角色校验）。 */
+  function profile(entityId, { factLimit = 6, turnLimit = 3, characterId } = {}) {
+    const entity = get(entityId, { characterId: characterIdOf({ characterId }) })
     if (!entity) return null
     return {
       ...entity,
       kindLabel: kindLabelOf(entity.kind),
-      turns: recentTurns(entityId, turnLimit),
-      facts: facts(entityId, factLimit),
+      turns: recentTurns(entityId, turnLimit, { characterId: characterIdOf({ characterId }) }),
+      facts: facts(entityId, factLimit, { characterId: characterIdOf({ characterId }) }),
       turnCount: Number(countTurnsStmt.get(entityId)?.count) || 0,
     }
   }
@@ -636,7 +655,7 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
   // ---------------------------------------------------------------------------
 
   const selectCaseBySession = db.prepare(
-    "SELECT * FROM entities WHERE kind = 'case' AND session_id = ? ORDER BY updated_at DESC, rowid DESC LIMIT 1",
+    "SELECT * FROM entities WHERE kind = 'case' AND session_id = ? AND character_id = ? ORDER BY updated_at DESC, rowid DESC LIMIT 1",
   )
   const updateTurnsEntity = db.prepare('UPDATE OR IGNORE entity_turns SET entity_id = ? WHERE entity_id = ?')
   const deleteTurnsOf = db.prepare('DELETE FROM entity_turns WHERE entity_id = ?')
@@ -647,57 +666,63 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
     'DELETE FROM entity_facts WHERE entity_id = ? AND id NOT IN (SELECT MIN(id) FROM entity_facts WHERE entity_id = ? GROUP BY text)',
   )
 
-  /** 本会话的匿名病例（没有就返回 null）。 */
-  function sessionCase(sessionId) {
+  /** 本会话的匿名病例（没有就返回 null；v2.3.5 起同一会话里再按角色区分）。 */
+  function sessionCase(sessionId, options = {}) {
     const key = String(sessionId ?? '').trim()
     if (key.length === 0) return null
-    return rowToEntity(selectCaseBySession.get(key))
+    return rowToEntity(selectCaseBySession.get(key, characterIdOf(options)))
   }
 
   /** 建一个匿名病例（kind='case'，名字=症状锚）。 */
-  function createCase({ sessionId, anchor }) {
+  function createCase({ sessionId, anchor, characterId } = {}) {
     const key = String(sessionId ?? '').trim()
+    const scoped = characterIdOf({ characterId })
     const cleanAnchor = flatten(anchor ?? '未命名', 24)
     if (key.length === 0 || cleanAnchor.length === 0) return null
     const id = shortId('case')
     const at = now()
-    insert.run(id, 'case', cleanAnchor, '', JSON.stringify({ sessionId: key }), 'case', key, at, at)
-    log?.('case-created', { id, anchor: cleanAnchor, sessionId: key })
+    insert.run(id, 'case', cleanAnchor, '', JSON.stringify({ sessionId: key }), 'case', key, scoped, at, at)
+    log?.('case-created', { id, anchor: cleanAnchor, sessionId: key, characterId: scoped })
     // 建出来就记为「眼下在说谁」，这样下一轮「他/这个」能接回本病例。
     rememberFocus(key, [id])
     return get(id)
   }
 
   /** 本会话「眼下在说」的匿名病例（焦点里的 case；没有就 null）。 */
-  function currentCase(sessionId) {
-    return focusEntities(sessionId).find((entity) => entity && entity.kind === 'case') ?? null
+  function currentCase(sessionId, options = {}) {
+    const scoped = characterIdOf(options)
+    return (
+      focusEntities(sessionId, { characterId: scoped }).find((entity) => entity && entity.kind === 'case') ?? null
+    )
   }
 
   /**
    * 确保本会话有「当前病例」：没有就按锚建；显式换人（另一个/换个…）就再建一个。
    * @returns {object|null}
    */
-  function ensureSessionCase({ sessionId, anchor, switched = false } = {}) {
+  function ensureSessionCase({ sessionId, anchor, switched = false, characterId } = {}) {
     const key = String(sessionId ?? '').trim()
     if (key.length === 0) return null
-    const existing = sessionCase(key)
-    if (!existing) return createCase({ sessionId: key, anchor })
+    const scoped = characterIdOf({ characterId })
+    const existing = sessionCase(key, { characterId: scoped })
+    if (!existing) return createCase({ sessionId: key, anchor, characterId: scoped })
     if (!switched) {
       touch.run(now(), existing.id)
       return existing
     }
-    return createCase({ sessionId: key, anchor })
+    return createCase({ sessionId: key, anchor, characterId: scoped })
   }
 
   /**
    * 后来知道了名字：把本会话匿名病例的轮次/要点并入具名实体，删掉病例。
    * @returns {number} 迁移的关联数
    */
-  function upgradeCaseToEntity(caseId, entityId) {
+  function upgradeCaseToEntity(caseId, entityId, options = {}) {
     if (!caseId || !entityId || caseId === entityId) return 0
-    const caseEntity = get(caseId)
+    const scoped = characterIdOf(options)
+    const caseEntity = get(caseId, { characterId: scoped })
     if (!caseEntity || caseEntity.kind !== 'case') return 0
-    if (!get(entityId)) return 0
+    if (!get(entityId, { characterId: scoped })) return 0
     const movedTurns = Number(updateTurnsEntity.run(entityId, caseId).changes) || 0
     deleteTurnsOf.run(caseId)
     const movedFacts = Number(updateFactsEntity.run(entityId, caseId).changes) || 0
@@ -725,7 +750,8 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
    * @param {Array<{id: string, at: string, user: string, assistant: string, sessionId?: string}>} turns
    * @returns {{entities: number, links: number}}
    */
-  function ingestTurns(turns) {
+  function ingestTurns(turns, options = {}) {
+    const scoped = characterIdOf(options)
     let created = 0
     let links = 0
     const seenByTurn = new Map()
@@ -734,7 +760,7 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
       if (seenByTurn.has(key)) return
       seenByTurn.set(key, true)
       try {
-        links += linkTurn(entity.id, { turnId: turn.id, at: turn.at, sessionId: turn.sessionId })
+        links += linkTurn(entity.id, { turnId: turn.id, at: turn.at, sessionId: turn.sessionId, characterId: scoped })
       } catch (error) {
         log?.('entity-ingest-link-failed', { message: error?.message ?? String(error) })
       }
@@ -745,14 +771,14 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
       if (text.trim().length === 0) continue
       const namedHere = []
       for (const candidate of extractEntityCandidates(text)) {
-        const before = findByName(candidate.name)
-        const entity = upsert({ kind: candidate.kind, name: candidate.name })
+        const before = findByName(candidate.name, { characterId: scoped })
+        const entity = upsert({ kind: candidate.kind, name: candidate.name, characterId: scoped })
         if (!entity) continue
         if (!before) created += 1
         namedHere.push(entity)
         handleOne(entity, turn)
       }
-      for (const entity of resolveMentions(text, 5)) {
+      for (const entity of resolveMentions(text, 5, { characterId: scoped })) {
         if (!namedHere.some((item) => item.id === entity.id)) namedHere.push(entity)
         handleOne(entity, turn)
       }
@@ -764,33 +790,35 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
           sessionId: turn.sessionId,
           anchor: anchorInfo.anchor,
           switched: anchorInfo.switched,
+          characterId: scoped,
         })
         if (caseEntity) {
           if (namedEntity) {
             // 同一轮/同会话里既说了症状又给了名字：病例并入具名对象。
-            upgradeCaseToEntity(caseEntity.id, namedEntity.id)
+            upgradeCaseToEntity(caseEntity.id, namedEntity.id, { characterId: scoped })
           } else {
             handleOne(caseEntity, turn)
           }
         }
       } else if (namedEntity) {
         // 之前是匿名病例，本轮才给出名字：并入具名对象（轮次/要点一起搬走）。
-        const existingCase = sessionCase(turn.sessionId)
-        if (existingCase) upgradeCaseToEntity(existingCase.id, namedEntity.id)
+        const existingCase = sessionCase(turn.sessionId, { characterId: scoped })
+        if (existingCase) upgradeCaseToEntity(existingCase.id, namedEntity.id, { characterId: scoped })
       }
     }
     return { entities: created, links }
   }
 
-  /** 本轮文本里出现的已知实体（按名字/别名；长名优先）。 */
-  function resolveMentions(text, limit = 2) {
+  /** 本轮文本里出现的已知实体（按名字/别名；长名优先；v2.3.5 只在本角色内匹配）。 */
+  function resolveMentions(text, limit = 2, options = {}) {
     const source = String(text ?? '')
     if (source.trim().length === 0) return []
     const hits = []
     // v2.3.1：不再只扫 `list(500)`（按 updated_at 排序的前 500 个）。那个窗口会让
     // 一段时间没聊到的对象彻底「失联」——实测写入 620 个实体后，库里明明有「这些」，
     // resolveMentions('这些药一起吃') 却返回 []。改为全表读 + JS 过滤。
-    for (const row of selectAllNames.all()) {
+    // v2.3.5：全表读限定在本角色内（跨角色绝不互相看见）。
+    for (const row of selectAllNames.all(characterIdOf(options))) {
       const entity = rowToEntity(row)
       if (!entity) continue
       const names = [entity.name, ...entity.aliases].filter(
@@ -817,19 +845,21 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
        FROM entity_turns a
        JOIN entity_turns b ON b.turn_id = a.turn_id AND b.entity_id <> a.entity_id
        JOIN entities e ON e.id = b.entity_id
-      WHERE a.entity_id = ?
+      WHERE a.entity_id = ? AND e.character_id = ?
       GROUP BY e.id
       ORDER BY shared DESC
       LIMIT ?`,
   )
 
-  /** 跟某个对象一起出现过的其他对象（同一轮对话里共同出现 = 有牵连）。 */
-  function related(entityId, limit = 3) {
+  /** 跟某个对象一起出现过的其他对象（同一轮对话里共同出现 = 有牵连；限定同角色）。 */
+  function related(entityId, limit = 3, options = {}) {
     if (!entityId) return []
-    return relatedStmt.all(entityId, Math.max(1, Number(limit) || 3)).map((row) => ({
-      ...rowToEntity(row),
-      sharedTurns: Number(row.shared) || 0,
-    }))
+    return relatedStmt
+      .all(entityId, characterIdOf(options), Math.max(1, Number(limit) || 3))
+      .map((row) => ({
+        ...rowToEntity(row),
+        sharedTurns: Number(row.shared) || 0,
+      }))
   }
 
   const selectFocus = db.prepare("SELECT * FROM wm_state WHERE session_id = ? AND kind = 'entity'")
@@ -848,10 +878,11 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
     upsertFocus.run(key, JSON.stringify({ ids: clean, at: now() }), now())
   }
 
-  /** 取回焦点（有 TTL：隔太久再提「他」，不该还接回上一个患者）。 */
-  function focusEntities(sessionId, { ttlMs = 30 * 60 * 1000 } = {}) {
+  /** 取回焦点（有 TTL：隔太久再提「他」，不该还接回上一个患者；v2.3.5 按角色过滤）。 */
+  function focusEntities(sessionId, { ttlMs = 30 * 60 * 1000, characterId } = {}) {
     const key = String(sessionId ?? '').trim()
     if (key.length === 0) return []
+    const scoped = characterIdOf({ characterId })
     const row = selectFocus.get(key)
     if (!row) return []
     let data
@@ -864,7 +895,9 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
     const at = Date.parse(data?.at ?? row.updated_at ?? '')
     if (!Number.isFinite(at)) return []
     if (Date.now() - at > Math.max(1000, Number(ttlMs) || 0)) return []
-    return ids.map((id) => get(id)).filter(Boolean)
+    return ids
+      .map((id) => get(id))
+      .filter((entity) => entity && entity.characterId === scoped)
   }
 
   /**
@@ -882,16 +915,18 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
     turnLimit = 3,
     ttlMs,
     spread = true,
+    characterId,
   } = {}) {
-    const mentioned = resolveMentions(text, limit)
+    const scoped = characterIdOf({ characterId })
+    const mentioned = resolveMentions(text, limit, { characterId: scoped })
     let viaFocus = false
     let entities = mentioned
     if (entities.length > 0) {
       rememberFocus(sessionId, entities.map((entity) => entity.id))
       // 本会话已有匿名病例、本轮却点名了：把病例并进具名对象。
-      const existingCase = sessionCase(sessionId)
+      const existingCase = sessionCase(sessionId, { characterId: scoped })
       const named = entities.find((item) => item.kind !== 'case')
-      if (existingCase && named) upgradeCaseToEntity(existingCase.id, named.id)
+      if (existingCase && named) upgradeCaseToEntity(existingCase.id, named.id, { characterId: scoped })
     } else {
       // v2.3.3：没有名字时的对象识别 —— 先说「病例锚」，再退指代词。
       const source = String(text ?? '')
@@ -903,29 +938,32 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
           sessionId,
           anchor: anchorInfo.anchor,
           switched: anchorInfo.switched,
+          characterId: scoped,
         })
       } else if (hasAnaphor) {
         // 已有病例 + 本轮在说「他/这个」→ 继续当前病例（焦点里的 case）。
-        caseEntity = currentCase(sessionId)
+        caseEntity = currentCase(sessionId, { characterId: scoped })
       }
       if (caseEntity) {
         entities = [caseEntity]
         viaFocus = true
       } else if (hasAnaphor) {
         // v2.3.1：焦点继承必须有**指代词**；没有病例时才退回历史焦点。
-        entities = focusEntities(sessionId, ttlMs === undefined ? {} : { ttlMs })
+        entities = focusEntities(sessionId, ttlMs === undefined ? { characterId: scoped } : { ttlMs, characterId: scoped })
         viaFocus = entities.length > 0
       } else {
         return { profiles: [], viaFocus: false, related: [] }
       }
     }
-    const profiles = entities.map((entity) => profile(entity.id, { factLimit, turnLimit })).filter(Boolean)
+    const profiles = entities
+      .map((entity) => profile(entity.id, { factLimit, turnLimit, characterId: scoped }))
+      .filter(Boolean)
     let relatedList = []
     if (spread && entities.length > 0) {
       const activeIds = new Set(entities.map((entity) => entity.id))
       const seen = new Set()
       for (const entity of entities) {
-        for (const item of related(entity.id, 3)) {
+        for (const item of related(entity.id, 3, { characterId: scoped })) {
           if (activeIds.has(item.id) || seen.has(item.id)) continue
           seen.add(item.id)
           relatedList.push({ name: item.name, kind: item.kind, reason: `和${entity.name}在同一段对话里出现过` })
@@ -942,10 +980,11 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
    * 只接受已知对象（名单由调用方给），同文本去重；`kind` 不在白名单里的一律落「备注」。
    * @returns {number} 新增字段条数
    */
-  function applyExtraction(name, items) {
-    const entity = findByName(name)
+  function applyExtraction(name, items, options = {}) {
+    const scoped = characterIdOf(options)
+    const entity = findByName(name, { characterId: scoped })
     if (!entity) return 0
-    const existing = new Set(facts(entity.id, 500).map((row) => row.text))
+    const existing = new Set(facts(entity.id, 500, { characterId: scoped }).map((row) => row.text))
     let created = 0
     for (const fact of Array.isArray(items) ? items : []) {
       if (!fact || typeof fact !== 'object') continue
@@ -954,13 +993,13 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
       const kind = ENTITY_FACT_KINDS.includes(String(fact.kind ?? '').trim())
         ? String(fact.kind).trim()
         : '备注'
-      const id = addFact(entity.id, { kind, text: factText })
+      const id = addFact(entity.id, { kind, text: factText, characterId: scoped })
       if (id) {
         created += 1
         existing.add(factText)
       }
     }
-    if (created > 0) log?.('entity-facts-added', { name: entity.name, created })
+    if (created > 0) log?.('entity-facts-added', { name: entity.name, created, characterId: scoped })
     return created
   }
 

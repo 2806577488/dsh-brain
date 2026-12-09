@@ -1,4 +1,15 @@
-# DSH 助手大脑（@shenyue/dsh-brain v2.3.4）
+# DSH 助手大脑（@shenyue/dsh-brain v2.3.5）
+
+v2.3.5 是**心智回路 P0.5**版（角色隔离 + U 层 + narrative 标记，schema 9 → 10）：
+`memory_turns / memory_facts / memory_episodes / entities` 加 `character_id`（默认 `'self'`），
+前三张再加 `narrative`（1 = 叙事态写入）；新表 `session_character`（会话→角色绑定 + 叙事态）
+与 `user_profile`（U 层：设备级用户档案，仅白名单字段，安全字段 pinned）。
+默认单角色时行为与 v2.3.4 逐字不变；检索按角色过滤在打分之前，工作态默认不读叙事态内容；
+`narrative_level` 是**会话级显式开关**（`/brain narrative on|off`），切角色必须显式
+（`/brain character set <id>`）。U 层只收用户显式声明与安全字段，**自动抽取永远不写 U**。
+persona / mood 的角色维度本轮**不做**（基线单角色；App 多角色另行实现）。
+设计见 `docs/DESIGN-mind-loop-v0.6.md`，手机端迁移见 `docs/MIGRATION-v2.3.5.md`，
+测试 `test/isolation.test.mjs`。
 
 v2.3.4 是**心智回路 P0a**版（第一刀：置信度 + 来源 + 元认知 + 可解释，不新建表）：
 `memory_facts` 加 `source_kind / n_plus / n_minus`（schema 8 → 9），
@@ -46,7 +57,10 @@ v2.1.0 的核心：**角色隔离（系统/代理消息永不进 user 侧）+ �
   schema 8（v2.3.3）：`entities` 加 `session_id`（匿名病例按会话区分）。
   schema 9（v2.3.4）：`memory_facts` 加 `source_kind / n_plus / n_minus`
   （来源种类 + 用户确认/否定计数；conf 不落库，由两计数派生）。
-  （当前 schema 版本 = 9）。
+  schema 10（v2.3.5）：`memory_turns / memory_facts / memory_episodes / entities` 加
+  `character_id`（默认 `'self'`），前三张再加 `narrative`；新表 `session_character` 与
+  `user_profile`（U 层）；按角色索引 4 条。
+  （当前 schema 版本 = 10）。
   历史轮次在打开时按内容清洗（`turns-origin-migrated` 日志给出 user/system 数字；
   v2.3.1 起只标 `origin`，不再把 system 文本复制进 `memory_events`）。
 - 学习在 `src/learning.js`：`attributeUse`（rule；只有下一轮 user 确认才 used，助手复述算 echo
@@ -137,13 +151,16 @@ surface 替换（`session.append(..., { surfaceOp:{op:'replace', startSeq, endSe
 | `recallOriginals(query, {limit, recentTexts, topicShiftEnabled})` | v2.0.0 原文召回：IDF + 时间衰减 + 归档加成 + 话题连续性；返回 `snippet`/`score` |
 | `isNoiseTurn(turn)` | 判断模板化噪声（`Time sampled while…` 等），采集/召回都跳过 |
 | `recordArchive(...)` / `markArchived(ids, archiveId)` / `archives(limit)` | 归档记录与标记（原文仍在 memory_turns） |
-| `facts(side)` | 某一侧事实；不传 side 返回两侧 |
-| `factsForPrompt(side, query, limit, scope?)` | 给注入挑事实（v2.3.2 起按作用域过滤；v2.3.4 起返回项带 `sourceKind/nPlus/nMinus/conf`） |
-| `upsertFact({side, text, kind?, weight?, sourceKind?})` | 手动新增 / 合并（相似度 ≥0.8 合并）；`sourceKind` 默认 `user_said` |
+| `facts(side)` | 某一侧事实；不传 side 返回两侧；可选 `{characterId, scopeKind, scopeId}` |
+| `factsForPrompt(side, query, limit, scope?)` | 给注入挑事实（v2.3.2 起按作用域过滤；v2.3.4 起返回项带 `sourceKind/nPlus/nMinus/conf`；v2.3.5 起按角色过滤 + 工作态排除 narrative） |
+| `upsertFact({side, text, kind?, weight?, sourceKind?, characterId?, scopeKind?, scopeId?})` | 手动新增 / 合并（相似度 ≥0.8 合并）；`sourceKind` 默认 `user_said`，角色默认 `self` |
 | `removeFact(id)` | 删除一条（两侧都找） |
 | `confidenceOf(id)` | v2.3.4：`{conf, sourceKind, nPlus, nMinus, weight}`（v0.3 P0a） |
 | `confirmFact(id, {delta})` | v2.3.4：用户确认（+1）/ 否定（-1，`weight−0.05`，下限 0.05）；`used/ignored` 不在此处动 |
 | `markFactsInjected(ids)` / `observeFactFeedback(text)` | v2.3.4：记住本轮注入的事实 / 下一轮文本句首确认-否定时给它们计数 |
+| `characterOf(sessionId)` / `setCharacter(sessionId, id, {ownerId, narrativeLevel})` | v2.3.5：会话绑定的角色（默认 `self`）/ 显式切换（不动旧角色记忆） |
+| `narrativeOf(sessionId)` / `setNarrative(sessionId, 'work'\|'simulation')` | v2.3.5：会话叙事态 / 显式切换（决定下一轮写入的 `narrative` 标记） |
+| `listUserProfile()` / `upsertUserProfile({field, value, ...})` / `userProfileForPrompt()` | v2.3.5：U 层（设备级用户档案；白名单字段；自动抽取**永不写**） |
 | `summaries()` / `setSummary(side, text)` | 双侧摘要读 / 写 |
 | `profile()` | `{userName}`（从「我叫…」里抽） |
 | `snapshot()` | `{summaries, facts:{user,self}, profile, recentTurns, events, learning, counts}` |
@@ -155,9 +172,29 @@ surface 替换（`session.append(..., { surfaceOp:{op:'replace', startSeq, endSe
 | `reset({backup})` | 清空记忆（默认备份） |
 | 扩展（低频任务） | `dueForFacts()` / `runFactExtraction()` / `dueForSummary()` / `runSummary()` / `getLastSeq()` / `setLastSeq()` |
 
-`Fact = { id, side, text, kind, weight 0..1, createdAt, lastSeenAt, hits, scopeKind, scopeId, sourceSession, sourceKind, nPlus, nMinus, conf }`。
+`Fact = { id, side, text, kind, weight 0..1, createdAt, lastSeenAt, hits, scopeKind, scopeId, sourceSession, sourceKind, nPlus, nMinus, conf, characterId, narrative }`。
 `sourceKind ∈ user_said | inferred | tool_result | consolidated`；`conf = (n_plus+1)/(n_plus+n_minus+2)`
-（初值 0.5，保留 3 位，不落库；v2.3.4）。
+（初值 0.5，保留 3 位，不落库；v2.3.4）。v2.3.5：`characterId` 默认 `'self'`，`narrative=1` 是叙事态写入。
+
+**角色隔离 / U 层 / narrative（v2.3.5 P0.5）**：
+
+- 布局：`设备 → 用户（U 层，设备级）→ 角色卡 character（默认 `self`）→ 会话`。
+  记忆挂**卡**不挂会话：换会话不丢，换卡不共享；`session_character` 只记"这个会话在和谁说话"
+  （含 `owner_id` 与 `narrative_level`）。
+- 写入：`rememberTurn` / `applyFacts` / `rememberEpisode` 从会话绑定取 `character_id`，
+  叙事态（simulation）写入的行标 `narrative=1`；user 侧长期画像 → `scope_kind='character'`
+  （`scope_id=角色`），`event/other` → `session`，self 侧 → `character`；**`global` 不再由抽取写入**
+  （只留给 U 白名单）。
+- 读取（过滤都在打分**之前**）：`recallOriginals` / `recallEpisodes` / `searchTurns` / `recentTurns` /
+  `factsForPrompt` 都按当前会话角色过滤；工作态默认**不读** `narrative=1`（`includeNarrative:true`
+  可回溯）。`factsForPrompt` 的 `character` 作用域要求 `scope_id === 当前角色`。
+- U 层：字段白名单 `name / language / timezone / allergy / contraindication / medical_warning /
+  emergency_contact`；安全字段强制 `safety=1 / pinned=1 / shareable=1`；`shareable=1` 或
+  `pinned/safety` 的字段会注入，**pinned 预留预算、不参与配额/冷却**（过敏/禁忌 100% 注入）。
+  自动抽取永远不写 U；只有用户显式声明（`/brain user set`）与安全字段。
+- 注入：先注入 U 层安全/共享字段，再按原有顺序；末尾附一行 `当前角色：<id>（叙事态：是/否）`。
+- 本轮不做：`persona` / `mood` 的角色维度（基线单角色；App 多角色另行实现）；
+  能力档案 K 与三级护栏（P0.6）；access/配额/抑制（P1）。
 
 **置信度与来源（v2.3.4 P0a）**：
 
@@ -356,10 +393,13 @@ surface 替换（`session.append(..., { surfaceOp:{op:'replace', startSeq, endSe
 | `/brain who` | 角色层（"我是谁"）：当前定义 + 版本 + 证据轮数 + 最近版本（v2.2.0） |
 | `/brain who revise` | 立刻让模型按对话重写一版角色定义（未定义时是 bootstrap） |
 | `/brain who name <名字>` | 改角色名（不产生新版本） |
-| `/brain patient` | 实体层：列出已知对象（类型 + 聊过几轮）（v2.3.0） |
-| `/brain patient <名字>` | 这个对象的档案：带时间要点 + 最近聊到的原文片段 |
+| `/brain patient` | 实体层：列出**当前角色**的已知对象（类型 + 聊过几轮）（v2.3.0 / v2.3.5 按角色） |
+| `/brain patient <名字>` | 这个对象的档案：带时间要点 + 最近聊到的原文片段（当前角色内） |
+| `/brain character` | v2.3.5：当前会话绑定的角色 + 叙事态；`set <id>` 显式切换（切角色=换一个人） |
+| `/brain narrative on\|off` | v2.3.5：显式切叙事态（`simulation`/`work`），并画一行声明 |
+| `/brain user` | v2.3.5：列出 U 层（设备级用户档案）；`set <field> <value> [share=1\|0] [safety=1\|0]` 写入（白名单校验） |
 | `/brain consolidate` | 立即对当前会话跑一次后台整理（不调 compaction、不改原文；失败给中文原因） |
-| `/brain reset confirm` | 重置三层（各自先备份 `*.bak-<ts>`）；缺 `confirm` 会拒绝 |
+| `/brain reset confirm` | 重置三层（各自先备份 `*.bak-<ts>`）；缺 `confirm` 会拒绝；v2.3.5 起连会话角色绑定与 U 层一起清 |
 
 除 `/brain consolidate` 会触发一次只读整理外，命令只读本地状态；不把内容发给模型。
 
@@ -481,10 +521,10 @@ surface 替换（`session.append(..., { surfaceOp:{op:'replace', startSeq, endSe
 | 表 | 作用 |
 |---|---|
 | `meta(key, value)` | schema 版本、创建时间、主人名、抽取/摘要水位线、上次整理时间、persona 更新时间等 |
-| `memory_turns(id, session_id, seq, at, user_text, assistant_text, mood, provider, model, consolidated, turn, archived, archive_id)` | 原文轮次（**无损**）；`consolidated`=已后台消化，`turn`=会话内 turn 号，`archived/archive_id`=已从 surface 换出 |
+| `memory_turns(id, session_id, seq, at, user_text, assistant_text, mood, provider, model, consolidated, turn, archived, archive_id, character_id, narrative)` | 原文轮次（**无损**）；`consolidated`=已后台消化，`turn`=会话内 turn 号，`archived/archive_id`=已从 surface 换出；v2.3.5：`character_id`=所属角色，`narrative=1`=叙事态写入 |
 | `memory_archives(id, session_id, at, start_seq, end_seq, turn_count, tokens_before, tokens_after, marker_seq, marker_message_id, turn_ids, status, created_at)` | 归档记录（v2.0.0）：哪段 surface 被换成标记、原文 turn_ids |
-| `memory_facts(id, side, text, norm, kind, weight, hits, created_at, last_seen_at, scope_kind, scope_id, source_session, source_kind, n_plus, n_minus)` | 双向事实；`UNIQUE(side, scope_kind, scope_id, norm)` 兜底去重（v2.3.2：同一句话在不同会话/对象各存一条）；v2.3.4：`source_kind ∈ user_said/inferred/tool_result/consolidated`，`n_plus/n_minus` 是用户确认/否定次数（`conf = (n_plus+1)/(n_plus+n_minus+2)`，不落库） |
-| `memory_episodes(id, session_id, at, summary, turn_ids, mood, salience, terms, created_at)` | 情节记忆（v1.2.0）：摘要 + 原文指针 + 情绪 + 重要度 + 检索项 |
+| `memory_facts(id, side, text, norm, kind, weight, hits, created_at, last_seen_at, scope_kind, scope_id, source_session, source_kind, n_plus, n_minus, character_id, narrative)` | 双向事实；`UNIQUE(side, scope_kind, scope_id, norm)` 兜底去重（v2.3.2：同一句话在不同会话/对象各存一条）；v2.3.4：`source_kind ∈ user_said/inferred/tool_result/consolidated`，`n_plus/n_minus` 是用户确认/否定次数（`conf = (n_plus+1)/(n_plus+n_minus+2)`，不落库）；v2.3.5：`character_id` 默认 `self`、`narrative` 标记 |
+| `memory_episodes(id, session_id, at, summary, turn_ids, mood, salience, terms, created_at, character_id, narrative)` | 情节记忆（v1.2.0）：摘要 + 原文指针 + 情绪 + 重要度 + 检索项；v2.3.5：角色 + narrative |
 | `memory_summaries(side, summary, chars, updated_at)` | 双向滚动摘要 |
 | `mood_state(side, name, status, valence, affection, energy, updated_at)` | 双向情绪当前状态 |
 | `mood_history(id, side, at, name, valence, affection, energy, reason)` | 心情轨迹（每侧保留 `historyLimit` 条） |
@@ -494,16 +534,20 @@ surface 替换（`session.append(..., { surfaceOp:{op:'replace', startSeq, endSe
 | `collector_pending(session_id, layer, user_text, seq, at)` | 等待助手回复的「用户消息」（v1.1.1 起）；插件重载/DSH 重启后仍可配对，不丢人类消息 |
 | `characters(id, name, emoji, definition, evidence_turns, last_evidence_seq, version, source, updated_at, created_at)` | 角色（v2.2.0）：模型从对话写出的「我是谁」；`version`=0 表示还没 bootstrap |
 | `character_versions(character_id, version, definition, reason, evidence_turns, created_at)` | 角色定义历史（只增不改）：每一版是谁、因为什么（bootstrap / revise） |
-| `entities(id, kind, name, aliases, attrs, source, session_id, created_at, updated_at)` | 实体（v2.2.0 建表，v2.3.0 接逻辑）：患者/客户/项目…跨会话对象档案；v2.3.3 起 `kind='case'` 是**匿名病例**（按症状建、`session_id` 标所属会话） |
+| `entities(id, kind, name, aliases, attrs, source, session_id, character_id, created_at, updated_at)` | 实体（v2.2.0 建表，v2.3.0 接逻辑）：患者/客户/项目…跨会话对象档案；v2.3.3 起 `kind='case'` 是**匿名病例**（按症状建、`session_id` 标所属会话）；v2.3.5 起按 `character_id` 隔离 |
 | `entity_facts(id, entity_id, kind, text, at, turn_id, session_id, created_at)` | 实体事实：挂到具体对象上的带时间要点 |
 | `entity_turns(entity_id, turn_id, at, session_id)` | 实体 ↔ 轮次：对象最近聊过什么、原文溯源 |
 | `wm_state(session_id, kind, data, updated_at)` | 表意识槽位（v2.3.0）：「眼下在说谁」的实体 id + 时间，带 TTL |
+| `session_character(session_id, character_id, owner_id, narrative_level, updated_at)` | v2.3.5：会话 → 角色卡绑定（默认 `self`）+ 叙事态（`work`/`simulation`）+ 卡的所有者 |
+| `user_profile(field, value, shareable, safety, pinned, confirmed, source, updated_at)` | v2.3.5：U 层（设备级用户档案）。白名单字段；安全字段强制 `safety/pinned/shareable=1`；`source ∈ user_declared/inferred`；自动抽取**永不写** |
 
 索引：`memory_turns(at)`、`memory_turns(session_id)`、`memory_facts(side, kind, weight)`、
 `memory_episodes(at DESC)`、`memory_episodes(session_id)`、`memory_episodes(salience DESC)`、
 `mood_history(side, at DESC)`、`collector_state(updated_at)`、
 `character_versions(created_at DESC)`、`entities(kind, name)`、
-`entity_facts(entity_id, at DESC)`、`entity_turns(entity_id, at DESC)`。
+`entity_facts(entity_id, at DESC)`、`entity_turns(entity_id, at DESC)`；
+v2.3.5 按角色：`memory_turns(character_id, at)`、`memory_facts(character_id, side)`、
+`memory_episodes(character_id, at)`、`entities(character_id, kind)`。
 
 schema 版本：v1.0.0→1（JSON 迁移）、v1.1.0→2（SQLite）、**v1.2.0→3**（`memory_episodes` 表 +
 `memory_turns.consolidated` 列）。升级是幂等的：`CREATE TABLE IF NOT EXISTS` + `PRAGMA

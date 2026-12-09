@@ -25,7 +25,7 @@ import { classifyTextOrigin } from './roles.js'
 import { readJsonFile, stampNow } from './store.js'
 
 /** 当前 schema 版本（`meta.schema_version`，同时写 `PRAGMA user_version`）。 */
-export const SCHEMA_VERSION = 9
+export const SCHEMA_VERSION = 10
 
 /** 召回学习：全局特征权重的初始行（v2.1.0）。 */
 export const RECALL_FEATURES = Object.freeze(['relevance', 'salience', 'recency', 'topic', 'affection'])
@@ -49,7 +49,9 @@ export const FACT_SCOPE_KINDS = Object.freeze(['global', 'session', 'entity', 'c
  * v2.3.4（心智回路 P0a）：加 `source_kind`（来源种类）/ `n_plus`（用户确认次数）/
  * `n_minus`（用户否定次数）——置信度由两个计数派生，**不存冗余分数**：
  *   `conf = (n_plus + 1) / (n_plus + n_minus + 2)`（初值 0.5 = 未知）。
- * 旧库靠 `ensureColumn` 幂等补列（旧行默认 `consolidated` / 0 / 0）。
+ *
+ * v2.3.5（心智回路 P0.5）：加 `character_id`（默认 `'self'`，单角色行为不变）与
+ * `narrative`（1 = 叙事态写入；工作检索默认不读）。旧库靠 `ensureColumn` 幂等补列。
  */
 const MEMORY_FACTS_SQL = `CREATE TABLE IF NOT EXISTS memory_facts (
      id TEXT PRIMARY KEY,
@@ -67,6 +69,8 @@ const MEMORY_FACTS_SQL = `CREATE TABLE IF NOT EXISTS memory_facts (
      source_kind TEXT NOT NULL DEFAULT 'consolidated',
      n_plus INTEGER NOT NULL DEFAULT 0,
      n_minus INTEGER NOT NULL DEFAULT 0,
+     character_id TEXT NOT NULL DEFAULT 'self',
+     narrative INTEGER NOT NULL DEFAULT 0,
      UNIQUE(side, scope_kind, scope_id, norm)
    )`
 
@@ -90,6 +94,8 @@ const SCHEMA_SQL = [
      provider TEXT,
      model TEXT,
      origin TEXT,
+     character_id TEXT NOT NULL DEFAULT 'self',
+     narrative INTEGER NOT NULL DEFAULT 0,
      UNIQUE(session_id, seq)
    )`,
   // v2.1.0：系统/工具事件隔离（永不进 user 侧、不参与「你以前说过」召回）。
@@ -167,7 +173,9 @@ const SCHEMA_SQL = [
      mood TEXT,
      salience REAL NOT NULL DEFAULT 0.5,
      terms TEXT NOT NULL DEFAULT '',
-     created_at TEXT NOT NULL
+     created_at TEXT NOT NULL,
+     character_id TEXT NOT NULL DEFAULT 'self',
+     narrative INTEGER NOT NULL DEFAULT 0
    )`,
   // 归档记录：把哪些轮次从当前会话 surface 换成了标记（原文仍在 memory_turns）。
   `CREATE TABLE IF NOT EXISTS memory_archives (
@@ -257,6 +265,7 @@ const SCHEMA_SQL = [
      attrs TEXT NOT NULL DEFAULT '{}',
      source TEXT NOT NULL DEFAULT 'rule',
      session_id TEXT,
+     character_id TEXT NOT NULL DEFAULT 'self',
      created_at TEXT NOT NULL,
      updated_at TEXT
    )`,
@@ -288,6 +297,27 @@ const SCHEMA_SQL = [
      session_id TEXT PRIMARY KEY,
      kind TEXT NOT NULL DEFAULT 'entity',
      data TEXT NOT NULL DEFAULT '{}',
+     updated_at TEXT NOT NULL
+   )`,
+  // v2.3.5（心智回路 P0.5）：会话 → 角色卡绑定。
+  // 记忆挂卡不挂会话：一个会话只决定"和哪张卡说话"，卡上的记忆跨会话累积。
+  `CREATE TABLE IF NOT EXISTS session_character (
+     session_id TEXT PRIMARY KEY,
+     character_id TEXT NOT NULL DEFAULT 'self',
+     owner_id TEXT,
+     narrative_level TEXT NOT NULL DEFAULT 'work',
+     updated_at TEXT NOT NULL
+   )`,
+  // v2.3.5（心智回路 P0.5）：U 层（设备级用户档案，跨角色共享，仅白名单字段）。
+  // 写入只允许用户显式声明 / 安全字段；自动抽取永远不写这张表。
+  `CREATE TABLE IF NOT EXISTS user_profile (
+     field TEXT PRIMARY KEY,
+     value TEXT NOT NULL,
+     shareable INTEGER NOT NULL DEFAULT 0,
+     safety INTEGER NOT NULL DEFAULT 0,
+     pinned INTEGER NOT NULL DEFAULT 0,
+     confirmed INTEGER NOT NULL DEFAULT 0,
+     source TEXT NOT NULL DEFAULT 'user_declared',
      updated_at TEXT NOT NULL
    )`,
 ]
@@ -325,6 +355,11 @@ const INDEX_SQL = [
   'CREATE INDEX IF NOT EXISTS idx_entities_session ON entities(kind, session_id)',
   // v2.3.2：事实作用域查询（factsForPrompt 会按 side + scope 过滤）。
   'CREATE INDEX IF NOT EXISTS idx_memory_facts_scope ON memory_facts(side, scope_kind, scope_id)',
+  // v2.3.5（P0.5）：按角色过滤（过滤在打分之前）。
+  'CREATE INDEX IF NOT EXISTS idx_memory_turns_character ON memory_turns(character_id, at)',
+  'CREATE INDEX IF NOT EXISTS idx_memory_facts_character ON memory_facts(character_id, side)',
+  'CREATE INDEX IF NOT EXISTS idx_memory_episodes_character ON memory_episodes(character_id, at)',
+  'CREATE INDEX IF NOT EXISTS idx_entities_character ON entities(character_id, kind)',
 ]
 
 /** 旧版本（v1.0.0）在同一目录写的 JSON 文件。 */
@@ -370,9 +405,8 @@ export function getMetaValue(handle, key) {
 function ensureSchema(db, meta) {
   applySql(db, SCHEMA_SQL)
   // v2.3.2：v6 的 memory_facts 只有 `UNIQUE(side, norm)`，没有作用域列；
-  // 唯一键变了，SQLite 不能 ALTER 约束，只能重建表。索引放到迁移之后统一创建。
+  // 唯一键变了，SQLite 不能 ALTER 约束，只能重建表。索引放到补列之后统一创建。
   migrateFactScope(db, meta.log)
-  applySql(db, INDEX_SQL)
   // 旧库补列（幂等）：memory_turns 增加 consolidated / turn / archived / archive_id / origin。
   ensureColumn(db, 'memory_turns', 'consolidated', 'consolidated INTEGER NOT NULL DEFAULT 0')
   ensureColumn(db, 'memory_turns', 'turn', 'turn INTEGER')
@@ -386,8 +420,21 @@ function ensureSchema(db, meta) {
   ensureColumn(db, 'memory_facts', 'source_kind', "source_kind TEXT NOT NULL DEFAULT 'consolidated'")
   ensureColumn(db, 'memory_facts', 'n_plus', 'n_plus INTEGER NOT NULL DEFAULT 0')
   ensureColumn(db, 'memory_facts', 'n_minus', 'n_minus INTEGER NOT NULL DEFAULT 0')
+  // v2.3.5（P0.5）：角色隔离 + narrative 标记。旧库幂等补列，
+  // 旧数据 character_id='self'、narrative=0（单角色行为逐字不变）。
+  ensureColumn(db, 'memory_turns', 'character_id', "character_id TEXT NOT NULL DEFAULT 'self'")
+  ensureColumn(db, 'memory_turns', 'narrative', 'narrative INTEGER NOT NULL DEFAULT 0')
+  ensureColumn(db, 'memory_facts', 'character_id', "character_id TEXT NOT NULL DEFAULT 'self'")
+  ensureColumn(db, 'memory_facts', 'narrative', 'narrative INTEGER NOT NULL DEFAULT 0')
+  ensureColumn(db, 'memory_episodes', 'character_id', "character_id TEXT NOT NULL DEFAULT 'self'")
+  ensureColumn(db, 'memory_episodes', 'narrative', 'narrative INTEGER NOT NULL DEFAULT 0')
+  ensureColumn(db, 'entities', 'character_id', "character_id TEXT NOT NULL DEFAULT 'self'")
+  // 索引在补列之后创建：v2.3.5 的角色索引引用了上面才补出来的 `character_id`。
+  applySql(db, INDEX_SQL)
   // v2.1.0：召回特征权重初始化（幂等；只补缺的行）。
   seedRecallFeatures(db)
+  // v2.3.5：schema 9 → 10 的一次性数据迁移（旧 global 事实按角色隔离、用户名迁到 U 层）。
+  migrateCharacterSchema(db, meta.log)
   // 注意：历史 origin 清洗（migrateTurnOrigins）已挪到 `acquireDatabase` 里、旧 JSON 导入之后执行——
   // 旧 JSON 导入的轮次不带 origin，先清洗后导入会让它们在本进程内被当成 user 侧记忆。
   const existing = Number(getMeta(db, 'schema_version'))
@@ -403,7 +450,8 @@ function ensureSchema(db, meta) {
   }
 }
 
-/** 初始化召回特征权重行（v2.1.0；供打开时与 reset 后重建调用）。 */export function seedRecallFeatures(db) {
+/** 初始化召回特征权重行（v2.1.0；供打开时与 reset 后重建调用）。 */
+export function seedRecallFeatures(db) {
   try {
     const statement = db.prepare(
       'INSERT OR IGNORE INTO recall_feature_weights(feature, weight, updated_at) VALUES(?, 1, ?)',
@@ -413,6 +461,61 @@ function ensureSchema(db, meta) {
   } catch {
     // 建表失败时读取侧会按默认 1 兜底。
   }
+}
+
+/**
+ * v2.3.5（心智回路 P0.5）：schema 9 → 10 的一次性数据迁移。
+ *
+ * 1. 旧的 `scope_kind='global'` 事实 → `scope_kind='character', scope_id='self'`
+ *    （新语义：global 只留给 U 层白名单；历史 user 事实不再跨角色）；
+ * 2. `meta.profile.user_name` → `user_profile(field='name', source='inferred')`（存在才迁）。
+ *
+ * 只在 `meta.schema_version` 为 1..9 时做一次；新库（无版本）与已迁移库跳过。
+ * 失败不阻塞打开（记录日志，下次打开会重试，因为版本号还没写）。
+ *
+ * @returns {boolean} 是否真的做了迁移。
+ */
+function migrateCharacterSchema(db, log) {
+  const existing = Number(getMeta(db, 'schema_version'))
+  if (!Number.isFinite(existing) || existing <= 0 || existing >= 10) return false
+  let globalFacts = 0
+  let userName = null
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    // 旧行缺角色的一律归默认单角色 'self'（列默认已覆盖，这里兜底显式空串/NULL）。
+    db.exec("UPDATE memory_facts SET character_id = 'self' WHERE character_id IS NULL OR character_id = ''")
+    db.exec("UPDATE memory_turns SET character_id = 'self' WHERE character_id IS NULL OR character_id = ''")
+    db.exec("UPDATE memory_episodes SET character_id = 'self' WHERE character_id IS NULL OR character_id = ''")
+    db.exec("UPDATE entities SET character_id = 'self' WHERE character_id IS NULL OR character_id = ''")
+    // global 事实 → 归属默认角色（新语义不再有"跨角色全局画像"）。
+    const moved = db
+      .prepare("UPDATE memory_facts SET scope_kind = 'character', scope_id = character_id WHERE scope_kind = 'global'")
+      .run()
+    globalFacts = Number(moved.changes) || 0
+    // 旧用户名 → U 层 name（设备级、可共享；来源标记 inferred，需要用户确认才算 confirmed）。
+    const metaName = getMeta(db, 'profile.user_name')
+    if (typeof metaName === 'string' && metaName.trim().length > 0) {
+      const exists = db.prepare("SELECT 1 AS ok FROM user_profile WHERE field = 'name'").get()
+      if (exists === undefined) {
+        db.prepare(
+          `INSERT INTO user_profile(field, value, shareable, safety, pinned, confirmed, source, updated_at)
+           VALUES('name', ?, 1, 0, 0, 0, 'inferred', ?)`,
+        ).run(metaName.trim(), new Date().toISOString())
+        userName = metaName.trim()
+      }
+    }
+    db.exec('COMMIT')
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK')
+    } catch {
+      /* 回滚失败保留原错误 */
+    }
+    log?.('schema-migrate-failed', { from: existing, message: error?.message ?? String(error) })
+    return false
+  }
+  log?.('schema-migrated', { from: existing, to: 10, globalFacts, userName })
+  return true
 }
 
 /**
@@ -564,12 +667,12 @@ function importTurns(db, turns) {
   return imported
 }
 
-/** 把旧 JSON 的一侧事实导入 DB（v2.3.2：按「全局作用域 + norm」去重）。 */
+/** 把旧 JSON 的一侧事实导入 DB（v2.3.5：按默认角色 'self' + 角色作用域去重）。 */
 function importFacts(db, facts) {
   let imported = 0
   const statement = db.prepare(
-    `INSERT OR IGNORE INTO memory_facts(id, side, text, norm, kind, weight, hits, created_at, last_seen_at, scope_kind, scope_id, source_session)
-     VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, 'global', '', NULL)`,
+    `INSERT OR IGNORE INTO memory_facts(id, side, text, norm, kind, weight, hits, created_at, last_seen_at, scope_kind, scope_id, source_session, character_id)
+     VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, 'character', 'self', NULL, 'self')`,
   )
   for (const side of ['user', 'self']) {
     for (const fact of Array.isArray(facts?.[side]) ? facts[side] : []) {
