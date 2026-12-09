@@ -14,11 +14,26 @@ $node = 'C:\Users\Administrator\.dsh\dsh-runtimes\dsh-next-primary-runtime\depen
 & $node test\fixes.test.mjs       # 9 项：v2.3.1 修复回归
 & $node test\scope.test.mjs       # 13 项：v2.3.2 事实作用域 + schema 6→7 迁移
 & $node test\case.test.mjs        # 12 项：v2.3.3 匿名病例（没有名字也能认人）
+& $node test\confidence.test.mjs  # 22 项：v2.3.4 置信度/来源/元认知/explain（P0a）
 & $node test\mood-fix-check.mjs   # 情绪回归探针
 & $node tools\verify-learning.mjs # 召回自学习端到端
 ```
 
 全部跑完都是退出码 0（`e2e.mjs` 在 v2.3.1 修好了收尾的 EPERM）。
+
+## v2.3.4 回归（`test/confidence.test.mjs`）
+
+- schema 8 → 9：`memory_facts` 补 `source_kind / n_plus / n_minus`，旧事实默认
+  `consolidated / 0 / 0`（`conf = 0.5`，不假装有数字）。
+- `conf = (n_plus+1)/(n_plus+n_minus+2)`（保留 3 位）；`used/ignored` 不参与 conf。
+- 来源标记：规则抽取 → `user_said`；LLM 补充 → `inferred`；`upsertFact` 默认 `user_said`、可显式指定。
+- 注入措辞：`conf < 0.4` →「（没把握）」、`inferred` →「（推测）」、两者只加一个「（没把握，推测）」；
+  高置信事实不加前缀（旧格式不变）。
+- 元认知：注入了低置信/推测事实时，段尾（收尾提示之前）出现「不确定的记忆要明说没把握/是猜的」；
+  没有这类事实就不加。
+- 确认/否定：句首 `对/是的/没错/就是这样` → `n_plus+1`；`不对/不是/错了/你记错了` → `n_minus+1`
+  且 `weight−0.05`（下限 0.05）；「对不起」「对不对？」不误判；应用后清空（不会被连点）。
+- explain：`debugSection:true` 时 `recall-explain` 每条含 `id / kind / score(或 null) / conf / sourceKind`。
 
 ## v2.3.3 回归（`test/case.test.mjs`）
 

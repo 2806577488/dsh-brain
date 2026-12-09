@@ -13,6 +13,24 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v2.3.4：心智回路 P0a —— 置信度 / 来源 / 元认知（本版重点）
+
+记忆不止"在不在"，还有"有多可信、从哪来"。这一版先落第一刀（不新建表、不改排序）：
+
+- **每条事实带来源**：`user_said`（对话里明确说过）/ `inferred`（模型低频补充的推测）/
+  `tool_result`（预留）/ `consolidated`（旧数据/兜底）。
+- **置信度 = 用户确认/否定计数**：`conf = (n_plus+1)/(n_plus+n_minus+2)`（初值 0.5 = 未知）；
+  下一轮以「对 / 是的 / 没错 / 就是这样」开头 → 上一轮注入的事实 `n_plus+1`，
+  「不对 / 不是 / 错了 / 你记错了」→ `n_minus+1` 且 `weight−0.05`（有下限）。
+  `used/ignored`（被召回用上）只进召回学习，**不混进 conf**。
+- **注入措辞（不改原格式）**：`conf < 0.4` 前缀「（没把握）」、推测事实前缀「（推测）」；
+  两者都命中只加一个「（没把握，推测）」。
+- **元认知**：只要注入了低置信/推测事实，注入段尾部多一句「不确定的记忆要明说没把握/是猜的」。
+- **可解释**：`debugSection: true` 时每轮多写 `recall-explain` 日志（id / kind / score / conf / sourceKind）。
+- schema 9：`memory_facts` 加 `source_kind / n_plus / n_minus`（旧库自动补列，旧行 conf 0.5）。
+  设计见 [docs/DESIGN-mind-loop-v0.3.md](docs/DESIGN-mind-loop-v0.3.md)，
+  手机端迁移见 [docs/MIGRATION-v2.3.4.md](docs/MIGRATION-v2.3.4.md)，测试 `test/confidence.test.mjs`。
+
 ## v2.3.3：匿名病例（不知道名字也能认人）
 
 真实使用里用户往往**不知道患者姓名**，只会说「这个病人头晕三天」——只认名字就等于认不出人。
@@ -228,7 +246,7 @@ v2.3.1 用"相关性下限"缓解了串味，但 `memory_facts` 只有 `side`（
 - **可单层启停**：四个行各自独立 config，任一层 `enabled: false` 就真的不建库、不订阅、不 provide，
   停用不会拖垮其它层或注入本身。
 - **数据**：`%USERPROFILE%\.dsh\dsh-brain\` 下的 **SQLite** 数据库 `brain.db`
-  （`node:sqlite`，WAL，schema 6；表：memory_turns / memory_facts / memory_episodes /
+  （`node:sqlite`，WAL，schema 9；表：memory_turns / memory_facts / memory_episodes /
   memory_archives / memory_events / memory_summaries / recall_item_stats /
   recall_term_weights / recall_misses / recall_feature_weights / mood_state / mood_history /
   persona_traits / persona_baseline / collector_state / collector_pending /
@@ -244,13 +262,15 @@ v2.3.1 用"相关性下限"缓解了串味，但 `memory_facts` 只有 `side`（
   （召回学习命中率/top 词/miss/特征权重）、`/brain mood`、`/brain persona`、
   `/brain consolidate`（立即整理一次）、`/brain reset confirm`。
 - **诊断**：`collect-skip` / `collect-filtered` 日志默认开启（只记原因与长度，不记内容）；
-  `debugSection: true` 可让注入文本每次组装时打 `section-text` 日志。
+  `debugSection: true` 可让注入文本每次组装时打 `section-text` 日志，并额外写 `recall-explain`
+  （每条注入记忆的 id / kind / score / conf / sourceKind，v2.3.4）。
 
 完整说明见 [docs/DETAIL.md](docs/DETAIL.md)；版本变更见 [CHANGELOG.md](CHANGELOG.md)；
 **手机端（Flutter）迁移清单见 [docs/MIGRATION-v2.3.1.md](docs/MIGRATION-v2.3.1.md) /
-[docs/MIGRATION-v2.3.2.md](docs/MIGRATION-v2.3.2.md)**；
+[docs/MIGRATION-v2.3.2.md](docs/MIGRATION-v2.3.2.md) /
+[docs/MIGRATION-v2.3.4.md](docs/MIGRATION-v2.3.4.md)**；
 离线自测见 [test/README.md](test/README.md)（含 v2.3.1 回归 `test/fixes.test.mjs`、
-v2.3.2 回归 `test/scope.test.mjs`）。
+v2.3.2 回归 `test/scope.test.mjs`、v2.3.4 回归 `test/confidence.test.mjs`）。
 
 ```powershell
 # 从本地目录安装（Plugin Manager 的 Plugins > Add plugin 也可以）

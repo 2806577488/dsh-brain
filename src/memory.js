@@ -57,6 +57,62 @@ function scopeKeyOf(scopeKind, scopeId) {
   return `${scopeKind ?? 'global'}|${scopeId ?? ''}`
 }
 
+/**
+ * v2.3.4（心智回路 P0a）：事实的**来源种类**。
+ *
+ * - `user_said`：对话里明确说过的（规则抽取、手工补写）——最可信；
+ * - `inferred`：模型低频补充/推断出来的（`factExtractMode: 'llm'`）——注入时标「（推测）」；
+ * - `tool_result`：工具/检索结果确认（预留，P0a 不产生）；
+ * - `consolidated`：旧数据 / 兜底（迁移前的事实，来源不可考）。
+ */
+export const FACT_SOURCE_KINDS = Object.freeze(['user_said', 'inferred', 'tool_result', 'consolidated'])
+
+/** 归一化来源种类：未知值一律当 `consolidated`（来源不可考，不假装可信）。 */
+export function normalizeFactSource(kind) {
+  return FACT_SOURCE_KINDS.includes(kind) ? kind : 'consolidated'
+}
+
+/**
+ * v2.3.4：置信度由**用户确认/否定计数**派生（初值 0.5 = 未知）。
+ *
+ * `conf = (n_plus + 1) / (n_plus + n_minus + 2)`，保留 3 位小数。
+ * 注意：`used/ignored`（召回被用上/被忽略）只进召回学习与可及性，**不进 conf**。
+ *
+ * @param {number} nPlus 用户确认次数。
+ * @param {number} nMinus 用户否定/纠正次数。
+ * @returns {number} 0..1。
+ */
+export function factConfidence(nPlus, nMinus) {
+  const up = Number.isFinite(Number(nPlus)) ? Math.max(0, Math.round(Number(nPlus))) : 0
+  const down = Number.isFinite(Number(nMinus)) ? Math.max(0, Math.round(Number(nMinus))) : 0
+  return Math.round(((up + 1) / (up + down + 2)) * 1000) / 1000
+}
+
+/** 确认词（句首；后面必须紧跟标点或结束，避免「对不起」这类误伤）。 */
+const FACT_CONFIRM_PATTERN = /^(?:对|对的呢|对的|是的|没错|就是这样)(?:[，,。.!！?？~～、\s]|$)/u
+
+/** 否定/纠正词（句首；否定先判，避免「不对」被当成「对」）。 */
+const FACT_DENY_PATTERN = /^(?:不对|不是这样|不是|错了|你记错了)(?:[，,。.!！？~～、\s]|$)/u
+
+/**
+ * 从**下一轮**用户文本里识别「对上一轮记忆的确认/否定」（v2.3.4 P0a，纯函数便于单测）。
+ *
+ * 只认句首的短确认/否定语，且后面必须紧跟标点或结束：
+ *   - `对` / `是的` / `没错` / `就是这样` / `对的` / `对的呢` → `'confirm'`；
+ *   - `不对` / `不是` / `不是这样` / `错了` / `你记错了` → `'deny'`。
+ * 其它文本（包括「对不起，我问别的」「对不对？」）返回 `null`，不误伤。
+ *
+ * @param {string} text 用户输入。
+ * @returns {'confirm'|'deny'|null}
+ */
+export function detectFactFeedback(text) {
+  const value = String(text ?? '').trim()
+  if (value.length === 0) return null
+  if (FACT_DENY_PATTERN.test(value)) return 'deny'
+  if (FACT_CONFIRM_PATTERN.test(value)) return 'confirm'
+  return null
+}
+
 /** 归一化作用域：非法 kind 一律当 global（宁可全局可见，也不静默丢事实）。 */
 export function normalizeFactScope(scopeKind, scopeId) {
   const kind = typeof scopeKind === 'string' && scopeKind.length > 0 ? scopeKind : 'global'
@@ -399,6 +455,10 @@ export function selectFacts(facts, query, limit, now = Date.now()) {
 /** DB 行 → 服务层事实对象（camelCase）。 */
 function rowToFact(row) {
   if (row === undefined || row === null) return undefined
+  // v2.3.4：来源种类 + 确认/否定计数 + 派生置信度（旧库缺列时按 consolidated / 0 / 0 兜底）。
+  const sourceKind = typeof row.source_kind === 'string' && row.source_kind.length > 0 ? row.source_kind : 'consolidated'
+  const nPlus = Number(row.n_plus) || 0
+  const nMinus = Number(row.n_minus) || 0
   return {
     id: row.id,
     side: row.side,
@@ -412,6 +472,11 @@ function rowToFact(row) {
     scopeKind: typeof row.scope_kind === 'string' && row.scope_kind.length > 0 ? row.scope_kind : 'global',
     scopeId: typeof row.scope_id === 'string' ? row.scope_id : '',
     sourceSession: typeof row.source_session === 'string' && row.source_session.length > 0 ? row.source_session : null,
+    // v2.3.4：来源与置信（`conf` 由两个计数派生，不落库）。
+    sourceKind,
+    nPlus,
+    nMinus,
+    conf: factConfidence(nPlus, nMinus),
   }
 }
 
@@ -576,6 +641,8 @@ export function createMemoryService({ ctx, config, log, dir }) {
   let extracting = false
   let summarizing = false
   let collectorStatsProvider = null
+  /** v2.3.4（P0a）：上一轮真正注入过的事实 id（下一轮用户文本用来做确认/否定计数）。 */
+  let lastInjectedFacts = []
 
   /** 取 meta 数字。 */
   function metaNumber(key) {
@@ -918,10 +985,11 @@ export function createMemoryService({ ctx, config, log, dir }) {
   function insertFactRow(fact) {
     const norm = normalizeFactText(fact.text)
     const scope = normalizeFactScope(fact.scopeKind, fact.scopeId)
+    const sourceKind = normalizeFactSource(fact.sourceKind)
     const result = handle
       .prepare(
-        `INSERT OR IGNORE INTO memory_facts(id, side, text, norm, kind, weight, hits, created_at, last_seen_at, scope_kind, scope_id, source_session)
-         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT OR IGNORE INTO memory_facts(id, side, text, norm, kind, weight, hits, created_at, last_seen_at, scope_kind, scope_id, source_session, source_kind, n_plus, n_minus)
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         fact.id,
@@ -936,6 +1004,9 @@ export function createMemoryService({ ctx, config, log, dir }) {
         scope.scopeKind,
         scope.scopeId,
         typeof fact.sourceSession === 'string' && fact.sourceSession.length > 0 ? fact.sourceSession : null,
+        sourceKind,
+        Number.isFinite(Number(fact.nPlus)) ? Math.max(0, Math.round(Number(fact.nPlus))) : 0,
+        Number.isFinite(Number(fact.nMinus)) ? Math.max(0, Math.round(Number(fact.nMinus))) : 0,
       )
     return (Number(result.changes) || 0) > 0
   }
@@ -1010,6 +1081,9 @@ export function createMemoryService({ ctx, config, log, dir }) {
           : typeof options.sourceSession === 'string' && options.sourceSession.length > 0
             ? options.sourceSession
             : null
+      // v2.3.4：来源种类。默认 `consolidated`（旧数据/兜底），写入方显式给 user_said / inferred。
+      // 合并到已有事实时**保留原有来源与计数**（不从 user_said 降级成 inferred，也不重置用户的确认）。
+      const sourceKind = normalizeFactSource(item?.sourceKind ?? options.sourceKind)
       const key = scopeKeyOf(scope.scopeKind, scope.scopeId)
       const match = rows.find(
         (row) => scopeKeyOf(row.scopeKind, row.scopeId) === key && factSimilarity(row.text, raw) >= 0.8,
@@ -1037,6 +1111,9 @@ export function createMemoryService({ ctx, config, log, dir }) {
         scopeKind: scope.scopeKind,
         scopeId: scope.scopeId,
         sourceSession,
+        sourceKind,
+        nPlus: 0,
+        nMinus: 0,
       }
       if (!insertFactRow(fact)) {
         // UNIQUE(side, scope_kind, scope_id, norm) 忽略：同一作用域里已有归一化相同的一条，
@@ -1073,7 +1150,12 @@ export function createMemoryService({ ctx, config, log, dir }) {
     return { added, merged, evicted }
   }
 
-  /** 手动新增 / 合并一条事实（可指定作用域；手机端多角色场景传 `scopeKind: 'character'`）。 */
+  /**
+   * 手动新增 / 合并一条事实（可指定作用域；手机端多角色场景传 `scopeKind: 'character'`）。
+   *
+   * v2.3.4：默认 `sourceKind: 'user_said'`（人工补写=对话里明确的事实），可显式传
+   * `inferred` / `tool_result` / `consolidated`。
+   */
   function upsertFact(input) {
     const side = FACT_SIDES.includes(input?.side) ? input.side : 'user'
     const text = trimFactText(input?.text, config.maxFactChars)
@@ -1083,6 +1165,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
       scopeKind: input?.scopeKind ?? 'global',
       scopeId: input?.scopeId ?? '',
       sourceSession: input?.sourceSession,
+      sourceKind: normalizeFactSource(input?.sourceKind ?? 'user_said'),
     })
     const userName = extractUserName(text)
     if (side === 'user' && userName) setMeta(handle, 'profile.user_name', userName)
@@ -1093,6 +1176,103 @@ export function createMemoryService({ ctx, config, log, dir }) {
     const addedFact = after.find((fact) => !before.has(fact.id))
     const bestMatch = [...after].sort((left, right) => factSimilarity(right.text, text) - factSimilarity(left.text, text))[0]
     return { fact: addedFact ?? bestMatch ?? null, added: result.added, merged: result.merged, evicted: result.evicted }
+  }
+
+  /**
+   * v2.3.4（心智回路 P0a）：读取一条事实的置信度与来源。
+   *
+   * @param {string} id 事实 id。
+   * @returns {{id: string, conf: number, sourceKind: string, nPlus: number, nMinus: number, weight: number}|null}
+   */
+  function confidenceOf(id) {
+    if (typeof id !== 'string' || id.length === 0) return null
+    const row = handle.prepare('SELECT * FROM memory_facts WHERE id = ?').get(id)
+    if (row === undefined) return null
+    const fact = rowToFact(row)
+    return {
+      id: fact.id,
+      conf: fact.conf,
+      sourceKind: fact.sourceKind,
+      nPlus: fact.nPlus,
+      nMinus: fact.nMinus,
+      weight: fact.weight,
+    }
+  }
+
+  /**
+   * v2.3.4（心智回路 P0a）：用户确认 / 否定一条事实。
+   *
+   * - `delta > 0`（默认 +1）：`n_plus += 1`；
+   * - `delta < 0`（-1）：`n_minus += 1`，并把 `weight` 降 0.05（下限 0.05）。
+   * `used/ignored`（召回被用上）不在此处动——那条线只进召回学习/可及性。
+   *
+   * @param {string} id 事实 id。
+   * @param {{delta?: number}} [options]
+   * @returns {object|null} `confidenceOf(id)` 的结果；找不到返回 null。
+   */
+  function confirmFact(id, options = {}) {
+    if (typeof id !== 'string' || id.length === 0) return null
+    const row = handle.prepare('SELECT id, weight FROM memory_facts WHERE id = ?').get(id)
+    if (row === undefined) return null
+    const delta = Number.isFinite(Number(options?.delta)) ? Number(options.delta) : 1
+    if (delta < 0) {
+      // 否定/纠正：计数 -1，同时把权重压一点点（clamp 下限 0.05）。
+      const nextWeight = Math.max(0.05, (Number(row.weight) || 0.5) - 0.05)
+      handle
+        .prepare('UPDATE memory_facts SET n_minus = n_minus + 1, weight = ?, last_seen_at = ? WHERE id = ?')
+        .run(nextWeight, new Date().toISOString(), id)
+    } else if (delta > 0) {
+      handle
+        .prepare('UPDATE memory_facts SET n_plus = n_plus + 1, last_seen_at = ? WHERE id = ?')
+        .run(new Date().toISOString(), id)
+    } else {
+      return confidenceOf(id)
+    }
+    const info = confidenceOf(id)
+    writeMarkdown()
+    log('fact-confidence', { id, delta: delta < 0 ? -1 : 1, conf: info?.conf ?? null, sourceKind: info?.sourceKind ?? null })
+    return info
+  }
+
+  /**
+   * v2.3.4：记住本轮真正注入过的事实 id（下一轮用户文本用它做确认/否定计数）。
+   *
+   * 说明：服务级单列表，只认"紧邻的上一轮"（每次 sectionText 覆盖）。
+   * 基线是单会话进程；手机端多会话并发时，按最后注入的那批算——P0a 的最小实现。
+   */
+  function markFactsInjected(ids) {
+    const unique = Array.isArray(ids)
+      ? [...new Set(ids.filter((id) => typeof id === 'string' && id.length > 0))].slice(0, 50)
+      : []
+    lastInjectedFacts = unique
+    return unique.length
+  }
+
+  /**
+   * v2.3.4（P0a 最简反馈）：下一轮用户文本命中确认/否定词 → 给上一轮注入的事实计数。
+   *
+   * 只认句首短确认/否定（`detectFactFeedback`）。**每条用户消息都会清空待反馈列表**：
+   * 确认/否定只对"紧邻的上一轮注入"生效，用户说别的话就不再回头算旧账。
+   * 应用后同样清空（同一条事实不会因为用户重复说「对」被连点）。
+   *
+   * @param {string} userText 下一轮用户输入。
+   * @returns {{signal: 'confirm'|'deny'|null, applied: number, ids: string[]}}
+   */
+  function observeFactFeedback(userText) {
+    const ids = lastInjectedFacts
+    lastInjectedFacts = []
+    const signal = detectFactFeedback(userText)
+    if (signal === null || ids.length === 0) return { signal, applied: 0, ids: [] }
+    const delta = signal === 'confirm' ? 1 : -1
+    let applied = 0
+    for (const id of ids) {
+      try {
+        if (confirmFact(id, { delta }) !== null) applied += 1
+      } catch (error) {
+        log('fact-feedback-failed', { id, message: error?.message ?? String(error) })
+      }
+    }
+    return { signal, applied, ids }
   }
 
   /** 删除一条事实（两侧都找）。 */
@@ -1712,11 +1892,22 @@ export function createMemoryService({ ctx, config, log, dir }) {
       for (const turn of list) {
         const sessionId = typeof turn?.sessionId === 'string' && turn.sessionId.length > 0 ? turn.sessionId : ''
         if (sessionId.length > 0) sessions.add(sessionId)
+        // v2.3.4（P0a）：规则抽取 = 对话里明确说过的 → `user_said`。
         for (const fact of extractUserFacts(turn?.user ?? '')) {
-          userIncoming.push({ ...fact, ...scopeForFact(fact, sessionId), sourceSession: sessionId || null })
+          userIncoming.push({
+            ...fact,
+            ...scopeForFact(fact, sessionId),
+            sourceSession: sessionId || null,
+            sourceKind: 'user_said',
+          })
         }
         for (const fact of extractSelfFacts(turn?.assistant ?? '')) {
-          selfIncoming.push({ ...fact, ...scopeForFact(fact, sessionId), sourceSession: sessionId || null })
+          selfIncoming.push({
+            ...fact,
+            ...scopeForFact(fact, sessionId),
+            sourceSession: sessionId || null,
+            sourceKind: 'user_said',
+          })
         }
       }
       const llmScope =
@@ -1724,11 +1915,13 @@ export function createMemoryService({ ctx, config, log, dir }) {
           ? { scopeKind: 'session', scopeId: [...sessions][0] }
           : { scopeKind: 'global', scopeId: '' }
       const llmSourceSession = sessions.size === 1 ? [...sessions][0] : null
+      // v2.3.4（P0a）：LLM 低频补充 = 模型推出来的 → `inferred`（注入时标「（推测）」）。
       for (const fact of llmFacts?.user ?? []) {
         userIncoming.push({
           ...fact,
           ...(GLOBAL_FACT_KINDS.includes(fact.kind) ? { scopeKind: 'global', scopeId: '' } : llmScope),
           sourceSession: llmSourceSession,
+          sourceKind: 'inferred',
         })
       }
       for (const fact of llmFacts?.self ?? []) {
@@ -1736,6 +1929,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
           ...fact,
           ...(GLOBAL_FACT_KINDS.includes(fact.kind) ? { scopeKind: 'global', scopeId: '' } : llmScope),
           sourceSession: llmSourceSession,
+          sourceKind: 'inferred',
         })
       }
       userResult = mergeIntoDb('user', userIncoming)
@@ -1954,6 +2148,8 @@ export function createMemoryService({ ctx, config, log, dir }) {
     // 实体/角色服务是懒创建的：清表后丢掉缓存实例，下次读会重新建。
     entities = null
     characters = null
+    // v2.3.4：置信度计数随事实一起删了；待反馈的注入列表也一并清空。
+    lastInjectedFacts = []
     writeMarkdown(true)
     log('memory-reset', { backups: backups.length })
     return { backups }
@@ -2034,6 +2230,11 @@ export function createMemoryService({ ctx, config, log, dir }) {
     factsForPrompt,
     upsertFact,
     removeFact,
+    // v2.3.4（心智回路 P0a）：置信度 / 来源 / 用户确认-否定 / 元认知与 explain 用。
+    confidenceOf,
+    confirmFact,
+    markFactsInjected,
+    observeFactFeedback,
     summaries,
     setSummary,
     profile() {

@@ -25,7 +25,7 @@ import { classifyTextOrigin } from './roles.js'
 import { readJsonFile, stampNow } from './store.js'
 
 /** 当前 schema 版本（`meta.schema_version`，同时写 `PRAGMA user_version`）。 */
-export const SCHEMA_VERSION = 8
+export const SCHEMA_VERSION = 9
 
 /** 召回学习：全局特征权重的初始行（v2.1.0）。 */
 export const RECALL_FEATURES = Object.freeze(['relevance', 'salience', 'recency', 'topic', 'affection'])
@@ -43,7 +43,14 @@ export const RECALL_FEATURES = Object.freeze(['relevance', 'salience', 'recency'
  */
 export const FACT_SCOPE_KINDS = Object.freeze(['global', 'session', 'entity', 'character'])
 
-/** v2.3.2 的 memory_facts 建表语句（迁移时复用同一份）。 */
+/**
+ * v2.3.2 的 memory_facts 建表语句（迁移时复用同一份）。
+ *
+ * v2.3.4（心智回路 P0a）：加 `source_kind`（来源种类）/ `n_plus`（用户确认次数）/
+ * `n_minus`（用户否定次数）——置信度由两个计数派生，**不存冗余分数**：
+ *   `conf = (n_plus + 1) / (n_plus + n_minus + 2)`（初值 0.5 = 未知）。
+ * 旧库靠 `ensureColumn` 幂等补列（旧行默认 `consolidated` / 0 / 0）。
+ */
 const MEMORY_FACTS_SQL = `CREATE TABLE IF NOT EXISTS memory_facts (
      id TEXT PRIMARY KEY,
      side TEXT NOT NULL CHECK(side IN ('user','self')),
@@ -57,6 +64,9 @@ const MEMORY_FACTS_SQL = `CREATE TABLE IF NOT EXISTS memory_facts (
      scope_kind TEXT NOT NULL DEFAULT 'global',
      scope_id TEXT NOT NULL DEFAULT '',
      source_session TEXT,
+     source_kind TEXT NOT NULL DEFAULT 'consolidated',
+     n_plus INTEGER NOT NULL DEFAULT 0,
+     n_minus INTEGER NOT NULL DEFAULT 0,
      UNIQUE(side, scope_kind, scope_id, norm)
    )`
 
@@ -371,6 +381,11 @@ function ensureSchema(db, meta) {
   ensureColumn(db, 'memory_turns', 'origin', 'origin TEXT')
   // v2.3.3：匿名病例（kind='case'）按会话区分，旧库补列。
   ensureColumn(db, 'entities', 'session_id', 'session_id TEXT')
+  // v2.3.4（心智回路 P0a）：置信度来源与确认/否定计数。旧库幂等补列，
+  // 旧行按 `consolidated` / 0 / 0 处理（conf = 0.5 = 未知，不假装有数字）。
+  ensureColumn(db, 'memory_facts', 'source_kind', "source_kind TEXT NOT NULL DEFAULT 'consolidated'")
+  ensureColumn(db, 'memory_facts', 'n_plus', 'n_plus INTEGER NOT NULL DEFAULT 0')
+  ensureColumn(db, 'memory_facts', 'n_minus', 'n_minus INTEGER NOT NULL DEFAULT 0')
   // v2.1.0：召回特征权重初始化（幂等；只补缺的行）。
   seedRecallFeatures(db)
   // 注意：历史 origin 清洗（migrateTurnOrigins）已挪到 `acquireDatabase` 里、旧 JSON 导入之后执行——
