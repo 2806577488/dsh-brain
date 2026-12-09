@@ -13,7 +13,23 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
-## v2.3.6：心智回路 P0.6 —— 能力档案 K + 三级护栏（本版重点）
+## v2.3.7：边界清理 + access shadow + 即时体验 felt（本版重点）
+
+- **删除 `narrative` 列（schema 12）**：按 App/文游边界，叙事是可选插件的事，brain 不再保留标记列
+  （`memory_turns/facts/episodes.narrative`、`session_character.narrative_level` 一次迁移删除；
+  旧数据保留，读取不再有叙事过滤）。`/brain narrative` 命令与 `includeNarrative` 参数移除。
+- **access shadow（schema 不变，默认开）**：`accessScoring: 'legacy'|'shadow'|'active'`；
+  `shadow`（默认）只对**已选中的**记忆算 access（rec/rel/imp/goal/mood/inh + 曝光惩罚），
+  写 `access-shadow` 日志，**注入内容/顺序/配额完全不变**；`active` 才用 access 换排序
+  （可随时回退）。曝光来自新只读接口 `brainMemory.recallExposure(ids)`。
+- **即时体验 X（felt，schema 13，opt-in）**：7 标签（拿不准/被顶/被认可/好奇/疲惫/平静/说不上来）
+  + 固定判定顺序、每轮最多 2 个；`feltEnabled` 默认 **false**，开启后注入
+  `【即时】当前感受：…（只说这些，不新增情绪词）` 约束段；`experience` 表存稀疏标签，
+  episode 存 felt 快照。元认知仍只有"没把握/猜的"两条（不加 access 版）。
+- 迁移见 [docs/MIGRATION-v2.3.7.md](docs/MIGRATION-v2.3.7.md)，测试
+  `test/access-shadow.test.mjs` 与 `test/felt.test.mjs`。
+
+## v2.3.6：心智回路 P0.6 —— 能力档案 K + 三级护栏
 
 模型该"按什么水平对待这个人"，以及**不随能力变的安全线**：
 
@@ -36,16 +52,15 @@ DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关�
 跨卡共享但要过白名单；叙事态（角色扮演）写入的内容默认不污染工作态检索。
 
 - **schema 10**：`memory_turns / memory_facts / memory_episodes / entities` 加 `character_id`
-  （默认 `self`），前三张加 `narrative`；新表 `session_character`（会话→角色 + 叙事态）与
-  `user_profile`（U 层）。旧库自动补列；旧 `global` 事实迁到默认角色，旧用户名迁进 U 层。
+  （默认 `self`）；新表 `session_character`（会话→角色）与 `user_profile`（U 层）。
+  旧库自动补列；旧 `global` 事实迁到默认角色，旧用户名迁进 U 层。
+  （v2.3.5 当时还给前三张表加过 `narrative` 标记列，**已在 v2.3.7 删除**——叙事语义归 App 文游插件。）
 - **角色隔离**：A 会话写的事实/轮次/情节/实体（含匿名病例）B 角色读不到；切角色 = 换一个人，
   必须显式（`/brain character set <id>`），旧角色的数据留在旧角色下。
 - **U 层（设备级用户档案）**：字段白名单（称呼/语言/时区/过敏/禁忌/医疗警告/紧急联系人）；
   过敏等安全字段强制 `safety + pinned`，**预留预算、100% 注入**；**自动抽取永远不写 U**，
   只认用户显式声明（`/brain user set`）。
-- **narrative**：叙事态写入的轮次/事实标 `narrative=1`，工作态检索默认不读
-  （`/brain narrative on|off` 显式切换）；单角色默认行为与 v2.3.4 **逐字不变**。
-- **注入**：先注入 U 层安全/共享字段，末尾一行 `当前角色：<id>（叙事态：是/否）`；其余格式不变。
+- **注入**：先注入 U 层安全/共享字段，末尾一行 `当前角色：<id>`；其余格式不变。
 - 本轮不做：`persona` / `mood` 的角色维度（基线单角色；App 已有）；能力档案 K 与三级护栏（P0.6）；
   access/配额/抑制（P1）。
   设计见 [docs/DESIGN-mind-loop-v0.6.md](docs/DESIGN-mind-loop-v0.6.md)，
@@ -284,14 +299,18 @@ v2.3.1 用"相关性下限"缓解了串味，但 `memory_facts` 只有 `side`（
 - **可单层启停**：四个行各自独立 config，任一层 `enabled: false` 就真的不建库、不订阅、不 provide，
   停用不会拖垮其它层或注入本身。
 - **数据**：`%USERPROFILE%\.dsh\dsh-brain\` 下的 **SQLite** 数据库 `brain.db`
-  （`node:sqlite`，WAL，schema 11；表：memory_turns / memory_facts / memory_episodes /
+  （`node:sqlite`，WAL，schema 13；表：memory_turns / memory_facts / memory_episodes /
   memory_archives / memory_events / memory_summaries / recall_item_stats /
   recall_term_weights / recall_misses / recall_feature_weights / mood_state / mood_history /
   persona_traits / persona_baseline / collector_state / collector_pending /
   entities / entity_facts / entity_turns / characters / character_versions / wm_state /
-  session_character / user_profile / user_competence / guardrail_log），
+  session_character / user_profile / user_competence / guardrail_log / experience），
   另有 `brain.md` 镜像（原子写 + 2s 节流）与 `brain.log` 日志。
   旧 v1.0.0 JSON 会在首次打开时自动导入并改名 `*.imported-<ts>`。
+- **检索排序分**：`accessScoring`（默认 `shadow` = 只算 access 并写 `access-shadow` 日志、排序仍用旧分；
+  `active` = 用 access 换排序；`legacy` = 完全用旧分）。
+- **即时体验**：`feltEnabled`（默认 false）；开启后注入「【即时】当前感受：…（只说这些，不新增情绪词）」，
+  稀疏标签存 `experience`，episode 存 felt 快照。
 - **核查工具**：`node tools/brain-db.mjs stats|turns|facts|mood|persona|learn|sql`；
   `node tools/verify-learning.mjs`（临时库 + 合成 user 事件，一键复现 used/ignored、权重上浮、
   miss、分数上升与 echo 回落）；`node tools/session-surface.mjs <session.v4.jsonl.zstd>`
@@ -299,25 +318,28 @@ v2.3.1 用"相关性下限"缓解了串味，但 `memory_facts` 只有 `side`（
 - **命令**：`/brain`（总览）、`/brain memory`（含采集诊断与情节）、`/brain memory <关键词>`
   （按关键词列原文）、`/brain recall <关键词>`（召回打分 + 学习词倍率）、`/brain learn`
   （召回学习命中率/top 词/miss/特征权重）、`/brain mood`、`/brain persona`、
-  `/brain character [set <id>]`、`/brain narrative on|off`、`/brain user [set …]`、
+  `/brain character [set <id>]`、`/brain user [set …]`、
   `/brain competence [set <domain> <level>]`、
   `/brain consolidate`（立即整理一次）、`/brain reset confirm`。
 - **诊断**：`collect-skip` / `collect-filtered` 日志默认开启（只记原因与长度，不记内容）；
   `debugSection: true` 可让注入文本每次组装时打 `section-text` 日志，并额外写 `recall-explain`
-  （每条注入记忆的 id / kind / score / conf / sourceKind / 当前角色 + 能力档位与硬检查，v2.3.4–v2.3.6）。
+  （每条注入记忆的 id / kind / score / conf / sourceKind / 当前角色 + 能力档位与硬检查，v2.3.4–v2.3.6）；
+  `shadow`/`active` 模式另写 `access-shadow`（每项 access/旧分/曝光/ageDays + compare/wouldDrop）。
 
 完整说明见 [docs/DETAIL.md](docs/DETAIL.md)；版本变更见 [CHANGELOG.md](CHANGELOG.md)；
 **手机端（Flutter）迁移清单见 [docs/MIGRATION-v2.3.1.md](docs/MIGRATION-v2.3.1.md) /
 [docs/MIGRATION-v2.3.2.md](docs/MIGRATION-v2.3.2.md) /
 [docs/MIGRATION-v2.3.4.md](docs/MIGRATION-v2.3.4.md) /
 [docs/MIGRATION-v2.3.5.md](docs/MIGRATION-v2.3.5.md) /
-[docs/MIGRATION-v2.3.6.md](docs/MIGRATION-v2.3.6.md)**；
+[docs/MIGRATION-v2.3.6.md](docs/MIGRATION-v2.3.6.md) /
+[docs/MIGRATION-v2.3.7.md](docs/MIGRATION-v2.3.7.md)**；
 **文游（角色扮演/叙事）不属于本包**：边界见
 [docs/DESIGN-wenyou-boundary.md](docs/DESIGN-wenyou-boundary.md)，引擎在独立仓库
 `https://github.com/2806577488/dsh-story`；
 离线自测见 [test/README.md](test/README.md)（含 v2.3.1 回归 `test/fixes.test.mjs`、
 v2.3.2 回归 `test/scope.test.mjs`、v2.3.4 回归 `test/confidence.test.mjs`、
-v2.3.5 回归 `test/isolation.test.mjs`、v2.3.6 回归 `test/competence.test.mjs`）。
+v2.3.5 回归 `test/isolation.test.mjs`、v2.3.6 回归 `test/competence.test.mjs`、
+v2.3.7 回归 `test/access-shadow.test.mjs` 与 `test/felt.test.mjs`）。
 
 ```powershell
 # 从本地目录安装（Plugin Manager 的 Plugins > Add plugin 也可以）

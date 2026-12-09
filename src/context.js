@@ -19,6 +19,17 @@
 import { extractMessageText, looksSynthetic } from './collect.js'
 import { RELATION_PATTERN } from './consolidator.js'
 import {
+  DEFAULT_QUOTA,
+  FACT_KIND_PRIORITY,
+  TAU_DAYS,
+  exposurePenalty,
+  normalizeRec,
+  quotaPick,
+  scoreAccess,
+  shadowCompare,
+  toAccess,
+} from './access.js'
+import {
   attributeUse,
   detectForgetSignal,
   forgetTopicTerms,
@@ -28,7 +39,8 @@ import {
 import { buildRoleText, roleSummary, ROLE_SECTION_NAME } from './role.js'
 import { renderCharacterSection, runCharacterStep } from './character.js'
 import { renderEntitySection } from './entities.js'
-import { USER_PROFILE_LABELS } from './memory.js'
+import { detectFactFeedback, USER_PROFILE_LABELS } from './memory.js'
+import { feltForTurn, feltSnapshot, renderFeltLine } from './felt.js'
 import { classifyMessage } from './roles.js'
 import { oneLine } from './store.js'
 
@@ -100,15 +112,15 @@ export function renderUserProfileSection(rows, { maxChars = 400 } = {}) {
 }
 
 /**
- * v2.3.5（P0.5）：当前角色 + 叙事态那一行（常驻可见；切角色必须显式）。
+ * v2.3.5（P0.5）：当前角色那一行（常驻可见；切角色必须显式）。
+ * v2.3.7：不再带叙事态（narrative 已从 brain 删除，语义归 App 文游插件）。
  * @param {string} characterId
- * @param {'work'|'simulation'|string} narrativeLevel
  * @returns {string}
  */
-export function renderCharacterLine(characterId, narrativeLevel) {
+export function renderCharacterLine(characterId) {
   const id = typeof characterId === 'string' ? characterId.trim() : ''
   if (id.length === 0) return ''
-  return `当前角色：${id}（叙事态：${narrativeLevel === 'simulation' ? '是' : '否'}）`
+  return `当前角色：${id}`
 }
 
 /** 取一层服务；不存在返回 undefined。 */
@@ -172,6 +184,14 @@ function recallTimeLabel(at) {
   return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
 
+/** 保留 3 位 / 1 位小数（日志与 debug 用；非数字给 null，不写 NaN）。 */
+function round3(value) {
+  return Number.isFinite(Number(value)) ? Math.round(Number(value) * 1000) / 1000 : null
+}
+function round1(value) {
+  return Number.isFinite(Number(value)) ? Math.round(Number(value) * 10) / 10 : null
+}
+
 /** 召回来源标签：优先会话内 turn 号，其次 seq。 */
 function turnLabelOf(turn) {
   if (Number.isFinite(turn?.turn)) return `turn #${turn.turn}`
@@ -180,8 +200,7 @@ function turnLabelOf(turn) {
 }
 
 /**
- * 计算本轮「工作记忆」的字符预算（按人格/情绪做简单权重）。
- *
+ * 计算本轮「工作记忆」的字符预算（按人格/情绪做简单权重）。 *
  * - `persona.traits('user').detail` 高 → 用户希望细节，预算最多 +45%；低 → 收紧；
  * - `directness` 高 → 用户偏好直接，预算最多 -15%；
  * - `mood.self.affection` ≥ 0.6 → 关系类记忆更值得提，预算 +10%。
@@ -232,13 +251,14 @@ export function buildContextText(input) {
     recallState,
     // v2.3.1：预览（`/brain`）传 false —— 只算文本，不推进冷却轮次、不写 `seen`。
     advanceState = true,
-    // v2.3.5（P0.5）：当前会话绑定的角色 / 叙事态 / U 层字段（由 context 服务注入）。
+    // v2.3.5（P0.5）：当前会话绑定的角色 / U 层字段（由 context 服务注入）。
     characterId = '',
-    narrativeLevel = 'work',
     userProfile = [],
     // v2.3.6（P0.6）：能力档位行 + 命中硬安全时的"必须提示"约束（由 context 服务注入）。
     competenceText = '',
     hardSafetyText = '',
+    // v2.3.7（P2 即时体验 X）：felt 约束行（由 context 服务按 feltEnabled 注入）。
+    feltText = '',
   } = input ?? {}
   const maxChars = Math.max(200, Number(config.maxChars ?? 1800))
   const factLimit = Number(config.factLimit ?? 6)
@@ -246,11 +266,9 @@ export function buildContextText(input) {
   const turnRecallLimit = Math.max(0, Number(config.turnRecallLimit ?? 2))
   const cooldownTurns = Math.max(0, Number(config.recallCooldownTurns ?? 3))
   const scopedCharacter = typeof characterId === 'string' ? characterId.trim() : ''
-  const scopedNarrative = narrativeLevel === 'simulation' ? 'simulation' : 'work'
-  /** v2.3.5：角色 / narrative 过滤参数（拿不到会话时不按角色过滤，保持旧行为）。 */
+  /** v2.3.5：角色过滤参数（拿不到会话时不按角色过滤，保持旧行为）。 */
   const memoryScopeOptions = {
     ...(scopedCharacter.length > 0 ? { characterId: scopedCharacter } : {}),
-    narrativeLevel: scopedNarrative,
   }
   const stats = {
     facts: { user: 0, self: 0 },
@@ -263,9 +281,8 @@ export function buildContextText(input) {
     // v2.3.4（P0a）：本轮注入的事实 id（下一轮用户确认/否定计数用）+ explain 明细。
     injectedFactIds: [],
     explain: [],
-    // v2.3.5（P0.5）：角色 + narrative（explain 日志与 /brain 观测用）。
+    // v2.3.5（P0.5）：当前角色（explain 日志与 /brain 观测用）。
     character: scopedCharacter || null,
-    narrativeLevel: scopedNarrative,
   }
   /** v2.3.4：注入行 id（`fact:<id>`）→ explain 条目（含 conf / sourceKind）。 */
   const factExplain = new Map()
@@ -319,11 +336,11 @@ export function buildContextText(input) {
       .filter((id) => typeof id === 'string' && id.length > 0),
     filterEnabled: config.factScopeFilter !== false,
   }
-  const factsUser =
+  let factsUser =
     memory && typeof memory.factsForPrompt === 'function'
       ? memory.factsForPrompt('user', userText, factLimit, factScope)
       : []
-  const factsSelf =
+  let factsSelf =
     memory && typeof memory.factsForPrompt === 'function'
       ? memory.factsForPrompt('self', userText, factLimit, factScope)
       : []
@@ -395,6 +412,156 @@ export function buildContextText(input) {
       oldTurns = memory.recall(query, { limit: recallLimit }) ?? []
     } catch {
       oldTurns = []
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // v2.3.7（P1 前置）：access 打分。
+  // `shadow`（默认）：只算、只写 `access-shadow` 日志，**排序/注入/配额全不变**；
+  // `active`：用 access 分数替换旧排序（配额仍按 v0.7 §5.3，即各类型 config 上限）；
+  // `legacy`：完全不计算。失败一律静默（绝不影响注入）。
+  // -------------------------------------------------------------------------
+  const accessMode = ['legacy', 'shadow', 'active'].includes(config.accessScoring)
+    ? config.accessScoring
+    : 'shadow'
+  const accessNow = Date.now()
+  const accessOf = new Map()
+  let accessItems = []
+  let exposureState = { available: false, exposure: {} }
+  if (accessMode !== 'legacy') {
+    try {
+      const ids = []
+      for (const fact of [...factsUser, ...factsSelf]) {
+        if (typeof fact?.id === 'string' && fact.id.length > 0) ids.push(fact.id)
+      }
+      for (const candidate of episodeCandidates) {
+        if (typeof candidate?.id === 'string' && candidate.id.length > 0) ids.push(candidate.id)
+      }
+      for (const turn of oldTurns) {
+        if (typeof turn?.id === 'string' && turn.id.length > 0) ids.push(turn.id)
+      }
+      if (memory && typeof memory.recallExposure === 'function' && ids.length > 0) {
+        exposureState = memory.recallExposure(ids)
+      }
+    } catch {
+      exposureState = { available: false, exposure: {} }
+    }
+    const exposureOf = (id) =>
+      exposureState.available && Number.isFinite(Number(exposureState.exposure?.[id]))
+        ? Number(exposureState.exposure[id])
+        : 0
+    const ageDaysOf = (at) => {
+      const time = Date.parse(at ?? '')
+      return Number.isFinite(time) ? Math.max(0, (accessNow - time) / 86400000) : 0
+    }
+    const relevanceOf = (text) => {
+      if (queryGrams.size === 0) return 0
+      const grams = bigramsOf(text)
+      if (grams.size === 0) return 0
+      let overlap = 0
+      for (const gram of queryGrams) if (grams.has(gram)) overlap += 1
+      return Math.min(1, overlap / Math.min(queryGrams.size, grams.size))
+    }
+    const kindPriority = (kind) => FACT_KIND_PRIORITY[kind] ?? FACT_KIND_PRIORITY.other
+    const pushAccess = (info) => {
+      if (accessOf.has(`${info.kind}:${info.id}`)) return
+      accessOf.set(`${info.kind}:${info.id}`, info)
+      accessItems.push(info)
+    }
+    for (const fact of [...factsUser, ...factsSelf]) {
+      if (typeof fact?.id !== 'string' || fact.id.length === 0) continue
+      const ageDays = ageDaysOf(fact.lastSeenAt ?? fact.createdAt)
+      const legacy = {
+        relevance: relevanceOf(fact.text),
+        weight: Number(fact.weight) || 0.5,
+        kindValue: fact.kind,
+        recency: 1 / (1 + ageDays / 14),
+      }
+      const parts = toAccess({ kind: 'fact', legacy })
+      const exposureCount = exposureOf(fact.id)
+      const rec = normalizeRec(exposureCount, ageDays, TAU_DAYS.fact)
+      const finalParts = { ...parts, rec }
+      const access = scoreAccess(finalParts)
+      const penalty = exposurePenalty(exposureCount)
+      // 旧分（留档对拍用）：weight .45 + relevance .35 + kind .15 + recency .05。
+      const legacyScore =
+        (Number(fact.weight) || 0.5) * 0.45 +
+        legacy.relevance * 0.35 +
+        kindPriority(fact.kind) * 0.15 +
+        legacy.recency * 0.05
+      pushAccess({
+        id: fact.id,
+        kind: 'fact',
+        legacyScore,
+        access,
+        parts: finalParts,
+        exposure: exposureCount,
+        ageDays,
+        penalty,
+        final: access * penalty,
+      })
+    }
+    for (const candidate of episodeCandidates) {
+      if (typeof candidate?.id !== 'string' || candidate.id.length === 0) continue
+      const ageDays = ageDaysOf(candidate.at)
+      const legacy = {
+        relevance: Number(candidate.relevance) || 0,
+        salience: Number(candidate.salience ?? 0.5),
+        recency: Number(candidate.recency) || 0,
+      }
+      const parts = toAccess({ kind: 'episode', legacy })
+      const exposureCount = exposureOf(candidate.id)
+      const rec = normalizeRec(exposureCount, ageDays, TAU_DAYS.episode)
+      const finalParts = { ...parts, rec }
+      const access = scoreAccess(finalParts)
+      const penalty = exposurePenalty(exposureCount)
+      const learnedTerm = Number(candidate.learnedTerm) || 1
+      pushAccess({
+        id: candidate.id,
+        kind: 'episode',
+        legacyScore: Number(candidate.score) || 0,
+        access,
+        parts: finalParts,
+        exposure: exposureCount,
+        ageDays,
+        penalty,
+        final: access * penalty * learnedTerm,
+      })
+    }
+    for (const turn of oldTurns) {
+      if (typeof turn?.id !== 'string' || turn.id.length === 0) continue
+      const ageDays = ageDaysOf(turn.at)
+      const legacy = {
+        relevance: Number(turn.relevance) || 0,
+        topicOverlap: Number(turn.topicOverlap) || 0,
+        recency: Number(turn.recency) || 0,
+      }
+      const parts = toAccess({ kind: 'turn', legacy })
+      const exposureCount = exposureOf(turn.id)
+      const rec = normalizeRec(exposureCount, ageDays, TAU_DAYS.turn)
+      const finalParts = { ...parts, rec }
+      const access = scoreAccess(finalParts)
+      const penalty = exposurePenalty(exposureCount)
+      const learnedTerm = Number(turn.learnedTerm) || 1
+      pushAccess({
+        id: turn.id,
+        kind: 'turn',
+        legacyScore: Number(turn.score) || 0,
+        access,
+        parts: finalParts,
+        exposure: exposureCount,
+        ageDays,
+        penalty,
+        final: access * penalty * learnedTerm,
+      })
+    }
+    // active：按 access 排序替换旧排序（不改每类型配额上限）。
+    if (accessMode === 'active' && accessItems.length > 0) {
+      const rankOf = (kind, id) => accessOf.get(`${kind}:${id}`)?.final ?? -1
+      episodeCandidates = [...episodeCandidates].sort((left, right) => rankOf('episode', right.id) - rankOf('episode', left.id))
+      oldTurns = [...oldTurns].sort((left, right) => rankOf('turn', right.id) - rankOf('turn', left.id))
+      factsUser = [...factsUser].sort((left, right) => rankOf('fact', right.id) - rankOf('fact', left.id))
+      factsSelf = [...factsSelf].sort((left, right) => rankOf('fact', right.id) - rankOf('fact', left.id))
     }
   }
 
@@ -552,16 +719,18 @@ export function buildContextText(input) {
   // v2.3.5（P0.5）：U 层安全/共享字段先注入（预留预算、不参与配额/冷却），
   // 再加一行「当前角色 + 叙事态」——切换角色必须显式、且常驻可见。
   const profileSection = renderUserProfileSection(userProfile)
-  const characterLine = renderCharacterLine(scopedCharacter, scopedNarrative)
+  const characterLine = renderCharacterLine(scopedCharacter)
   // v2.3.6（P0.6）：能力档位行 + 命中硬安全时的"必须提示"约束（两者都预留预算）。
   const normalizedCompetenceText = typeof competenceText === 'string' ? competenceText.trim() : ''
   const normalizedSafetyText = typeof hardSafetyText === 'string' ? hardSafetyText.trim() : ''
+  const normalizedFeltText = typeof feltText === 'string' ? feltText.trim() : ''
   const reserved =
     (entitySection.length > 0 ? entitySection.length + 2 : 0) +
     (profileSection.length > 0 ? profileSection.length + 2 : 0) +
     (characterLine.length > 0 ? characterLine.length + 2 : 0) +
     (normalizedCompetenceText.length > 0 ? normalizedCompetenceText.length + 2 : 0) +
-    (normalizedSafetyText.length > 0 ? normalizedSafetyText.length + 2 : 0)
+    (normalizedSafetyText.length > 0 ? normalizedSafetyText.length + 2 : 0) +
+    (normalizedFeltText.length > 0 ? normalizedFeltText.length + 2 : 0)
 
   // ---- 预算裁剪：按 tier 从高优先级到低优先级装箱 ----
   const budget = Math.max(0, maxChars - PROMPT_HINT.length - reserved)
@@ -621,6 +790,8 @@ export function buildContextText(input) {
   if (characterLine.length > 0) parts.push({ kind: 'character', text: characterLine, ids: [] })
   // v2.3.6（P0.6）：能力档位行（只改说明深度，不改变"给不给"）。
   if (normalizedCompetenceText.length > 0) parts.push({ kind: 'competence', text: normalizedCompetenceText, ids: [] })
+  // v2.3.7（P2）：即时体验约束行（只说这些标签，不新增情绪词；默认关闭时不注入）。
+  if (normalizedFeltText.length > 0) parts.push({ kind: 'felt', text: normalizedFeltText, ids: [] })
   // v2.3.4（P0a）：元认知 —— 只有「真正被注入的低置信或推测事实」才加一句短约束；
   // 因为随段丢弃动态变化，所以放到 renderParts 里按当前 parts 现算。
   const needsUncertainHint = () => {
@@ -710,6 +881,75 @@ export function buildContextText(input) {
   }
   stats.injectedFactIds = factIds
   stats.explain = explainItems
+  // v2.3.7：access shadow —— 对**本轮已选中的**条目补充 access 分项、对比与 wouldDrop。
+  // 只写 stats / 日志，不改注入内容、顺序与配额（active 模式下顺序已在候选阶段换过）。
+  if (accessMode !== 'legacy' && accessItems.length > 0) {
+    const items = []
+    for (const item of explainItems) {
+      const info = accessOf.get(`${item.kind}:${item.id}`)
+      if (info === undefined) {
+        items.push({ ...item, access: null, accessParts: null, legacyScore: item.score, exposure: null })
+        continue
+      }
+      const enriched = {
+        ...item,
+        access: round3(info.access),
+        accessParts: info.parts,
+        legacyScore: round3(info.legacyScore),
+        exposure: info.exposure,
+        ageDays: round1(info.ageDays),
+        penalty: round3(info.penalty),
+        accessFinal: round3(info.final),
+      }
+      item.access = enriched.access
+      item.accessParts = info.parts
+      item.legacyScore = enriched.legacyScore
+      item.accessFinal = enriched.accessFinal
+      items.push(enriched)
+    }
+    const kinds = ['episode', 'fact', 'turn']
+    const compare = {}
+    const wouldDrop = {}
+    const quotaLimits = {
+      episode: recallLimit,
+      fact: factLimit,
+      turn: turnRecallLimit,
+    }
+    for (const kind of kinds) {
+      const typed = items.filter((item) => item.kind === kind)
+      const legacyTop = typed.map((item) => `${kind}:${item.id}`)
+      const accessTop = [...typed]
+        .sort((left, right) => (right.accessFinal ?? -1) - (left.accessFinal ?? -1))
+        .map((item) => `${kind}:${item.id}`)
+      compare[kind] = shadowCompare(legacyTop, accessTop)
+      const picked = quotaPick(
+        typed.map((item) => ({
+          id: `${kind}:${item.id}`,
+          kind,
+          score: item.accessFinal ?? 0,
+        })),
+        { [kind]: quotaLimits[kind] ?? DEFAULT_QUOTA[kind] },
+      )
+      const pickedIds = new Set(picked.picked.map((entry) => entry.item.id))
+      wouldDrop[kind] = legacyTop.filter((id) => !pickedIds.has(id))
+    }
+    compare.all = shadowCompare(
+      items.map((item) => `${item.kind}:${item.id}`),
+      [...items]
+        .sort((left, right) => (right.accessFinal ?? -1) - (left.accessFinal ?? -1))
+        .map((item) => `${item.kind}:${item.id}`),
+    )
+    stats.access = {
+      mode: accessMode,
+      // 排序是否真的换了（shadow 恒 false；active 为 true）。
+      reordered: accessMode === 'active',
+      exposureAvailable: exposureState.available === true,
+      items,
+      compare,
+      wouldDrop,
+      quotas: quotaLimits,
+    }
+  }
   return { text, sections: parts.map((part) => part.text), stats }
 }
 
@@ -959,17 +1199,15 @@ export function createContextService({ ctx, config, log }) {
   }
 
   /**
-   * v2.3.5（P0.5）：取当前会话的角色 / 叙事态 / U 层可注入字段。
+   * v2.3.5（P0.5）：取当前会话的角色 / U 层可注入字段。
    * 任何一层不可用都静默降级（空角色 = 旧行为）。
    */
   function characterContextFor(sessionId, memory) {
     let characterId = ''
-    let narrativeLevel = 'work'
     let userProfile = []
     try {
       if (memory && typeof memory.characterOf === 'function' && typeof sessionId === 'string' && sessionId.length > 0) {
         characterId = memory.characterOf(sessionId) || ''
-        if (typeof memory.narrativeOf === 'function') narrativeLevel = memory.narrativeOf(sessionId) || 'work'
       }
       if (memory && typeof memory.userProfileForPrompt === 'function') {
         userProfile = memory.userProfileForPrompt() ?? []
@@ -977,7 +1215,7 @@ export function createContextService({ ctx, config, log }) {
     } catch {
       /* 角色/U 层不可用不影响注入 */
     }
-    return { characterId, narrativeLevel, userProfile }
+    return { characterId, userProfile }
   }
 
   /**
@@ -1028,12 +1266,89 @@ export function createContextService({ ctx, config, log }) {
     return { competenceText: '', hardSafetyText: '', guardrail: null }
   }
 
+  /**
+   * v2.3.7（P2）：即时体验 X —— 每轮 felt 标签 + 注入约束行 + 稀疏落库。
+   *
+   * 默认关闭（`feltEnabled:false`）：关闭时返回空串、不写表（零影响）。
+   * 信号全部来自**已有**信号：本轮用户文本的确认/否定（`detectFactFeedback`）+ 助手侧情绪。
+   */
+  function feltContextFor(memory, sessionId, userText, moodState) {
+    if (config?.feltEnabled !== true) return { feltText: '', felt: null }
+    try {
+      const moodSelf = moodState?.self ?? {}
+      const feedback = detectFactFeedback(userText)
+      const felt = feltForTurn({
+        mood: { valence: moodSelf.valence, energy: moodSelf.energy, affection: moodSelf.affection },
+        userText,
+        feedback,
+      })
+      const feltText = renderFeltLine(felt)
+      // 稀疏落库（同会话同 turn 幂等；拿不到 turn 时不写，避免污染）。
+      if (memory && typeof memory.recordExperience === 'function' && sessionId) {
+        let turn
+        try {
+          const latest = typeof memory.recentTurns === 'function' ? memory.recentTurns(1)[0] : undefined
+          turn = Number.isFinite(latest?.turn) ? latest.turn : Number.isFinite(latest?.seq) ? latest.seq : undefined
+        } catch {
+          turn = undefined
+        }
+        if (Number.isFinite(turn)) {
+          memory.recordExperience({
+            sessionId,
+            turn,
+            labels: felt.labels,
+            at: new Date().toISOString(),
+          })
+        }
+      }
+      return { feltText, felt }
+    } catch (error) {
+      log('felt-context-failed', { message: error?.message ?? String(error) })
+      return { feltText: '', felt: null }
+    }
+  }
+
   /** 现算一次注入文本（异常返回 ''）。 */
+  /**
+   * v2.3.7：写一条 `access-shadow` 日志（shadow/active 都会写；字段见 DESIGN-access-shadow.md §4.3）。
+   * 失败只写 `access-shadow-error`，绝不影响注入。
+   */
+  function logAccessShadow(sessionId, result, startedAt) {
+    const access = result?.stats?.access
+    if (access === undefined || access === null) return
+    try {
+      log('access-shadow', {
+        instanceId,
+        sessionId: sessionId ?? null,
+        mode: access.mode,
+        reordered: access.reordered === true,
+        // 排序仍用旧分（shadow）/已换成 access（active）。
+        exposureAvailable: access.exposureAvailable === true,
+        items: (access.items ?? []).map((item) => ({
+          id: item.id,
+          kind: item.kind,
+          legacy: item.legacyScore,
+          access: item.access,
+          final: item.accessFinal,
+          exposure: item.exposure,
+          ageDays: item.ageDays,
+        })),
+        compare: access.compare,
+        wouldDrop: access.wouldDrop,
+        quotas: access.quotas,
+        ms: Date.now() - startedAt,
+      })
+    } catch (error) {
+      log('access-shadow-error', { message: error?.message ?? String(error) })
+    }
+  }
+
   function sectionText(sessionId) {
     let memory
     let mood
     let persona
     try {
+      const startedAt = Date.now()
       memory = layer(ctx, 'brainMemory')
       mood = layer(ctx, 'brainMood')
       persona = layer(ctx, 'brainPersona')
@@ -1045,6 +1360,13 @@ export function createContextService({ ctx, config, log }) {
       const characterCtx = characterContextFor(effectiveSession, memory)
       // v2.3.6（P0.6）：能力档位 + 硬安全（每次评估都会在 guardrail_log 留一行）。
       const competenceCtx = competenceContextFor(memory, effectiveSession, userText)
+      // v2.3.7（P2）：即时体验（默认关闭 → 空串、零写表）。
+      const feltCtx = feltContextFor(
+        memory,
+        effectiveSession,
+        userText,
+        typeof mood?.current === 'function' ? mood.current() : undefined,
+      )
       const result = buildContextText({
         config,
         memory,
@@ -1057,6 +1379,7 @@ export function createContextService({ ctx, config, log }) {
         ...characterCtx,
         competenceText: competenceCtx.competenceText,
         hardSafetyText: competenceCtx.hardSafetyText,
+        feltText: feltCtx.feltText,
       })
       noteInjection(memory, sessionId, result)
       // v2.3.4（P0a）：记住本轮注入的事实 —— 下一轮用户文本命中确认/否定词时给它计数。
@@ -1075,13 +1398,14 @@ export function createContextService({ ctx, config, log }) {
         queryChars: result.stats.workingMemory.queryChars,
         at: new Date().toISOString(),
       }
+      // v2.3.7：access shadow/active 日志（每次组装一条；shadow 不改注入）。
+      logAccessShadow(effectiveSession, result, startedAt)
       if (config?.debugSection) {
         // v2.3.4（P0a）：可解释日志 —— 每条注入的 fact/召回原文都带 id/kind/score(或分项)/conf/sourceKind。
         log('recall-explain', {
           instanceId,
           sessionId: effectiveSession ?? null,
           character: result.stats.character ?? null,
-          narrativeLevel: result.stats.narrativeLevel ?? 'work',
           // v2.3.6（P0.6）：这一轮按什么能力档位、命中哪些硬检查、要不要确认。
           competence: competenceCtx.guardrail === null
             ? null
@@ -1122,6 +1446,7 @@ export function createContextService({ ctx, config, log }) {
 
   /** 组装一次完整上下文（供其它插件 / 命令 / 测试使用）。 */
   function assemble(input = {}) {
+    const startedAt = Date.now()
     const memory = layer(ctx, 'brainMemory')
     const mood = layer(ctx, 'brainMood')
     const persona = layer(ctx, 'brainPersona')
@@ -1145,6 +1470,9 @@ export function createContextService({ ctx, config, log }) {
       advanceState,
       ...characterContextFor(sessionId, memory),
       ...competenceContextFor(memory, sessionId, userText),
+      // v2.3.7（P2）：felt 只在 feltEnabled 时注入；关闭时是空串。
+      feltText: feltContextFor(memory, sessionId, userText, typeof mood?.current === 'function' ? mood.current() : undefined)
+        .feltText,
     })
     if (advanceState) noteInjection(memory, sessionId, result)
     // v2.3.4（P0a）：只有真实注入（advanceState）才记待反馈事实；预览不污染。
@@ -1162,6 +1490,7 @@ export function createContextService({ ctx, config, log }) {
       queryChars: result.stats.workingMemory.queryChars,
       at: new Date().toISOString(),
     }
+    logAccessShadow(sessionId, result, startedAt)
     return {
       systemSections: result.sections,
       text: result.text,
@@ -1500,9 +1829,6 @@ export function buildCommandDefinition({ ctx, config, log }) {
       if (command === 'character' || command === 'card' || command === '角色卡') {
         return characterView({ memory, sessionId, args, rawArgs })
       }
-      if (command === 'narrative' || command === '叙事') {
-        return narrativeView({ memory, sessionId, args })
-      }
       if (command === 'user' || command === '用户档案') {
         return userProfileView({ memory, args, rawArgs })
       }
@@ -1521,7 +1847,7 @@ export function buildCommandDefinition({ ctx, config, log }) {
       }
       return {
         kind: 'error',
-        text: '用法：/brain [memory|recall|learn|mood|persona|profile|who|patient|character|narrative|user|competence|consolidate|reset confirm]',
+        text: '用法：/brain [memory|recall|learn|mood|persona|profile|who|patient|character|user|competence|consolidate|reset confirm]',
       }
     } catch (error) {
       log('command-failed', { message: error?.message ?? String(error) })
@@ -1534,7 +1860,7 @@ export function buildCommandDefinition({ ctx, config, log }) {
     description:
       '查看/整理 DSH 助手大脑（双向记忆、情绪、人格、域角色、角色自我定义、工作记忆、召回学习、角色隔离、用户档案、能力档案与护栏）',
     input: {
-      hint: '[memory|recall|learn|mood|persona|profile|who|patient|character|narrative|user|competence|consolidate|reset confirm]',
+      hint: '[memory|recall|learn|mood|persona|profile|who|patient|character|user|competence|consolidate|reset confirm]',
     },
     handler: (invocation) => execute(invocation),
   }
@@ -1914,7 +2240,7 @@ async function whoView({ ctx, memory, config, log, args }) {
 }
 
 /**
- * `/brain character [set <id>]`（v2.3.5 P0.5）：当前会话绑定的角色与叙事态。
+ * `/brain character [set <id>]`（v2.3.5 P0.5）：当前会话绑定的角色。
  *
  * 切角色必须显式（= 换一个人）；旧角色的记忆留在旧 character_id 下，新角色读不到。
  */
@@ -1931,47 +2257,17 @@ function characterView({ memory, sessionId, args, rawArgs }) {
     if (!result) return { kind: 'error', text: '绑定失败：拿不到会话 id。' }
     return {
       kind: 'success',
-      text: [
-        `已切换角色：${result.characterId}（显式切换，旧角色的记忆不会带过来）`,
-        `叙事态：${result.narrativeLevel === 'simulation' ? '开（simulation）' : '关（work）'}`,
-      ].join('\n'),
+      text: [`已切换角色：${result.characterId}（显式切换，旧角色的记忆不会带过来）`].join('\n'),
     }
   }
   if (!hasSession) return { kind: 'error', text: '拿不到当前会话 id，看不到绑定的角色。' }
   const characterId = memory.characterOf(sessionId) || 'self'
-  const narrativeLevel = typeof memory.narrativeOf === 'function' ? memory.narrativeOf(sessionId) : 'work'
   const lines = [
     `当前角色：${characterId}`,
-    `叙事态：${narrativeLevel === 'simulation' ? '开（simulation）' : '关（work）'}`,
     '',
     '切换角色：/brain character set <角色 id>（显式，切角色=换一个人）',
-    '叙事态：/brain narrative on|off',
   ]
   return { kind: 'success', text: lines.join('\n') }
-}
-
-/** `/brain narrative on|off`（v2.3.5 P0.5）：显式切叙事态，并画一行声明。 */
-function narrativeView({ memory, sessionId, args }) {
-  if (!memory || typeof memory.setNarrative !== 'function') return { kind: 'error', text: missing('记忆') }
-  const sub = args?.[1] ?? ''
-  const on = sub === 'on' || sub === '开'
-  const off = sub === 'off' || sub === '关'
-  if (!on && !off) return { kind: 'error', text: '用法：/brain narrative on|off（开=叙事态 simulation，关=工作态 work）' }
-  if (typeof sessionId !== 'string' || sessionId.length === 0) {
-    return { kind: 'error', text: '拿不到当前会话 id，无法切换叙事态。' }
-  }
-  const result = memory.setNarrative(sessionId, on ? 'simulation' : 'work')
-  if (!result) return { kind: 'error', text: '切换失败：拿不到会话 id。' }
-  return {
-    kind: 'success',
-    text: [
-      on ? '已进入叙事态（simulation）：这一轮写入的记忆会标 narrative=1，工作态检索默认不读。' : '已回到工作态（work）：叙事态写入的记忆默认不再注入。',
-      `当前角色：${result.characterId}（叙事态：${on ? '是' : '否'}）`,
-      on ? '提示：出戏时请说明"刚才是角色的话"。' : '',
-    ]
-      .filter((line) => line.length > 0)
-      .join('\n'),
-  }
 }
 
 /** `/brain user [set <field> <value> ...]`（v2.3.5 P0.5）：U 层（设备级用户档案）。 */

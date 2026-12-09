@@ -20,7 +20,8 @@
 import { completeText } from './llm.js'
 import { runCharacterStep } from './character.js'
 import { buildEntityExtractMessages, parseEntityExtraction } from './entities.js'
-import { isNoiseTurn } from './memory.js'
+import { isNoiseTurn, detectFactFeedback } from './memory.js'
+import { feltForTurn, feltSnapshot } from './felt.js'
 import { CONSOLIDATE_SYSTEM_PROMPT } from './prompts.js'
 import { clamp01, oneLine } from './store.js'
 
@@ -539,6 +540,24 @@ export function createConsolidator({ ctx, config, log }) {
       const commit = () => {
         if (typeof memory.rememberEpisode === 'function' && summary.length > 0) {
           const at = turns[turns.length - 1]?.at ?? startedAt
+          // v2.3.7（P2）：episode 存 felt 快照（feltEnabled 时才写；关闭时保持旧行为）。
+          let felt = null
+          if (settings.feltEnabled === true) {
+            try {
+              const lastTurn = turns[turns.length - 1]
+              const feedback = detectFactFeedback(lastTurn?.user ?? '')
+              const snapshot = moodSnapshot()?.self
+              felt = feltSnapshot(
+                feltForTurn({
+                  mood: snapshot ? { valence: snapshot.valence, energy: snapshot.energy, affection: snapshot.affection } : undefined,
+                  userText: lastTurn?.user ?? '',
+                  feedback,
+                }),
+              )
+            } catch {
+              felt = null
+            }
+          }
           const episode = memory.rememberEpisode({
             id: episodeKey,
             sessionId,
@@ -548,6 +567,7 @@ export function createConsolidator({ ctx, config, log }) {
             mood: moodSnapshot(),
             salience,
             terms,
+            ...(felt === null ? {} : { felt }),
           })
           episodeId = episode?.episodeId ?? null
         }

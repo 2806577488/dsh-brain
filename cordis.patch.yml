@@ -107,6 +107,11 @@
         includeSelf: true
         sectionOrder: 100
         commandEnabled: true
+        # v2.3.7：记忆排序分。shadow（默认）= 只算 access 并写 access-shadow 日志、排序仍用旧分；
+        # active = 用 access 分数替换旧排序（可随时回退 shadow / legacy）；legacy = 完全走旧分。
+        accessScoring: shadow
+        # v2.3.7：即时体验约束段（默认关；开启后注入「【即时】当前感受：…」并写 experience 表）。
+        feltEnabled: false
         debugSection: false
         # v2.2.0：域角色层（**通用**）。插件不绑定任何领域——这里默认关闭，
         # 要启用就把 roleEnabled 改成 true，并把 role 填成你的领域。

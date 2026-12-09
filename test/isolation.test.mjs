@@ -1,19 +1,18 @@
 /**
- * v2.3.5 回归：心智回路 P0.5（角色隔离 + U 层 + narrative 标记，schema 10）。
+ * v2.3.5 回归（schema 12 后更新）：心智回路 P0.5（角色隔离 + U 层，schema 12）。
  *
  *   node test/isolation.test.mjs
  *
  * 要证明的事：
- *   1. schema 10：四张表补 `character_id`（turns/facts/episodes/entities）+ narrative，两张新表
- *      （`session_character` / `user_profile`），旧库幂等迁移；
- *   2. 默认会话角色 = `self`、叙事态 = `work`：单角色行为与 v2.3.4 一致；
+ *   1. schema 12：四张表有 `character_id`（turns/facts/episodes/entities），两张新表
+ *      （`session_character` / `user_profile`）；**v2.3.5 的 narrative 标记列已删除**（v2.3.7）；
+ *   2. 默认会话角色 = `self`；单角色行为与 v2.3.4 一致；
  *   3. 角色隔离：A 会话写的轮次/事实/情节/实体，B 角色读不到；A 自己读得到；
  *   4. 切换角色 = 换一个人：同一会话切到新角色后，旧角色数据不可见；
  *   5. 实体（含匿名病例）按角色隔离；焦点不会被别的角色继承；
  *   6. U 层：白名单字段、安全字段强制 pinned/shareable、非共享字段不注入、非法字段被拒；
- *   7. narrative：simulation 写入的轮次/事实在 work 读不到，`includeNarrative:true` 能读到；
- *   8. 迁移：旧 schema 9 的 global 事实 → character/self；`profile.user_name` → U 层 name；
- *   9. 命令：`/brain character|narrative|user` 的形状。
+ *   7. 迁移：旧 schema 9 的 global 事实 → character/self；`profile.user_name` → U 层 name；
+ *   8. 命令：`/brain character` 的形状。
  */
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -143,23 +142,26 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 try {
   // -------------------------------------------------------------------------
-  // 1. schema 10：四列 + 两张新表
+  // 1. schema 12：四列 + 两张新表；v2.3.5 的 narrative 列已删除
   // -------------------------------------------------------------------------
   const liveCtx = boot({ dir: path.join(ROOT, 'live') })
   const memory = liveCtx.get('brainMemory')
   const handle = memory.handle()
-  check('schema 10+：版本号 + 四张表补列 + 两张新表 + 索引', () => {
-    assert.equal(handle.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()?.value, '11')
-    assert.equal(handle.prepare('PRAGMA user_version').get()?.user_version, 11)
+  check('schema 13：版本号 + 四张表补列 + 两张新表 + 索引；narrative 已删', () => {
+    assert.equal(handle.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()?.value, '13')
+    assert.equal(handle.prepare('PRAGMA user_version').get()?.user_version, 13)
     for (const [table, columns] of [
-      ['memory_turns', ['character_id', 'narrative']],
-      ['memory_facts', ['character_id', 'narrative']],
-      ['memory_episodes', ['character_id', 'narrative']],
+      ['memory_turns', ['character_id']],
+      ['memory_facts', ['character_id']],
+      ['memory_episodes', ['character_id']],
       ['entities', ['character_id']],
     ]) {
       const names = handle.prepare(`PRAGMA table_info(${table})`).all().map((row) => row.name)
       for (const column of columns) assert.ok(names.includes(column), `${table} 缺列 ${column}`)
+      assert.equal(names.includes('narrative'), false, `${table} 仍残留 narrative 列`)
     }
+    const sessionColumns = handle.prepare('PRAGMA table_info(session_character)').all().map((row) => row.name)
+    assert.equal(sessionColumns.includes('narrative_level'), false, 'session_character 仍残留 narrative_level 列')
     const tables = handle.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((row) => row.name)
     assert.ok(tables.includes('session_character'))
     assert.ok(tables.includes('user_profile'))
@@ -175,11 +177,10 @@ try {
   })
 
   // -------------------------------------------------------------------------
-  // 2. 默认角色 = self、叙事态 = work
+  // 2. 默认角色 = self
   // -------------------------------------------------------------------------
-  check('默认会话角色 self / 叙事态 work', () => {
+  check('默认会话角色 self', () => {
     assert.equal(memory.characterOf('sess-unknown'), 'self')
-    assert.equal(memory.narrativeOf('sess-unknown'), 'work')
   })
 
   // -------------------------------------------------------------------------
@@ -306,7 +307,6 @@ try {
       },
       userText: '',
       characterId: 'c-A',
-      narrativeLevel: 'work',
       userProfile: memory.userProfileForPrompt(),
     }).text
     assert.ok(text.includes('过敏：青霉素'), text)
@@ -314,42 +314,108 @@ try {
   })
 
   // -------------------------------------------------------------------------
-  // 7. narrative：simulation 写入在工作态读不到，includeNarrative 能读到
+  // 7. v2.3.7：narrative 标记已删除（列不存在、服务方法不存在、参数被忽略）
   // -------------------------------------------------------------------------
   memory.setCharacter('sess-N', 'c-N')
-  memory.setNarrative('sess-N', 'simulation')
-  const simTurn = memory.rememberTurn({ user: '（演）我是江湖郎中，专治咳嗽', assistant: '演得好', sessionId: 'sess-N', seq: 1 })
-  memory.applyFacts([{ user: '我喜欢演江湖郎中的角色', assistant: '好', sessionId: 'sess-N' }], undefined)
-  check('narrative：simulation 写入的轮次在 work 读不到，includeNarrative 能读到', () => {
-    assert.equal(simTurn.inserted, 1)
-    const row = handle.prepare('SELECT narrative, character_id FROM memory_turns WHERE id = ?').get(simTurn.entry.id)
-    assert.equal(row.narrative, 1)
-    assert.equal(row.character_id, 'c-N')
-    const work = memory.recallOriginals('江湖郎中', { limit: 5, characterId: 'c-N', narrativeLevel: 'work' })
-    assert.equal(work.length, 0, `工作态读到了叙事轮次：${work.map((turn) => turn.user).join('|')}`)
-    const withNarrative = memory.recallOriginals('江湖郎中', {
+  const plainTurn = memory.rememberTurn({ user: '记一条普通轮次', assistant: '好', sessionId: 'sess-N', seq: 1 })
+  check('narrative：列已不存在 / 服务方法已移除 / 旧参数被忽略（不再过滤）', () => {
+    assert.equal(plainTurn.inserted, 1)
+    assert.equal(
+      handle.prepare("SELECT 1 AS ok FROM pragma_table_info('memory_turns') WHERE name = 'narrative'").get(),
+      undefined,
+    )
+    assert.equal(typeof memory.narrativeOf, 'undefined')
+    assert.equal(typeof memory.setNarrative, 'undefined')
+    // 旧参数不报错、也不改变结果（列已删，等于是普通检索）。
+    const withOldOption = memory.recallOriginals('普通轮次', {
       limit: 5,
       characterId: 'c-N',
+      narrativeLevel: 'work',
       includeNarrative: true,
     })
-    assert.ok(withNarrative.length >= 1)
-    assert.equal(withNarrative[0].narrative, 1)
-  })
-  check('narrative：simulation 写入的事实默认不注入', () => {
-    const work = memory.factsForPrompt('user', '郎中', 10, { sessionId: 'sess-N' }).map((fact) => fact.text)
-    assert.equal(work.some((text) => text.includes('江湖郎中')), false, work.join('|'))
-    const sim = memory.factsForPrompt('user', '郎中', 10, { sessionId: 'sess-N' }).length
-    assert.equal(sim, 0)
-  })
-  memory.setNarrative('sess-N', 'work')
-  check('narrative 切回 work 后写入的轮次恢复可读', () => {
-    memory.rememberTurn({ user: '回到工作：写小说', assistant: '好', sessionId: 'sess-N', seq: 2 })
-    const rows = memory.recallOriginals('写小说', { limit: 5, characterId: 'c-N', narrativeLevel: 'work' })
-    assert.ok(rows.some((turn) => String(turn.user).includes('写小说')))
+    assert.ok(withOldOption.some((turn) => String(turn.user).includes('普通轮次')))
   })
 
   // -------------------------------------------------------------------------
-  // 8. 迁移：schema 9 → 10（global 事实 → character/self；用户名 → U 层）
+  // 8b. schema 11 → 12 删列迁移：带 narrative 列的旧库打开后数据保留、列消失
+  // -------------------------------------------------------------------------
+  const v11Dir = path.join(ROOT, 'v11')
+  fs.mkdirSync(v11Dir, { recursive: true })
+  {
+    const legacy = new DatabaseSync(path.join(v11Dir, 'brain.db'))
+    legacy.exec('CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)')
+    legacy.exec("INSERT INTO meta(key, value) VALUES('schema_version', '11')")
+    legacy.exec(`CREATE TABLE memory_turns (
+      id TEXT PRIMARY KEY, session_id TEXT, seq INTEGER, at TEXT NOT NULL,
+      user_text TEXT NOT NULL, assistant_text TEXT NOT NULL, mood TEXT, provider TEXT, model TEXT,
+      origin TEXT, character_id TEXT NOT NULL DEFAULT 'self', narrative INTEGER NOT NULL DEFAULT 0,
+      UNIQUE(session_id, seq))`)
+    legacy.exec(`CREATE TABLE memory_facts (
+      id TEXT PRIMARY KEY, side TEXT NOT NULL CHECK(side IN ('user','self')), text TEXT NOT NULL,
+      norm TEXT NOT NULL, kind TEXT NOT NULL, weight REAL NOT NULL DEFAULT 0.5,
+      hits INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, last_seen_at TEXT NOT NULL,
+      scope_kind TEXT NOT NULL DEFAULT 'character', scope_id TEXT NOT NULL DEFAULT 'self', source_session TEXT,
+      source_kind TEXT NOT NULL DEFAULT 'consolidated', n_plus INTEGER NOT NULL DEFAULT 0, n_minus INTEGER NOT NULL DEFAULT 0,
+      character_id TEXT NOT NULL DEFAULT 'self', narrative INTEGER NOT NULL DEFAULT 0,
+      UNIQUE(side, scope_kind, scope_id, norm))`)
+    legacy.exec(`CREATE TABLE memory_episodes (
+      id TEXT PRIMARY KEY, session_id TEXT, at TEXT NOT NULL, summary TEXT NOT NULL,
+      turn_ids TEXT NOT NULL DEFAULT '[]', mood TEXT, salience REAL NOT NULL DEFAULT 0.5,
+      terms TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL,
+      character_id TEXT NOT NULL DEFAULT 'self', narrative INTEGER NOT NULL DEFAULT 0)`)
+    legacy.exec(`CREATE TABLE session_character (
+      session_id TEXT PRIMARY KEY, character_id TEXT NOT NULL DEFAULT 'self', owner_id TEXT,
+      narrative_level TEXT NOT NULL DEFAULT 'work', updated_at TEXT NOT NULL)`)
+    legacy
+      .prepare(
+        `INSERT INTO memory_turns(id, session_id, seq, at, user_text, assistant_text, character_id, narrative)
+         VALUES('t-old', 's-old', 1, '2026-01-01T00:00:00.000Z', '旧轮次原文', '旧回复', 'c-old', 1)`,
+      )
+      .run()
+    legacy
+      .prepare(
+        `INSERT INTO memory_facts(id, side, text, norm, kind, weight, hits, created_at, last_seen_at, character_id, narrative)
+         VALUES('f-old', 'user', '旧事实文本', '旧事实文本', 'preference', 0.6, 1,
+                '2026-01-01T00:00:00.000Z', '2026-01-02T00:00:00.000Z', 'c-old', 1)`,
+      )
+      .run()
+    legacy
+      .prepare(
+        `INSERT INTO memory_episodes(id, session_id, at, summary, turn_ids, mood, salience, terms, created_at, character_id, narrative)
+         VALUES('e-old', 's-old', '2026-01-02T00:00:00.000Z', '旧情节摘要', '["t-old"]', NULL, 0.7, '', '2026-01-02T00:00:00.000Z', 'c-old', 1)`,
+      )
+      .run()
+    legacy
+      .prepare(
+        `INSERT INTO session_character(session_id, character_id, owner_id, narrative_level, updated_at)
+         VALUES('s-old', 'c-old', NULL, 'simulation', '2026-01-02T00:00:00.000Z')`,
+      )
+      .run()
+    legacy.exec('PRAGMA user_version = 11')
+    legacy.close()
+  }
+  const v11Ctx = boot({ dir: v11Dir, disableContext: true })
+  const v11Memory = v11Ctx.get('brainMemory')
+  check('迁移 11→12：narrative 列被删且旧数据/角色绑定完整保留', () => {
+    const v11Handle = v11Memory.handle()
+    const columns = (table) => v11Handle.prepare(`PRAGMA table_info(${table})`).all().map((row) => row.name)
+    for (const table of ['memory_turns', 'memory_facts', 'memory_episodes']) {
+      assert.equal(columns(table).includes('narrative'), false, `${table}.narrative 没删掉`)
+    }
+    assert.equal(columns('session_character').includes('narrative_level'), false)
+    const turn = v11Memory.fetchTurn('t-old')
+    assert.equal(turn.user, '旧轮次原文')
+    assert.equal(turn.characterId, 'c-old')
+    const fact = v11Memory.facts('user', { characterId: 'c-old' })[0]
+    assert.equal(fact.text, '旧事实文本')
+    assert.equal(fact.characterId, 'c-old')
+    assert.equal(v11Memory.recallEpisodes('旧情节', { characterId: 'c-old' }).length, 1)
+    assert.equal(v11Memory.characterOf('s-old'), 'c-old')
+  })
+  v11Ctx.disposeAll()
+
+  // -------------------------------------------------------------------------
+  // 8. 迁移：schema 9 → 12（global 事实 → character/self；用户名 → U 层）
   // -------------------------------------------------------------------------
   const legacyDir = path.join(ROOT, 'legacy')
   fs.mkdirSync(legacyDir, { recursive: true })
@@ -377,7 +443,7 @@ try {
   }
   const legacyCtx = boot({ dir: legacyDir, disableContext: true })
   const legacyMemory = legacyCtx.get('brainMemory')
-  check('迁移 9→10：global 事实归默认角色，用户名进 U 层', () => {
+  check('迁移 9→12：global 事实归默认角色，用户名进 U 层，narrative 列被删', () => {
     const fact = legacyMemory.facts('user')[0]
     assert.equal(fact.scopeKind, 'character')
     assert.equal(fact.scopeId, 'self')
@@ -388,22 +454,30 @@ try {
     assert.equal(name.value, '老林')
     assert.equal(name.shareable, 1)
     assert.equal(name.source, 'inferred')
+    const legacyHandle = legacyMemory.handle()
+    assert.equal(legacyHandle.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()?.value, '13')
     assert.equal(
-      legacyMemory.handle().prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()?.value,
-      '11',
+      legacyHandle.prepare("SELECT 1 AS ok FROM pragma_table_info('memory_turns') WHERE name = 'narrative'").get(),
+      undefined,
+      '旧库打开后 memory_turns.narrative 仍存在',
+    )
+    assert.equal(
+      legacyHandle.prepare("SELECT 1 AS ok FROM pragma_table_info('session_character') WHERE name = 'narrative_level'").get(),
+      undefined,
+      '旧库打开后 session_character.narrative_level 仍存在',
     )
   })
   legacyCtx.disposeAll()
 
   // -------------------------------------------------------------------------
-  // 9. 命令：/brain character / narrative / user
+  // 9. 命令：/brain character / user
   // -------------------------------------------------------------------------
   const run = commandHandler(liveCtx)
-  await checkAsync('/brain character：显示当前角色与叙事态', async () => {
+  await checkAsync('/brain character：显示当前角色（不再显示叙事态）', async () => {
     const value = await run('character', 'sess-A')
     assert.equal(value.kind, 'success')
     assert.ok(value.text.includes('当前角色：c-A'), value.text)
-    assert.ok(value.text.includes('叙事态'), value.text)
+    assert.equal(value.text.includes('叙事态'), false, value.text)
   })
   await checkAsync('/brain character set <id>：显式切换', async () => {
     const result = await run('character set c-C', 'sess-A')
@@ -411,16 +485,10 @@ try {
     assert.equal(memory.characterOf('sess-A'), 'c-C')
     memory.setCharacter('sess-A', 'c-A')
   })
-  await checkAsync('/brain narrative on/off：显式切叙事态', async () => {
-    const on = await run('narrative on', 'sess-A')
-    assert.equal(on.kind, 'success')
-    assert.equal(memory.narrativeOf('sess-A'), 'simulation')
-    assert.ok(on.text.includes('叙事态：是'), on.text)
-    const off = await run('narrative off', 'sess-A')
-    assert.equal(off.kind, 'success')
-    assert.equal(memory.narrativeOf('sess-A'), 'work')
-    const bad = await run('narrative maybe', 'sess-A')
-    assert.equal(bad.kind, 'error')
+  await checkAsync('/brain narrative：命令已移除', async () => {
+    const removed = await run('narrative on', 'sess-A')
+    assert.equal(removed.kind, 'error')
+    assert.ok(removed.text.includes('用法：/brain'), removed.text)
   })
   await checkAsync('/brain user：列表 + set + 非法字段报错', async () => {
     const listed = await run('user', 'sess-A')
@@ -446,7 +514,7 @@ try {
     assert.ok(viaScope.some((text) => text.includes('小周')), viaScope.join('|'))
     const all = plainMemory.facts('user')
     assert.ok(all.every((fact) => fact.characterId === 'self'))
-    assert.equal(renderCharacterLine('', 'work'), '')
+    assert.equal(renderCharacterLine(''), '')
   })
   plainCtx.disposeAll()
 

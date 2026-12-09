@@ -393,8 +393,8 @@ check(
 check('db.file-created', fs.existsSync(path.join(mainDir, 'brain.db')), path.join(mainDir, 'brain.db'))
 check(
   'db.schema-version',
-  sharedHandle.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()?.value === '11' &&
-    sharedHandle.prepare('PRAGMA user_version').get()?.user_version === 11,
+  sharedHandle.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()?.value === '13' &&
+    sharedHandle.prepare('PRAGMA user_version').get()?.user_version === 13,
 )
 const tableNames = sharedHandle
   .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")

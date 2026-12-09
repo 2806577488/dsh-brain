@@ -61,8 +61,7 @@ function createDb() {
      at TEXT NOT NULL,
      user_text TEXT NOT NULL,
      assistant_text TEXT NOT NULL,
-     character_id TEXT NOT NULL DEFAULT 'self',
-     narrative INTEGER NOT NULL DEFAULT 0
+     character_id TEXT NOT NULL DEFAULT 'self'
    )`)
   db.exec(`CREATE TABLE wm_state(
      session_id TEXT PRIMARY KEY,
