@@ -213,6 +213,7 @@ DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关�
   `debugSection: true` 可让注入文本每次组装时打 `section-text` 日志。
 
 完整说明见 [docs/DETAIL.md](docs/DETAIL.md)；版本变更见 [CHANGELOG.md](CHANGELOG.md)；
+**手机端（Flutter）迁移清单见 [docs/MIGRATION-v2.3.1.md](docs/MIGRATION-v2.3.1.md)**；
 离线自测见 [test/README.md](test/README.md)（含 v2.3.1 回归 `test/fixes.test.mjs`）。
 
 ```powershell
