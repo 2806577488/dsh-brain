@@ -1,6 +1,6 @@
 {
   "name": "@shenyue/dsh-brain",
-  "version": "2.3.0",
+  "version": "2.3.1",
   "private": true,
   "type": "module",
   "description": "DSH-native assistant brain as four independent host plugins: dual-side memory, mood, persona, and automatic system-prompt context assembly.",
@@ -19,8 +19,12 @@
     "cordis.patch.yml",
     "locale/*.json",
     "docs",
+    "examples",
+    "tools",
     "icon.svg",
+    "LICENSE",
     "README.md",
+    "CHANGELOG.md",
     "test"
   ],
   "dsh": {
@@ -29,5 +33,3 @@
     }
   }
 }
-
-

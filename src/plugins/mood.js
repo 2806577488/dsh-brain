@@ -3,12 +3,16 @@
  *
  * 双向情绪（用户状态 / 助手状态）随采集到的对话更新，先时间衰减再按规则小幅增减；
  * 本层零模型调用，也不保存任何个人原文（只保留数值与原因）。
+ *
+ * v2.3.1：`enabled: false` 时真正什么都不做（不建库、不 provide、不订阅）；
+ * 兼容入口与 bundle 行同时挂载时不会重复 provide。
  */
 
 import { createCollector } from '../collect.js'
 import { normalizeMoodConfig } from '../config.js'
 import { createMoodService } from '../mood.js'
 import { createLayerLog, resolveDataDir } from '../store.js'
+import { provideLayer, serviceExists } from './util.js'
 
 /** Loader 行 id 里的插件名。 */
 export const name = 'dsh-mood'
@@ -27,6 +31,15 @@ export function apply(ctx, rawConfig) {
   const log = createLayerLog(dir, 'mood')
   for (const warning of warnings) log('config-warning', { warning })
 
+  if (!config.enabled) {
+    log('layer-disabled', { layer: 'mood' })
+    return
+  }
+  if (serviceExists(ctx, 'brainMood')) {
+    log('service-exists', { service: 'brainMood' })
+    return
+  }
+
   const service = createMoodService({ config, log, dir })
   try {
     service.init()
@@ -34,25 +47,26 @@ export function apply(ctx, rawConfig) {
     log('init-failed', { message: error?.message ?? String(error) })
   }
 
-  ctx.provide('brainMood', service)
-
-  if (config.enabled) {
-    const collector = createCollector({
-      ctx,
-      config,
-      log,
-      getLastSeq: (sessionId) => service.getLastSeq(sessionId),
-      setLastSeq: (sessionId, seq) => service.setLastSeq(sessionId, seq),
-      getPending: (sessionId) => service.getPending(sessionId),
-      setPending: (sessionId, pending) => service.setPending(sessionId, pending),
-      clearPending: (sessionId) => service.clearPending(sessionId),
-      onTurn: (turn) => {
-        service.update({ userText: turn.user, assistantText: turn.assistant })
-      },
-    })
-    collector.subscribe()
-    ctx.effect(() => () => collector.dispose())
+  if (!provideLayer(ctx, 'brainMood', service, log)) {
+    service.close()
+    return
   }
+
+  const collector = createCollector({
+    ctx,
+    config,
+    log,
+    getLastSeq: (sessionId) => service.getLastSeq(sessionId),
+    setLastSeq: (sessionId, seq) => service.setLastSeq(sessionId, seq),
+    getPending: (sessionId) => service.getPending(sessionId),
+    setPending: (sessionId, pending) => service.setPending(sessionId, pending),
+    clearPending: (sessionId) => service.clearPending(sessionId),
+    onTurn: (turn) => {
+      service.update({ userText: turn.user, assistantText: turn.assistant })
+    },
+  })
+  collector.subscribe()
+  ctx.effect(() => () => collector.dispose())
 
   ctx.effect(() => () => service.close())
 
@@ -64,4 +78,3 @@ export function apply(ctx, rawConfig) {
     collectSubagents: config.collectSubagents,
   })
 }
-

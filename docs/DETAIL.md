@@ -1,4 +1,14 @@
-# DSH 助手大脑（@shenyue/dsh-brain v2.1.0）
+# DSH 助手大脑（@shenyue/dsh-brain v2.3.1）
+
+v2.3.1 是**基线缺陷修复版**（不含新功能）。要点：
+
+- 原文不再被静默丢弃：`maxTurns` 只裁「未归档且未消化」的轮次（按会话）；归档区间里只要有一个
+  节点没真正落库就整批放弃；`dryRun` 只算不写。
+- 实体层收紧：量词/代词/虚词不再建对象；不再把整句用户原话存成"对象要点"（只记轮次关联）；
+  没有指代词时不继承上一个对象。
+- 注入预算含实体段、按整段/整行裁剪、预览不推进冷却；`enabled:false` 等开关真正短路；
+  `/brain reset` 清实体/归档/角色/检索/学习数据；域角色红线永不被截。
+- 回归测试：`node test/fixes.test.mjs`。
 
 v2.1.0 的核心：**角色隔离（系统/代理消息永不进 user 侧）+ 召回自学习（从「有没有被用上」
 里学 term / 特征权重，并记住「你忘了」的 miss）**。
@@ -8,9 +18,12 @@ v2.1.0 的核心：**角色隔离（系统/代理消息永不进 user 侧）+ �
   `Elapsed since`、`Agent … sent a message`、`Background subagent … finished`、
   `[已归档到记忆库`、system prompt 注入块）一起判成 user / assistant / system。
   system 不配成 turn、不进「你以前说过」；`memory_turns.origin` 落库。
-- schema 5：新增 `memory_events`（系统/工具事件隔离区，`salience:0.05`）与 4 张学习表
+- schema 5（v2.1.0）：新增 `memory_events`（系统/工具事件隔离区，`salience:0.05`）与 4 张学习表
   `recall_item_stats` / `recall_term_weights` / `recall_misses` / `recall_feature_weights`；
-  历史轮次在打开时按内容清洗（`turns-origin-migrated` 日志给出 user/system/events 数字）。
+  schema 6（v2.3.0）：新增 `entities` / `entity_facts` / `entity_turns` / `characters` /
+  `character_versions` / `wm_state`（当前 schema 版本 = 6）。
+  历史轮次在打开时按内容清洗（`turns-origin-migrated` 日志给出 user/system 数字；
+  v2.3.1 起只标 `origin`，不再把 system 文本复制进 `memory_events`）。
 - 学习在 `src/learning.js`：`attributeUse`（rule；只有下一轮 user 确认才 used，助手复述算 echo
   且按 ignored 处理，防自我强化）、`judgeAttribution`（llm，单轮最多 1 次）、usefulness EMA（α=0.3）、
   term ±0.05 且 clamp [0.1,3] / 每天 ×0.95 回归 1、特征权重小步误差更新、遗忘信号 miss + ×1.5。
@@ -155,15 +168,17 @@ surface 替换（`session.append(..., { surfaceOp:{op:'replace', startSeq, endSe
 
 - **事件源**：Host 事件 `'session/event'`，签名 `(session, event)`，post-commit 只读；
   观察者失败被 DSH 包含，不会让会话落盘失败。
-- **只消费**：`user/message`（`source.kind === 'user'`）与 `assistant/message`
-  （`data.message`），从 `content` 里只取 `text` 块。
+- **只消费**：`user/message`（按 `role` / `source.kind` 判定为 user 的才算）与
+  `assistant/message`（`data.message`），从 `content` 里只取 `text` 块。
+  v2.3.1：`user/message` 里如果角色不是 user（例如 assistant 角色回放类事件），
+  一律不当用户原话采集；连发两条用户消息会**追加**而不是覆盖（`pending-appended` 日志）。
 - **过滤**：
   - subagent 子会话默认跳过（`header.origin === 'subagent'` / `header.parentSession` /
     `delegationDepth > 0`），可用 `collectSubagents: true` 打开；
   - `excludeSessionIdPattern`（默认 `pet`）同时匹配会话 id 与 `header.cwd`；
   - `includeSessions` 非空时只采集匹配的会话；
   - 合成注入消息（`<system-reminder>`、`AGENTS.md`、`Skill:`、runtime-context 等）跳过；
-  - 短于 `minTextChars` 的消息跳过；超长消息截断到 `maxTextChars`（默认 2000）；
+  - 短于 `minTextChars` 的消息跳过；超长消息截断到 `maxTextChars`（默认 20000）；
   - `source.kind` 不是 `user` 的消息默认跳过（如 runtime-context / repeat-tool-reminder / subagent-settled / agent-message）；
     开启 `collectSubagents: true` 时，子会话里的 `agent-message` / `subagent-settled` 视为用户侧输入（否则只能采到助手侧、配不成一轮）。
 - **诊断日志**（v1.1.1 起默认开启，只记原因不记内容）：
@@ -189,7 +204,8 @@ surface 替换（`session.append(..., { surfaceOp:{op:'replace', startSeq, endSe
 
 - **只读会话**：只监听 `session/event`、只读 `memory_turns`；不写任何会话事件、不改 surface、
   不调 `compaction`、不产生用户可见输出。单测里通过「包装 `ctx.emit` 后计数为 0」验证。
-- **原文永不删**：整理只把处理过的轮次标记 `consolidated = 1`；`memory_turns` 的
+- **原文按保留窗口保证可回溯**：整理只把处理过的轮次标记 `consolidated = 1`；已归档 / 已消化的
+  轮次**永不因 `maxTurns` 被裁**（v2.3.1），其余轮次按会话保留最近 `maxTurns`（默认 60）条。
   user/assistant 全文、sessionId、seq、时间、mood 原样保留，`/brain memory <关键词>` 与
   `fetchTurn`/`fetchRange` 随时可精确取回。**没有把一整轮压成一句摘要导致失忆的路径。**
 - **触发**（二选一）：
@@ -232,6 +248,10 @@ surface 替换（`session.append(..., { surfaceOp:{op:'replace', startSeq, endSe
 - **输出结构**：
 
   ```
+  【当前对象 · 张三（患者）】          ← v2.3.0 实体段，预算不够时最后丢
+  - [主诉] 11-26 咳嗽三天，夜间加重     ← 结构化要点（来自 entityExtractMode: llm）
+  - 11-26 聊到：张三复诊，痰少了        ← 轮次关联（v2.3.1 起不再写整句原话当要点）
+
   【工作记忆 · 相关回忆】（只在你自然用得上的时候提，不要复述）
   - 你们之前聊到：用户和助手聊到：…（episode 摘要）
   - 你以前说过（11-21）：…（原文片段，附来源时间）
@@ -239,20 +259,22 @@ surface 替换（`session.append(..., { surfaceOp:{op:'replace', startSeq, endSe
   【关于你（用户）】
   - 名字：小林
   - 用户在准备季度报告
-  - 此刻状态：有点累，心情平稳
 
   【关于我（这个助手）】
   - 你倾向先解释再给结论
-  - 当前状态：专注，精力一般，和用户相处自然
 
   （以上只是背景，不必主动复述，也不要报出具体数值。）
   ```
+
+  v2.3.1：情绪行（"此刻状态/当前状态"）已不再注入（模型不该替用户下"累不累"的结论）；
+  实体段长度计入总预算，收尾提示不会被切掉。
 
 - **来源元数据**：`stats.workingMemory.sources` 记录每条注入记忆的 `id / kind / at /
   sessionId / seq / turnIds / snippet`（prompt 里只放短时间标签，不塞 id）；需要原文时用
   `fetchTurn(id)` / `fetchRange(sessionId, from, to)` 取回。
 - 不暴露内部结构：不出现 `valence`/`affection`/`system prompt` 等字样，也不输出数值；
-  `enabled: false` 时不注册（服务仍提供，供 `/brain` 观察与其它插件调用）。
+  `enabled: false` 时**整层不工作**：不注册注入段、不订阅事件、不跑消化/归档、不注册 `/brain`、
+  也不 provide `brainContext`（v2.3.1 起；之前是"服务仍提供"）。
 
 ## v2.0.0：全存 / 归档 / 话题召回
 
@@ -315,7 +337,7 @@ surface 替换（`session.append(..., { surfaceOp:{op:'replace', startSeq, endSe
 | `collectSubagents` | `false` | 是否采集子代理会话（开启后子会话里的 agent-message 也视为用户侧输入） |
 | `excludeSessionIdPattern` | `pet` | 跳过匹配的会话（id 或 cwd） |
 | `includeSessions` | `[]` | 只采集匹配会话（空=全采集） |
-| `maxTextChars` / `minTextChars` | `2000` / `2` | 截断 / 最短采集长度 |
+| `maxTextChars` / `minTextChars` | `20000` / `2` | 截断 / 最短采集长度 |
 
 ### dsh-mood
 
@@ -343,12 +365,11 @@ surface 替换（`session.append(..., { surfaceOp:{op:'replace', startSeq, endSe
 
 | 键 | 默认 | 说明 |
 |---|---|---|
-| `dataDir` / `enabled` | `''` / `true` | 目录 / 是否注册注入段 |
-| `userName` / `agentName` | `用户` / `助手` | 文案称呼 |
-| `maxChars` | `1800` | 注入文本总长上限 |
+| `dataDir` / `enabled` | `''` / `true` | 目录 / 是否注册注入段（`false` = 整层不工作，也不 provide 服务） |
+| `maxChars` | `1800` | 注入文本总长上限（含实体段） |
 | `workingMemoryMaxChars` | `1200` | 工作记忆（相关回忆）字符预算 |
 | `factLimit` | `6` | 每侧最多注入几条事实 |
-| `recallLimit` / `turnRecallLimit` | `3` / `2` | 最多注入几条相关情节 / 情节不够时补几条旧对话原文 |
+| `recallLimit` / `turnRecallLimit` | `4` / `3` | 最多注入几条相关情节 / 情节不够时补几条旧对话原文 |
 | `recallCooldownTurns` | `3` | 同一记忆多少轮内不重复注入（被再次提到会刷新） |
 | `includeUser` / `includeSelf` | `true` / `true` | 是否注入某一侧 |
 | `sectionOrder` | `100` | system prompt 排序位置 |
@@ -363,7 +384,7 @@ surface 替换（`session.append(..., { surfaceOp:{op:'replace', startSeq, endSe
 | `debugConsolidate` | `false` | 诊断：每次消化打 `consolidate-debug` 日志 |
 | `recallMaxChars` / `recallLimit` / `turnRecallLimit` | `1200` / `4` / `3` | 召回预算 / 每轮最多几条 / 最多补几条旧原文 |
 | `topicShiftEnabled` / `recallTopicTurns` | `true` / `2` | 话题连续性过滤 / 用最近几轮判断话题 |
-| `archiveEnabled` / `archiveDryRun` | `false` / `true` | 归档开关 / 只演练不 append（双保险） |
+| `archiveEnabled` / `archiveDryRun` | `false` / `true` | 归档开关（bundle 出厂关闭）/ 只演练不写不 append |
 | `archiveAtPercent` / `keepRecentTurns` / `archiveMaxTurnsPerBatch` | `0.5` / `4` / `8` | 压力阈值 / 保留最近轮数 / 单次最多归档轮数 |
 | `archiveMarker` / `archiveSessionIds` | `oneline` / `[]` | 标记文案 / 白名单（测试用） |
 | `roleEnabled` | `false` | 是否注册**域角色段**（v2.2.0） |
@@ -458,23 +479,22 @@ table_info` 检查后 `ALTER TABLE ADD COLUMN`，旧库自动补齐。
 
 ### 轮次裁剪（唯一会让原文离库的机制）与「不做压缩」
 
-**边界要说准**（v2.0.0 起）：编辑器会改「当前上下文」，但**不改写原文**。
+**边界要说准**（v2.0.0 起，v2.3.1 收紧）：编辑器会改「当前上下文」，但**不改写原文**。
 
-- **原文**：`memory_turns` 永久保存（`maxTurns` 是有界环形，默认 60，可调大）；
-  归档也不会删它，只是把旧轮次从**会话 surface** 上换成一行标记。
-- **当前上下文（工作记忆）**：会被编辑 —— 召回往里加、归档往外搬。**归档默认开启**
-  （`archiveEnabled: true`，`archiveAtPercent: 0.5` = 上下文涨到 50% 才动，保留最近 4 轮、
-  每批最多 8 轮）；想先观察就把 `archiveDryRun` 设为 `true`，日志会写"本应归档哪几轮"。
+- **原文**：`memory_turns` 保存全文；`maxTurns`（默认 60，可按会话/全局调大）只裁
+  「**未归档且未后台消化**」的轮次，超出的按会话从最旧的开始删（v2.3.1 起）。
+  **一旦归档或消化过，该行永不再被 `maxTurns` 裁掉**，`memory_archives.turn_ids` /
+  `memory_episodes.turn_ids` 不会悬空。
+- **当前上下文（工作记忆）**：会被编辑 —— 召回往里加、归档往外搬。**归档默认关闭**
+  （bundle 出厂 `archiveEnabled: false`；打开后默认 `archiveDryRun: true` 只写日志，
+  确认"本应归档哪几轮"没问题再关 dryRun）。归档只替换**已逐条落库并读回校验**的完整轮次；
+  区间里只要有一个节点没落库（孤轮/旧标记/读回不一致）就整批放弃，绝不替换没入库的内容。
 - **不调 DSH 的 `compaction`**，也不写自己的「压缩摘要」去替代原文；episode 只是
   **索引 + 小摘要**。
 
-`memory_turns` 满了之后（超过 `maxTurns`）才会删最旧的若干行：删除前，事实/情节/摘要
-已经由后台消化写进长期记忆；此时 episode 的 `turn_ids` 指向已裁剪原文、
-`fetchTurn(id)` 返回 undefined 是预期行为。不做强制 `VACUUM`；`/brain reset confirm`
-会在重置前用 `VACUUM INTO` 生成 `brain.db.bak-<ts>` 备份。
-
-如果要求「一句都不许丢」，把 `maxTurns` 调大（例如 500）即可；本包不引入任何
-「压缩成一句话」的路径。
+想让未消化的轮次也一句不丢：把 `maxTurns` 调大（例如 500），或保证后台消化/归档按预期运行
+（已归档/已消化的行不受上限影响）。`/brain reset confirm` 会在重置前用 `VACUUM INTO`
+生成 `brain.db.bak-<ts>` 备份，并清空实体/归档/角色/检索/学习数据（v2.3.1）。
 
 ### 为什么不用 `storageDomain`
 

@@ -24,8 +24,13 @@ export class BridgeLlmError extends Error {
 /**
  * 解析本轮要用的 provider / model。
  * provider 未显式配置时读取 DSH 当前的默认模型选择。
+ *
+ * v2.3.1：删除不可达的 `config.provider` / `config.defaultModel` 分支——四层
+ * `normalize*Config` 都没有这两个键，用户写了也只会被 `prepare()` 判成
+ * 「未知配置项已忽略」，分支永远走不到。路由只跟随 DSH 当前默认模型选择，
+ * 后台调用再由 `resolveRouteChain` 的候选链兜底。
  * @param {import('@deepseek-ai/cordis').Context} ctx Host 上下文。
- * @param {import('./config.js').DEFAULT_CONFIG} config 归一化配置。
+ * @param {object} [config] 旧参数保留以兼容调用方；目前不参与路由。
  * @returns {{provider: string, model: string}}
  */
 export function resolveRoute(ctx, config = {}) {
@@ -38,10 +43,8 @@ export function resolveRoute(ctx, config = {}) {
       selection = undefined
     }
   }
-  const configuredProvider = typeof config.provider === 'string' ? config.provider.trim() : ''
-  const configuredModel = typeof config.defaultModel === 'string' ? config.defaultModel.trim() : ''
-  const provider = configuredProvider.length > 0 ? configuredProvider : selection?.provider ?? 'deepseek-account'
-  const model = configuredModel.length > 0 ? configuredModel : selection?.model ?? 'deepseek-flash'
+  const provider = selection?.provider ?? 'deepseek-account'
+  const model = selection?.model ?? 'deepseek-flash'
   return { provider, model }
 }
 
@@ -227,6 +230,28 @@ function isRouteRetryable(error) {
   return Number.isFinite(status) && status >= 500
 }
 
+/** 截断日志只打一次（避免每次后台消化都刷屏）。 */
+let truncatedLogged = false
+
+/**
+ * 记录一次「模型输出被 max-tokens 截断」。completeText 拿不到调用方的 log，
+ * 因此退化成 console.warn，且整个进程只提醒一次。
+ * @param {{provider?: string, model?: string}} route 路由。
+ * @param {number} chars 已收到的字符数。
+ */
+function warnTruncated(route, chars) {
+  if (truncatedLogged) return
+  truncatedLogged = true
+  try {
+    console.warn(
+      '[dsh-brain] llm-truncated',
+      JSON.stringify({ provider: route?.provider ?? '', model: route?.model ?? '', chars }),
+    )
+  } catch {
+    /* 控制台不可用时静默 */
+  }
+}
+
 /**
  * 非流式的便捷封装：把流式事件收成完整文本。
  *
@@ -237,6 +262,12 @@ function isRouteRetryable(error) {
  * @returns {Promise<string>}
  */
 export async function completeText(ctx, request) {
+  // v2.3.1：支持可选的 timeoutMs（追加参数，不传时行为不变）；
+  // 显式传入的 signal 优先，避免两套超时互相覆盖。
+  const timeoutMs = Number(request.timeoutMs)
+  const signal =
+    request.signal ?? (Number.isFinite(timeoutMs) && timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : undefined)
+  const effective = signal === undefined ? request : { ...request, signal }
   const chain = Array.isArray(request.routes) && request.routes.length > 0
     ? request.routes
     : await resolveRouteChain(ctx, request.config ?? {})
@@ -244,11 +275,16 @@ export async function completeText(ctx, request) {
   for (const route of chain) {
     try {
       const parts = []
-      for await (const event of streamCompletion(ctx, { ...request, route })) {
+      let truncated = false
+      for await (const event of streamCompletion(ctx, { ...effective, route })) {
         if (event.kind === 'text') parts.push(event.text)
         else if (event.kind === 'finish' && event.error) throw event.error
+        else if (event.kind === 'finish' && event.finish === 'max-tokens') truncated = true
       }
-      return parts.join('')
+      const text = parts.join('')
+      // max-tokens 被 finishOutcome 当成"成功"，截断的 JSON 会静默解析失败→回退规则，很难排查。
+      if (truncated) warnTruncated(route, text.length)
+      return text
     } catch (error) {
       lastError = error
       lastError.triedRoutes = chain.length

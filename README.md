@@ -6,10 +6,37 @@
   `dsh-persona` 存双向倾向；
 - 第四层 `dsh-context` 是**工作记忆面（表意识）**：「当前这一轮模型看到什么」就是它决定的 ——
   既**往回捞**（把相关原文/事实召回进上下文），也**往外搬**（归档旧轮次，用一行标记替换；
-  原文永久留在 `memory_turns`）。
+  归档/已后台消化的原文永久留在 `memory_turns`，不再被轮数上限裁掉）。
 
-不接桌宠、不监听任何端口、不发任何外部请求。**原文永不改写**；会被编辑的只有「当前上下文」
-（归档默认开启，阈值 50%，`archiveDryRun` 可先演练）。
+不接桌宠、不监听任何端口、不向插件自己的服务器发任何数据。**原文永不改写**；会被编辑的只有
+「当前上下文」。默认零模型调用；只有把摘要/角色/实体字段抽取切到 `llm` 模式时才会用到
+DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
+先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
+
+## v2.3.1：修基线缺陷（本版重点）
+
+这一版不新增功能，专门修 v2.3.0 里会被线上用出来的问题：
+
+- **原文不再被静默丢掉**：`maxTurns` 裁剪改成按会话、只裁「未归档且未消化」的轮次；
+  归档遇到「区间里有一组没真正落库」（孤轮 / 旧标记 / 读回不一致）整批放弃，绝不替换未落库的节点；
+  `dryRun` 真正只算不写。
+- **不许再把虚词当对象**：`这位/一个/一起/这些/好/再` 这类量词、代词、虚词不再建实体；
+  单字兜底删除；实体名匹配去掉 500 条上限与 ASCII 子串误命中。
+- **「当前对象」不再是最近对话回收站**：不再把整句用户原话存成对象要点（只记轮次关联），
+  要点只来自结构化抽取（主诉/处方…）；没有指代词（他/她/这位…）时不继承上一个对象。
+- **注入不再超预算**：实体段的长度计入总预算，收尾提示必留；裁的是整段/整行，不再字符切半句；
+  预览（`/brain`）不再推进冷却状态、不再污染召回学习统计。
+- **开关说话算数**：`enabled: false` / `entityEnabled: false` / `entityExtractMode: 'off'` /
+  `consolidateMode: 'off'` / `recallLearningEnabled: false` 都真的短路（不建库、不抽、不写 `recall_*`）；
+  删掉了 `userName` / `agentName` 两个从没被读过的死开关。
+- **`/brain reset` 真的忘掉**：实体档案、归档记录、角色定义与版本、检索槽位、召回学习数据一起清。
+- **信号不再反判**：`我不累` 不再算"累"，`不开心` 不再算"开心"，`好吧` 不再是提问；
+  好感度改成渐近增长、负面会回落，不再一轮轮顶到 1.0。
+- **红线不再被截掉**：域角色超预算时按 偏好→习惯→擅长→身份→规范→转人工→不确定 收缩，
+  `redlines` 永不丢。
+- **测试**：`node test/fixes.test.mjs`（9 条针对本版修复的回归），`test/e2e.mjs` 退出码修好；
+  smoke 149/149、entity 27/27、role 16/16、character 10/10。
+
 
 | 插件行 | 层 | Service | 作用 |
 |---|---|---|---|
@@ -29,17 +56,21 @@
 - **规则抽取（`src/entities.js`），宁缺毋滥**：只认明确信号——
   `患者张三` / `病人：李姐` / `客户王先生` / `张三先生` / `项目留声` / `宠物豆豆`。
   中文没有分隔符，所以 2 字优先（`患者张三主诉咳嗽` 取 3 字会变成「张三主」），
-  复姓与「姓+多字敬称」例外；抽不出来就**不建档案**，绝不编。
+  复姓与「姓+多字敬称」例外；**v2.3.1 起候选名还要过停用词/量词/代词白名单**
+  （`这位` `一个` `一起` `这些` `不是` 之类直接丢弃），抽不出来就**不建档案**，绝不编。
 - **两类关联都挂**：本轮新出现的对象 + 本轮只提到名字的既有对象（"接着上次说"）。
 - **实体优先注入**：本轮提到的对象档案放在注入文本**最前面**（`【当前对象 · 张三（患者）】`
-  + 带时间要点 + 最近聊到），预算不够时先保它。
+  + 带类型标签的结构化要点 + 最近聊到），预算不够时先保它。v2.3.1 起"最近聊到"只来自轮次关联，
+  不再把整句用户原话写进要点（否则对象档案就退化成最近对话窗口）。
 - **表意识槽位（v2.3.0）**：每个会话记一份"眼下在说谁"（实体 id + 时间，TTL 默认 30 分钟）。
-  下一句只说「他今天怎么样」也能接上上一个患者；隔太久就失效，不硬接。
+  下一句只说「他今天怎么样」也能接上上一个患者；**v2.3.1 起必须有指代词（他/她/它/这位/那个…）
+  才会继承**，换了对象又没点名时宁可空着；隔太久就失效，不硬接。
 - **激活扩散（v2.3.0）**：跟当前对象**在同一段对话里出现过**的其他对象，作为
   `【相关对象】` 一并给出（例如"和患者李四在同一段对话里出现过"）。
-- **睡眠期结构化巩固（v2.3.0）**：规则抽取只存"原话片段"；把 `entityExtractMode` 设成
-  `llm` 后，后台整理会再调一次低频模型，把对话压成**主诉 / 症状 / 辨证 / 治法 / 处方 /
-  医嘱 / 复诊 / 检查 / 过敏** 这些字段写进档案（只接受已知对象、同文本去重、失败静默）。
+- **睡眠期结构化巩固（v2.3.0）**：v2.3.0 的规则只把"原话片段"挂上去；v2.3.1 起不再写整句原话，
+  结构化要点只来自 `entityExtractMode: llm`（后台低频模型把对话压成**主诉 / 症状 / 辨证 / 治法 /
+  处方 / 医嘱 / 复诊 / 检查 / 过敏** 字段；只接受已知对象、同文本去重、失败静默）。
+  默认 `rule`（零模型调用）保持诚实：没有结构化要点就只显示"最近聊到"。
 - **命令**：`/brain patient`（列已知对象）· `/brain patient 张三`（档案 + 最近轮次）。
 - **后台抽取**：后台整理（睡眠期）时顺带跑，纯 DB、同步、失败不影响整理。
 
@@ -63,7 +94,8 @@
   rules / redlines / referrals / uncertainty`，**插件不认识任何具体行业**；
 - 结构：`【角色】` → `【用户画像】擅长·习惯·偏好` → `【专业规范】` → `【红线】` →
   `【必须转人工 / 线下确认】` → `【不确定时】`；
-- 预算不够时按「不确定策略 > 偏好 > 习惯 > 擅长」丢条目，**专业规范与红线永不丢**；
+- 预算不够时按「不确定策略 → 偏好 → 习惯 → 擅长 → 身份 → 规范」逐级收缩，**红线永不丢**
+  （v2.3.1：红线不进任何收缩步骤；仅标题+身份+红线仍超预算时允许超出上限，宁长不丢）；
 - 默认关闭（`roleEnabled: false`）；配方示例：`examples/profiles/tcm.yml`（中医临床）、
   `examples/profiles/code-review.yml`（代码评审），校验 `node tools/render-profile.mjs <file>`。
 
@@ -94,8 +126,9 @@
   （`Time sampled while`、`Browser time zone`、`Elapsed since`、`Agent … sent a message`、
   `Background subagent … finished`、`[已归档到记忆库`、system prompt 注入块）把消息判成
   user / assistant / system；system **永不进 user 侧**、不参与「你以前说过」召回。
-  `memory_turns.origin` 记录来源；历史库里的 system 行在 schema 5 迁移时迁到
-  `memory_events`（附 `salience:0.05`），清洗前后有 `turns-origin-migrated` 日志。
+  `memory_turns.origin` 记录来源；历史库里的 system 行在迁移时只把 `origin` 标成 `system`
+  （v2.3.1 起不再把这些文本复制进 `memory_events`，避免"隔离区"自己又存一份原文）；
+  清洗前后有 `turns-origin-migrated` 日志。
   新增 `includeSystemEvents:false`：默认只隔离不存，开启后系统/工具事件才落 `memory_events`。
 - **召回自学习（`src/learning.js`，默认开）**：
   - 归因：本轮注入的片段出现在**下一轮 user 文本**（满分）才算 used；只出现在助手回复里算
@@ -119,6 +152,7 @@
 
 - **全存**：`memory_turns` 保存 user/assistant 完整原文（`maxTextChars` 默认 20000/条，可调大），
   `fetchTurn(id)` / `fetchRange` / `searchTurns` 随时精确取回；episode 只是索引。
+  **v2.3.1 起**：`maxTurns` 只裁「未归档且未消化」的轮次（按会话），归档/已消化的原文永久保留。
 - **归档**（`src/archiver.js`，镜像 DSH compaction 的安全 surface 替换）：
   `turn/end` 后按完整 turn + tool 配对平衡选段，**先落库并逐条读回校验**，再用
   `session.append('user/message', marker, { surfaceOp:{op:'replace', startSeq, endSeq},
@@ -140,27 +174,32 @@
 - **后台消化（`src/consolidator.js`）**：`turn/end` 累计 `consolidateEveryTurns` 轮或空闲
   `idleConsolidateMs` 后触发；只读 `session/event` 与 `memory_turns`，产出事实 + 情节记忆
   （≤160 字小摘要 + 原文 turn 指针 + 当时 mood + salience）+ 滚动摘要，然后把轮次标记
-  `consolidated = 1`。**原文永远保留**（`memory_turns`），不删、不改、不写任何会话事件。
+  `consolidated = 1`。**已归档/已消化的原文永远保留**（`memory_turns`），不删、不改、不写任何会话事件。
 - **工作记忆召回（`src/context.js`）**：每轮按「最新输入 + 最近两轮」检索 facts / episodes /
   旧对话原文 / 摘要，打分 = 相关度 + salience + 时间衰减（好感度高时关系类情节加权），
   3 轮内不重复注入（被再次提到会刷新），预算 `workingMemoryMaxChars`（默认 1200），按
   「画像事实 > 相关记忆 > 摘要 > 情绪/人格」裁剪，总长 `maxChars`（默认 1800）。
 - **原文可精确取回**：`brainMemory.fetchTurn(id)` / `fetchRange(sessionId, fromSeq, toSeq)` /
-  `searchTurns(query, {sessionId, since, until, limit})`；episode 只是索引，原文永远取得到。
+  `searchTurns(query, {sessionId, since, until, limit})`；episode 只是索引。已归档/已消化的原文
+  永远取得到；未归档未消化的轮次受 `maxTurns`（默认 60/会话）约束。
 - **可观测**：`/brain` 显示长期记忆/上次整理/本轮注入；`/brain memory` 列出情节；
   `/brain memory <关键词>` 按关键词列原文（截断展示）；`/brain consolidate` 立即整理一次。
 
 - **自动采集**：监听 `session/event`（post-commit 只读投递），把「用户消息 + 助手回复」
   配对成轮，喂给三层；默认跳过 subagent 子会话、按正则过滤、超长截断、按 seq 幂等。
 - **自动注入**：`ctx.systemPrompt.section({ name: 'dsh-brain:context', order: 100, text })`
-  每次组装 prompt 现算；任何异常返回空字符串；`enabled: false` 时不注册。
+  每次组装 prompt 现算；任何异常返回空字符串；`enabled: false` 时**整层不工作**（不注段、不采集、
+  不消化、不归档、不注册 `/brain`，也不 provide 服务）。
 - **零依赖**：只用 Node 内置模块 + DSH 服务（`ctx.llm` 仅用于低频摘要/事实补充）。
-- **可单层启停**：四个行各自独立 config，任一层停用不会拖垮其它层或注入本身。
+- **可单层启停**：四个行各自独立 config，任一层 `enabled: false` 就真的不建库、不订阅、不 provide，
+  停用不会拖垮其它层或注入本身。
 - **数据**：`%USERPROFILE%\.dsh\dsh-brain\` 下的 **SQLite** 数据库 `brain.db`
-  （`node:sqlite`，WAL，schema 5；表：memory_turns / memory_facts / memory_episodes /
+  （`node:sqlite`，WAL，schema 6；表：memory_turns / memory_facts / memory_episodes /
   memory_archives / memory_events / memory_summaries / recall_item_stats /
   recall_term_weights / recall_misses / recall_feature_weights / mood_state / mood_history /
-  persona_traits / persona_baseline / collector_state / collector_pending），另有 `brain.md` 镜像与 `brain.log` 日志。
+  persona_traits / persona_baseline / collector_state / collector_pending /
+  entities / entity_facts / entity_turns / characters / character_versions / wm_state），
+  另有 `brain.md` 镜像（原子写 + 2s 节流）与 `brain.log` 日志。
   旧 v1.0.0 JSON 会在首次打开时自动导入并改名 `*.imported-<ts>`。
 - **核查工具**：`node tools/brain-db.mjs stats|turns|facts|mood|persona|learn|sql`；
   `node tools/verify-learning.mjs`（临时库 + 合成 user 事件，一键复现 used/ignored、权重上浮、
@@ -173,7 +212,8 @@
 - **诊断**：`collect-skip` / `collect-filtered` 日志默认开启（只记原因与长度，不记内容）；
   `debugSection: true` 可让注入文本每次组装时打 `section-text` 日志。
 
-完整说明见 [docs/DETAIL.md](docs/DETAIL.md)；离线自测见 [test/README.md](test/README.md)。
+完整说明见 [docs/DETAIL.md](docs/DETAIL.md)；版本变更见 [CHANGELOG.md](CHANGELOG.md)；
+离线自测见 [test/README.md](test/README.md)（含 v2.3.1 回归 `test/fixes.test.mjs`）。
 
 ```powershell
 # 从本地目录安装（Plugin Manager 的 Plugins > Add plugin 也可以）

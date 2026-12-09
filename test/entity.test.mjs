@@ -66,6 +66,23 @@ check('名字归一化', () => {
   assert.equal(kindLabelOf('patient'), '患者')
 })
 
+// v2.3.1：虚词/量词/单字一律不建号（用户实际见过「一个」「这位」「一起」被当对象）
+check('虚词/量词/单字不建号', () => {
+  assert.deepEqual(extractEntityCandidates('这位大姐人不错。'), [])
+  assert.deepEqual(extractEntityCandidates('一个阿姨来了。'), [])
+  assert.deepEqual(extractEntityCandidates('项目一起做。'), [])
+  assert.deepEqual(extractEntityCandidates('病人好多了。'), [])
+  assert.deepEqual(extractEntityCandidates('我们下一个病人再看。'), [])
+  assert.deepEqual(extractEntityCandidates('患者一个劲说头疼。'), [], '单字兜底必须消失')
+  assert.deepEqual(extractEntityCandidates('患者有这些症状。'), [])
+})
+
+check('类型标签：person → 人物', () => {
+  assert.equal(kindLabelOf('person'), '人物')
+  assert.equal(kindLabelOf('patient'), '患者')
+  assert.equal(kindLabelOf('未知类型'), '对象')
+})
+
 // ---- 2. 存储 / 关联 / 档案 --------------------------------------------------
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-brain-entity-'))
 const log = () => {}
@@ -84,6 +101,9 @@ check('upsert 幂等（按归一化名字）', () => {
   const second = store.upsert({ kind: 'patient', name: '张三' })
   assert.equal(first.id, second.id)
   assert.equal(store.list(10).length, 1)
+  // v2.3.1：`ent-${shortId()}` 会生成 `ent-undefined-…`，短 id 必须自带前缀。
+  assert.ok(first.id.startsWith('ent-'))
+  assert.equal(first.id.includes('undefined'), false)
 })
 
 check('按名字/别名查找', () => {
@@ -92,17 +112,18 @@ check('按名字/别名查找', () => {
   assert.equal(store.findByName('李姐')?.id, entity.id)
 })
 
-check('ingestTurns：抽实体 + 关联轮次 + 记要点', () => {
+check('ingestTurns：抽实体 + 关联轮次（不再把整句原话当要点）', () => {
   const result = store.ingestTurns([
     { id: 'turn-1', at: '2026-11-20T02:00:00.000Z', user: '患者张三主诉咳嗽三天', assistant: '建议先辨寒热' },
     { id: 'turn-2', at: '2026-11-26T02:00:00.000Z', user: '张三复诊，咳嗽好转', assistant: '原方加减' },
   ])
   assert.equal(result.entities, 0, '张三已存在，不重复建')
   const profile = store.profile(store.findByName('张三').id)
-  assert.equal(profile.turnCount, 2)
+  assert.equal(profile.turnCount, 2, '轮次关联仍然要挂上')
   assert.equal(profile.turns.length, 2)
   assert.equal(profile.turns[0].turnId, 'turn-2', '最近一轮在前')
-  assert.ok(profile.facts.length >= 1)
+  // v2.3.1：只 linkTurn，不写 `kind:'mention'` 的整句原话（否则要点窗口被最近对话占满）。
+  assert.deepEqual(profile.facts, [], 'ingestTurns 不再写 mention 事实')
 })
 
 check('resolveMentions：本轮提到谁', () => {
@@ -130,6 +151,25 @@ check('renderEntitySection 超预算截断', () => {
   const profile = store.profile(store.findByName('张三').id)
   const text = renderEntitySection([profile], { maxChars: 60 })
   assert.ok(text.length <= 61)
+})
+
+check('渲染：空对象整块跳过、结构化要点带类型', () => {
+  const empty = { name: '空对象', kind: 'person', kindLabel: '人物', facts: [], turns: [] }
+  assert.equal(renderEntitySection([empty], { maxChars: 400 }), '', '无事实无轮次的对象不输出')
+  const filled = {
+    name: '张三',
+    kind: 'patient',
+    kindLabel: '患者',
+    facts: [
+      { kind: '主诉', text: '咳嗽三天', at: '2026-11-26T02:00:00.000Z' },
+      { kind: 'note', text: '人工补记', at: '2026-11-26T02:00:00.000Z' },
+    ],
+    turns: [],
+  }
+  const text = renderEntitySection([filled], { maxChars: 400, turnLimit: 1 })
+  assert.ok(text.includes('[主诉] 11-26 咳嗽三天'), '结构化要点带 [类型]')
+  assert.ok(text.includes('11-26 人工补记'), '通用类型的要点行照样输出（只是不带标签）')
+  assert.equal(text.includes('[note]'), false, '通用类型不显示标签')
 })
 
 // ---- 3. 激活扩散 + 表意识槽位（v2.3.0） ------------------------------------
@@ -185,6 +225,15 @@ check('resolveForTurn：点名优先，没点名用焦点', () => {
   assert.deepEqual(orphan.profiles, [], '没有焦点的会话不猜')
 })
 
+check('没点名又没指代：不继承焦点（不串对象）', () => {
+  // v2.3.1：焦点继承必须有指代词。否则换个病人/换个话题（没点名）时会沿用上一个
+  // 对象，把别人的药和症带进来。
+  const leaked = store.resolveForTurn({ sessionId: 'sess-r1', text: '今天天气不错，下午去趟仓库。' })
+  assert.deepEqual(leaked.profiles, [], '无指代不继承上一个对象')
+  assert.equal(leaked.viaFocus, false)
+  assert.deepEqual(leaked.related, [])
+})
+
 check('相关对象只在开的时侯出现（spread=false 关闭扩散）', () => {
   const plain = store.resolveForTurn({ sessionId: 'sess-r2', text: '张三今天复诊', spread: false })
   assert.deepEqual(plain.related, [])
@@ -229,6 +278,15 @@ check('写回档案：只认已知对象、同文本去重', () => {
   const kinds = profile.facts.map((item) => item.kind)
   assert.ok(kinds.includes('主诉'))
   assert.ok(kinds.includes('处方'))
+})
+
+// ---- 5. v2.3.1：实体量级上来后解析不失效 ----------------------------------
+check('resolveMentions 不再只扫前 500（老实体不失联）', () => {
+  const zhaoliu = store.upsert({ kind: 'patient', name: '赵六' })
+  for (let i = 0; i < 620; i += 1) store.upsert({ kind: 'patient', name: `测试对象${i}` })
+  const hits = store.resolveMentions('赵六今天来复诊', 3).map((item) => item.name)
+  assert.ok(hits.includes('赵六'), '库里明明有赵六，不能因为不在最近 500 个里就返回空')
+  assert.equal(store.findByName('赵六')?.id, zhaoliu.id, 'findByName 也不能受 200 条窗口影响')
 })
 
 handle.release?.()

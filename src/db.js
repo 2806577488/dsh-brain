@@ -284,6 +284,11 @@ const INDEX_SQL = [
   'CREATE INDEX IF NOT EXISTS idx_entities_kind_name ON entities(kind, name)',
   'CREATE INDEX IF NOT EXISTS idx_entity_facts_entity ON entity_facts(entity_id, at DESC)',
   'CREATE INDEX IF NOT EXISTS idx_entity_turns_entity ON entity_turns(entity_id, at DESC)',
+  // v2.3.1：按名字查实体（resolveMentions / findByName 会扫全表）、实体事实按文本去重。
+  // 注：`memory_turns` 的 `UNIQUE(session_id, seq)` 已自动生成等价的 (session_id, seq) 索引，
+  // 不再重复建 `idx_memory_turns_session_seq`。
+  'CREATE INDEX IF NOT EXISTS idx_entities_name ON entities(name)',
+  'CREATE INDEX IF NOT EXISTS idx_entity_facts_entity_text ON entity_facts(entity_id, text)',
 ]
 
 /** 旧版本（v1.0.0）在同一目录写的 JSON 文件。 */
@@ -337,8 +342,8 @@ function ensureSchema(db, meta) {
   ensureColumn(db, 'memory_turns', 'origin', 'origin TEXT')
   // v2.1.0：召回特征权重初始化（幂等；只补缺的行）。
   seedRecallFeatures(db)
-  // v2.1.0：历史轮次 origin 判定 + 系统行迁移到 memory_events（幂等，只处理 origin 为空的行）。
-  migrateTurnOrigins(db, meta.log)
+  // 注意：历史 origin 清洗（migrateTurnOrigins）已挪到 `acquireDatabase` 里、旧 JSON 导入之后执行——
+  // 旧 JSON 导入的轮次不带 origin，先清洗后导入会让它们在本进程内被当成 user 侧记忆。
   const existing = Number(getMeta(db, 'schema_version'))
   if (!Number.isFinite(existing) || existing <= 0) {
     writeMeta(db, 'schema_version', SCHEMA_VERSION)
@@ -352,8 +357,8 @@ function ensureSchema(db, meta) {
   }
 }
 
-/** 初始化召回特征权重行（v2.1.0）。 */
-function seedRecallFeatures(db) {
+/** 初始化召回特征权重行（v2.1.0；供打开时与 reset 后重建调用）。 */
+export function seedRecallFeatures(db) {
   try {
     const statement = db.prepare(
       'INSERT OR IGNORE INTO recall_feature_weights(feature, weight, updated_at) VALUES(?, 1, ?)',
@@ -366,9 +371,13 @@ function seedRecallFeatures(db) {
 }
 
 /**
- * v2.1.0 历史清洗：给 `memory_turns.origin` 为空的行按内容判定 user/system。
- * system 行的 user_text 另存一份到 `memory_events`（原文不丢），轮次本身标 origin='system'
- * 并停止参与 user 侧召回。只处理 origin 为空的行，幂等。
+ * v2.1.0/v2.3.1 历史清洗：给 `memory_turns.origin` 为空的行按内容判定 user/system。
+ * system 行从此不参与 user 侧召回 / 事实抽取。
+ *
+ * v2.3.1 起**不再把 system 文本复制进 `memory_events`**：`includeSystemEvents` 默认 false，
+ * 迁移也不该绕过"只隔离不存"的承诺；原文仍完整留在 `memory_turns`。
+ *
+ * 只处理 origin 为空的行，幂等。必须在 `migrateLegacyJson` **之后**执行（见 acquireDatabase）。
  */
 function migrateTurnOrigins(db, log) {
   let scanned = 0
@@ -376,30 +385,18 @@ function migrateTurnOrigins(db, log) {
   let user = 0
   try {
     const rows = db
-      .prepare("SELECT id, session_id, seq, at, user_text FROM memory_turns WHERE origin IS NULL OR origin = ''")
+      .prepare("SELECT id, user_text FROM memory_turns WHERE origin IS NULL OR origin = ''")
       .all()
     if (rows.length === 0) return { scanned: 0, system: 0, user: 0 }
     const update = db.prepare('UPDATE memory_turns SET origin = ? WHERE id = ?')
-    const insertEvent = db.prepare(
-      `INSERT OR IGNORE INTO memory_events(id, session_id, seq, at, kind, text, meta) VALUES(?, ?, ?, ?, 'system', ?, ?)`,
-    )
     db.exec('BEGIN IMMEDIATE')
     try {
-      const at = new Date().toISOString()
       for (const row of rows) {
         scanned += 1
         const origin = classifyTextOrigin(row.user_text)
         update.run(origin, row.id)
         if (origin === 'system') {
           system += 1
-          insertEvent.run(
-            `evt-${row.id}`,
-            row.session_id ?? null,
-            Number.isFinite(Number(row.seq)) ? Number(row.seq) : null,
-            typeof row.at === 'string' ? row.at : at,
-            String(row.user_text ?? ''),
-            JSON.stringify({ migratedFromTurn: row.id, reason: 'system-text', salience: 0.05 }),
-          )
         } else {
           user += 1
         }
@@ -413,7 +410,7 @@ function migrateTurnOrigins(db, log) {
       }
       throw error
     }
-    log?.('turns-origin-migrated', { scanned, user, system, events: system })
+    log?.('turns-origin-migrated', { scanned, user, system })
     return { scanned, system, user }
   } catch {
     // 清洗失败不阻塞打开：读取侧仍会用 origin 兜底（NULL 按 user 处理）。
@@ -733,6 +730,9 @@ export function acquireDatabase({ dbFile, dataDir, log }) {
   try {
     ensureSchema(db, { log })
     migrateLegacyJson(handle, handle.dataDir, log)
+    // v2.3.1：历史 origin 清洗必须在旧 JSON 导入**之后**：导入行不带 origin，
+    // 先导入后清洗才能一次到位（否则本进程内系统文本会被当成 user 侧记忆）。
+    migrateTurnOrigins(db, log)
   } catch (error) {
     handle.release()
     throw error

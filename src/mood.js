@@ -93,10 +93,14 @@ export function applyMoodDecay(state, now, options = {}) {
       // 之前对 user 侧也扣 energy，导致用户一整天不说话、凌晨打开 App 时
       // 被注入「此刻状态：有点累」——依据只是时间过了，不是用户说的任何话。
       if (side === 'self') {
+        const before = { energy: current.energy, valence: current.valence }
         current.energy = clamp01(current.energy - deepEnergy, baseline.energy)
         current.valence = clamp01(current.valence - deepValence, baseline.valence)
+        if (Math.abs(current.energy - before.energy) > 1e-9 || Math.abs(current.valence - before.valence) > 1e-9) {
+          changed[side] = true
+        }
       }
-      changed[side] = true
+      // user 侧：深夜不扣分，也就不算「变了」——避免写等值行 + 一条无意义的轨迹。
     }
     if (changed[side]) current.updatedAt = new Date(now).toISOString()
     if (side === 'self') current.status = selfStatus({ ...current, signals: undefined })
@@ -128,7 +132,8 @@ export function applyMoodRules(state, input, options = {}) {
 
   // user 侧：用户自己的状态。
   if (signals.tired) {
-    user.energy -= 0.12
+    // 疲劳是连续累积的，但留一个下限（0.05）：几轮关键词不该把精力直接清零。
+    user.energy = Math.max(0.05, user.energy - 0.12)
     user.valence -= 0.03
   }
   if (signals.frustrated) {
@@ -154,13 +159,14 @@ export function applyMoodRules(state, input, options = {}) {
 
   // self 侧：助手自己的状态。
   if (signals.thanks) {
-    self.affection += 0.06
+    // 渐近增量：好感度越高，一次称赞涨得越少，永远逼近但不到 1.0。
+    // 旧实现固定 +0.06，10 轮「谢谢」必然把好感度顶到 1.0 且下不来。
+    self.affection += 0.06 * (1 - self.affection)
     self.valence += 0.05
     reasons.self.push('thanks')
   }
   if (signals.frustrated) {
     self.valence -= 0.06
-    self.affection -= 0.02
     self.energy -= 0.02
     reasons.self.push('user-frustrated')
   }
@@ -176,6 +182,13 @@ export function applyMoodRules(state, input, options = {}) {
   if (signals.question || signals.work) {
     self.energy -= 0.01
     reasons.self.push('answering')
+  }
+  // 负面信号（被凶 / 难过）且这一轮没有感谢时，好感度反向回落一点。
+  // 以前只有 frustrated 一次性 -0.02，实际等于好感度单向累积、只会升不会降。
+  // 每轮最多扣一次（本块只执行一次），最终在下面统一 clamp 到 [0,1]。
+  if ((signals.frustrated === true || signals.sad === true) && signals.thanks !== true) {
+    self.affection -= 0.01
+    reasons.self.push('affection-down')
   }
   if (assistantText.length > 200) self.energy -= 0.02
   if (signals.ids.length === 0) {

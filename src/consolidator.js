@@ -17,7 +17,7 @@
  * 同一会话互斥（running 时直接跳过），所有异常只写 brain.log，绝不冒泡。
  */
 
-import { completeText, resolveRoute } from './llm.js'
+import { completeText } from './llm.js'
 import { runCharacterStep } from './character.js'
 import { buildEntityExtractMessages, parseEntityExtraction } from './entities.js'
 import { isNoiseTurn } from './memory.js'
@@ -32,7 +32,7 @@ export const DEFAULT_CONSOLIDATE_CONFIG = Object.freeze({
   consolidateEveryTurns: 4,
   /** 会话空闲多久后补一次（毫秒；0 表示不按空闲触发）。 */
   idleConsolidateMs: 90000,
-  /** 消化方式：rule（纯规则，零模型调用）| llm（LLM 产出摘要与事实，失败回退规则）。 */
+  /** 消化方式：rule（纯规则，零模型调用）| llm（LLM 产出摘要与事实，失败回退规则）| off（不消化）。 */
   consolidateMode: 'rule',
   /** 单次最多消化多少轮原文。 */
   consolidateMaxTurns: 12,
@@ -48,6 +48,20 @@ export const DEFAULT_CONSOLIDATE_CONFIG = Object.freeze({
 
 /** 句读切分（中英文标点）。 */
 const CLAUSE_SPLIT = /[。！？!?；;\n\r]+/u
+
+/**
+ * 疑问句标记（v2.3.1）：提问不是事实，不能进情节摘要/事实候选。
+ * 旧实现只过滤「吗/么/呢/嘛」结尾，「你的意思是先滋阴还是先健脾」这类问句会整句入库，
+ * 用户看到的就是「你们之前聊到：…还是…」这种把提问当记忆的注入。
+ * 只影响摘要/事实候选，不影响原文落库（原文永远完整保留）。
+ */
+const QUESTION_PATTERN = /(?:什么|怎么|为什么|为啥|哪|谁|多少|是不是|有没有|能不能|要不要|可不可以|如何|怎样)/u
+
+/**
+ * 选择问句「先A还是B」：高频提问形式，spec 的标记表里没有「还是」。
+ * 只匹配「先/该/应该/需要/要 + ≤8 字 + 还是」，避免误杀「我还是很累」这类真实状态句。
+ */
+const CHOICE_QUESTION_PATTERN = /(?:先|该|应该|需要|要)[^，。；]{0,8}还是/u
 
 /** 强个人信息线索（命中说明「值得长期记住」）。 */
 const PERSONAL_PATTERN = /(?:我叫|我的名字|我是|我在做|我在准备|我喜欢|我讨厌|我答应|我们说好|记住|别忘了|生日|住在)/u
@@ -75,6 +89,15 @@ export function extractTerms(text, limit = 40) {
   return [...terms].slice(0, limit)
 }
 
+/** 是否疑问句（问号/语气词结尾，或含「什么/哪/谁/是不是…」等疑问标记，或「先A还是B」）。 */
+function looksLikeQuestion(text) {
+  const value = String(text ?? '').trim()
+  if (value.length === 0) return false
+  if (/[?？]\s*$/u.test(value)) return true
+  if (/(?:吗|么|呢|嘛)[\s?？]*$/u.test(value)) return true
+  return QUESTION_PATTERN.test(value) || CHOICE_QUESTION_PATTERN.test(value)
+}
+
 /** 把一段文本切成「有信息量」的分句。 */
 function informativeClauses(text) {
   const result = []
@@ -82,7 +105,7 @@ function informativeClauses(text) {
     for (const piece of sentence.split(/[，,]/u)) {
       const clause = piece.trim()
       if (clause.length < 5 || clause.length > 80) continue
-      if (/(?:吗|么|呢|嘛)\s*$/u.test(clause)) continue
+      if (looksLikeQuestion(clause)) continue
       result.push(clause)
     }
   }
@@ -146,10 +169,11 @@ export function buildEpisode(turns, options = {}) {
   let userPart = userHighlights.join('；')
   if (userPart.length === 0) {
     // 太短的轮次（例如「第一轮」）抽不出分句：退化成原文首句，保证仍有索引摘要。
+    // 但疑问句仍然剔除——否则"提问被当事实"会从这条兜底路径漏回去。
     userPart = oneLine(
       list
         .map((turn) => String(turn.user ?? '').trim())
-        .filter((text) => text.length > 0)
+        .filter((text) => text.length > 0 && !looksLikeQuestion(text))
         .join('；'),
       Math.max(20, maxChars - 24),
     )
@@ -230,6 +254,16 @@ export function createConsolidator({ ctx, config, log }) {
   }
 
   /**
+   * v2.3.1：实体层总开关。
+   * `entityEnabled: false` 或 `entityExtractMode: 'off'` 时后台**既不做**规则抽取
+   * （`entityIngest`）**也不做** LLM 字段抽取——旧实现只关注入，配置写着"关"
+   * 却仍在往 entities/entity_facts/entity_turns 写隐私数据。
+   */
+  function entityLayerEnabled() {
+    return config?.entityEnabled !== false && String(config?.entityExtractMode ?? 'rule') !== 'off'
+  }
+
+  /**
    * v2.2.0：「睡眠期」顺带维护「我是谁」。
    *
    * 角色由对话塑造：第一批证据到了就 bootstrap，之后每攒够 `characterReviseEveryTurns`
@@ -287,6 +321,7 @@ export function createConsolidator({ ctx, config, log }) {
    * 模型写出的不在名单里的对象一律丢弃。
    */
   function maybeExtractEntityFacts(memory, turns, sessionId) {
+    if (!entityLayerEnabled()) return
     if (String(config?.entityExtractMode ?? 'rule') !== 'llm') return
     if (entityExtractBusy) return
     if (!memory || typeof memory.entityList !== 'function' || typeof memory.entityResolve !== 'function') return
@@ -307,15 +342,16 @@ export function createConsolidator({ ctx, config, log }) {
     entityExtractBusy = true
     Promise.resolve()
       .then(async () => {
-        const route = resolveRoute(ctx, config)
         const request = buildEntityExtractMessages({ turns: turns.slice(-12), names: targets })
         const text = await completeText(ctx, {
           config,
-          route,
           system: request.system,
           messages: request.messages,
           temperature: 0.2,
           maxTokens: 700,
+          // v2.3.1：和 askLlm 一致的超时——旧实现这里没有 signal，传输挂住时
+          // entityExtractBusy 会永久为 true，实体抽取静默停摆到重启。
+          timeoutMs: 30000,
           ...(typeof sessionId === 'string' && sessionId.length > 0 ? { sessionId } : {}),
         })
         const parsed = parseEntityExtraction(text)
@@ -399,10 +435,9 @@ export function createConsolidator({ ctx, config, log }) {
     if (settings.consolidateMode !== 'llm') return undefined
     if (!ctx || typeof ctx.get !== 'function') return undefined
     try {
-      const route = resolveRoute(ctx, {})
+      // 路由由 completeText 的候选链负责解析（这里不需要先算一次 route）。
       const output = await completeText(ctx, {
         config,
-        route,
         system: CONSOLIDATE_SYSTEM_PROMPT,
         messages: [
           {
@@ -435,6 +470,8 @@ export function createConsolidator({ ctx, config, log }) {
   async function run(sessionId, reason = 'turns') {
     if (disposed) return { ok: false, reason: 'disposed' }
     if (settings.consolidateEnabled === false) return { ok: false, reason: 'disabled' }
+    // v2.3.1：`consolidateMode: 'off'` 真的关掉消化（旧实现只认 'llm'，'off' 等同 rule）。
+    if (settings.consolidateMode === 'off') return { ok: false, reason: 'disabled' }
     if (typeof sessionId !== 'string' || sessionId.length === 0) return { ok: false, reason: 'no-session' }
     const memory = getMemory()
     if (memory === undefined || typeof memory.unconsolidatedTurns !== 'function') {
@@ -492,41 +529,59 @@ export function createConsolidator({ ctx, config, log }) {
         ? llmEpisode.terms.slice(0, 40).join(' ')
         : rule.terms
 
+      // v2.3.1：episode id 用「首轮-末轮」稳定值，配合 INSERT OR IGNORE 实现幂等；
+      // 旧实现每次 random id，一旦「episode 已写、consolidated 未标」就重跑，同一条记忆双份入库。
+      const turnIds = turns.map((turn) => turn.id)
+      const episodeKey = `ep-${turns[0]?.id ?? 'unknown'}-${turns[turns.length - 1]?.id ?? 'unknown'}`
       let episodeId = null
-      if (typeof memory.rememberEpisode === 'function' && summary.length > 0) {
-        const at = turns[turns.length - 1]?.at ?? startedAt
-        const episode = memory.rememberEpisode({
-          sessionId,
-          at,
-          summary,
-          turnIds: turns.map((turn) => turn.id),
-          mood: moodSnapshot(),
-          salience,
-          terms,
-        })
-        episodeId = episode?.episodeId ?? null
-      }
-
-      // 滚动摘要：把这段对话的「小摘要」并进长期摘要（规则模式不调模型，失败静默）。
       let summaryChars = 0
-      if (typeof memory.appendSummary === 'function') {
-        const maxChars = Math.max(120, Number(settings.summaryAppendMaxChars) || 600)
-        try {
-          summaryChars += String(memory.appendSummary('user', summary, { maxChars }) ?? '').length
-          if (rule.assistantHighlight) {
-            summaryChars += String(memory.appendSummary('self', `你回应：${rule.assistantHighlight}`, { maxChars }) ?? '').length
-          }
-        } catch (error) {
-          log('consolidate-summary-failed', { sessionId, message: error?.message ?? String(error) })
+      let changed = 0
+      /** 写 episode + 滚动摘要 + 标记已消化：放进同一事务，任一失败整批回滚。 */
+      const commit = () => {
+        if (typeof memory.rememberEpisode === 'function' && summary.length > 0) {
+          const at = turns[turns.length - 1]?.at ?? startedAt
+          const episode = memory.rememberEpisode({
+            id: episodeKey,
+            sessionId,
+            at,
+            summary,
+            turnIds,
+            mood: moodSnapshot(),
+            salience,
+            terms,
+          })
+          episodeId = episode?.episodeId ?? null
         }
-      }
 
-      const changed = typeof memory.markConsolidated === 'function'
-        ? memory.markConsolidated(
-            turns.map((turn) => turn.id),
-            { at: startedAt },
-          )
-        : 0
+        // 滚动摘要：把这段对话的「小摘要」并进长期摘要（规则模式不调模型，失败静默）。
+        if (typeof memory.appendSummary === 'function') {
+          const maxChars = Math.max(120, Number(settings.summaryAppendMaxChars) || 600)
+          try {
+            summaryChars += String(memory.appendSummary('user', summary, { maxChars }) ?? '').length
+            if (rule.assistantHighlight) {
+              summaryChars += String(memory.appendSummary('self', `你回应：${rule.assistantHighlight}`, { maxChars }) ?? '').length
+            }
+          } catch (error) {
+            log('consolidate-summary-failed', { sessionId, message: error?.message ?? String(error) })
+          }
+        }
+
+        changed = typeof memory.markConsolidated === 'function'
+          ? memory.markConsolidated(turnIds, { at: startedAt })
+          : 0
+      }
+      let handle
+      try {
+        handle = typeof memory.handle === 'function' ? memory.handle() : undefined
+      } catch {
+        handle = undefined
+      }
+      if (handle && typeof handle.transaction === 'function') {
+        handle.transaction(commit)
+      } else {
+        // 拿不到句柄时保持原有顺序（幂等 id 兜底重复写入）。
+        commit()
+      }
       state.pending = 0
       stats.runs += 1
       stats.episodes += episodeId === null ? 0 : 1
@@ -546,9 +601,10 @@ export function createConsolidator({ ctx, config, log }) {
         marked: changed,
       })
       // v2.3.0：实体层——把这批轮次挂到患者/客户/项目档案上（规则抽取、宁缺毋滥、
-      // 纯 DB，快；失败不影响整理）。
+      // 纯 DB，快；失败不影响整理）。v2.3.1：受 entityEnabled/entityExtractMode 门禁，
+      // 配置关掉时不再往实体表写任何东西。
       try {
-        if (typeof memory.entityIngest === 'function') memory.entityIngest(turns)
+        if (entityLayerEnabled() && typeof memory.entityIngest === 'function') memory.entityIngest(turns)
       } catch (error) {
         log('entity-ingest-failed', { sessionId, message: error?.message ?? String(error) })
       }
@@ -581,7 +637,7 @@ export function createConsolidator({ ctx, config, log }) {
         return
       }
       if (event?.type !== 'turn/end') return
-      if (settings.consolidateEnabled === false) return
+      if (settings.consolidateEnabled === false || settings.consolidateMode === 'off') return
       const state = stateOf(sessionId)
       state.pending += 1
       clearTimer(sessionId)

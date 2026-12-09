@@ -18,7 +18,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
-import { acquireDatabase, getMetaValue, normalizeForDb, setMeta } from './db.js'
+import { acquireDatabase, getMetaValue, normalizeForDb, seedRecallFeatures, setMeta } from './db.js'
 import { createCharacterStore } from './character.js'
 import { createEntityStore } from './entities.js'
 import { createLearningStore } from './learning.js'
@@ -303,6 +303,12 @@ export function mergeFacts(existing, incoming, options) {
 }
 
 /**
+ * 即使与当前输入零重叠也允许注入的「长期画像」类事实。
+ * v2.3.1：其余类型必须有至少一个 bigram 重叠才注入（宁缺毋滥，避免"谁的事都往里塞"）。
+ */
+const ALWAYS_KEEP_FACT_KINDS = new Set(['profile', 'preference', 'style', 'promise'])
+
+/**
  * 按相关度 + 权重挑出要注入的事实。
  * @param {readonly object[]} facts 一侧的事实（DB 行，字段兼容 camelCase）。
  * @param {string} query 当前用户输入（用于相关度）。
@@ -312,18 +318,21 @@ export function mergeFacts(existing, incoming, options) {
 export function selectFacts(facts, query, limit, now = Date.now()) {
   if (!Array.isArray(facts) || facts.length === 0 || limit <= 0) return []
   const queryGrams = bigrams(normalizeFactText(query))
-  const scored = facts.map((fact) => {
+  const scored = []
+  for (const fact of facts) {
     const factGrams = bigrams(normalizeFactText(fact.text))
     let overlap = 0
     for (const gram of queryGrams) if (factGrams.has(gram)) overlap += 1
+    // v2.3.1 相关性下限：query 非空时，零重叠且不是长期画像类的事实直接不注入。
+    if (queryGrams.size > 0 && overlap === 0 && !ALWAYS_KEEP_FACT_KINDS.has(fact.kind)) continue
     const relevance = queryGrams.size > 0 && factGrams.size > 0 ? overlap / Math.min(queryGrams.size, factGrams.size) : 0
     const lastSeen = Date.parse(fact.lastSeenAt ?? fact.createdAt ?? '')
     const ageDays = Number.isFinite(lastSeen) ? Math.max(0, (now - lastSeen) / 86400000) : 30
     const recency = 1 / (1 + ageDays / 14)
     const score =
       clamp01(fact.weight, 0.5) * 0.45 + relevance * 0.35 + (KIND_PRIORITY[fact.kind] ?? 0.3) * 0.15 + recency * 0.05
-    return { fact, score }
-  })
+    scored.push({ fact, score })
+  }
   scored.sort((left, right) => right.score - left.score)
   return scored.slice(0, limit).map((item) => item.fact)
 }
@@ -565,6 +574,8 @@ export function createMemoryService({ ctx, config, log, dir }) {
     const consolidated = Number(handle.prepare('SELECT COUNT(*) AS c FROM memory_turns WHERE consolidated <> 0').get()?.c) || 0
     const archived = Number(handle.prepare('SELECT COUNT(*) AS c FROM memory_turns WHERE archived <> 0').get()?.c) || 0
     const archives = Number(handle.prepare('SELECT COUNT(*) AS c FROM memory_archives').get()?.c) || 0
+    // v2.3.1：对象档案计数（reset 后应为 0；/brain patient 也据此判断是否为空）。
+    const entities = Number(handle.prepare('SELECT COUNT(*) AS c FROM entities').get()?.c) || 0
     return {
       turns,
       systemTurns,
@@ -578,13 +589,37 @@ export function createMemoryService({ ctx, config, log, dir }) {
       consolidated,
       archived,
       archives,
+      entities,
       lastConsolidateAt: getMetaValue(handle, 'memory.last_consolidate_at') ?? null,
     }
   }
 
-  /** 写入 brain.md 镜像（从 DB 读取）。 */
-  function writeMarkdown() {
-    if (!config.writeMarkdown) return
+  /** brain.md 写盘节流：默认 2s 内最多一次（`force` 可绕过，见 writeMarkdown）。 */
+  const MARKDOWN_THROTTLE_MS = 2000
+  let markdownLastWriteAt = 0
+  let markdownDirty = false
+  let markdownTimer = null
+
+  /** 写入 brain.md 镜像（从 DB 读取；默认节流，`force` 时立即写）。 */
+  function writeMarkdown(force = false) {
+    if (!config.writeMarkdown || handle === undefined) return
+    const nowMs = Date.now()
+    if (!force && nowMs - markdownLastWriteAt < MARKDOWN_THROTTLE_MS) {
+      // 节流窗口内：只记脏标记，到点再补写一次（避免每轮同步全量重写阻塞采集回调）。
+      markdownDirty = true
+      if (markdownTimer === null) {
+        markdownTimer = setTimeout(() => {
+          markdownTimer = null
+          if (!markdownDirty) return
+          markdownDirty = false
+          writeMarkdown(true)
+        }, Math.max(0, MARKDOWN_THROTTLE_MS - (Date.now() - markdownLastWriteAt)))
+        markdownTimer.unref?.()
+      }
+      return
+    }
+    markdownLastWriteAt = nowMs
+    markdownDirty = false
     try {
       const kindLabel = {
         profile: '身份',
@@ -652,7 +687,11 @@ export function createMemoryService({ ctx, config, log, dir }) {
         lines.push(`  - 助手：${oneLine(turn.assistant, 400)}`)
       }
       lines.push('')
-      fs.writeFileSync(markdownFile, lines.join('\n'), 'utf8')
+      // v2.3.1：原子写——先写同目录 .tmp 再 rename，崩溃/断电不会留下半截 brain.md。
+      fs.mkdirSync(path.dirname(markdownFile), { recursive: true })
+      const tmpFile = `${markdownFile}.tmp`
+      fs.writeFileSync(tmpFile, lines.join('\n'), 'utf8')
+      fs.renameSync(tmpFile, markdownFile)
     } catch (error) {
       log('markdown-failed', { message: error?.message ?? String(error) })
     }
@@ -716,13 +755,28 @@ export function createMemoryService({ ctx, config, log, dir }) {
           .run(Math.min(0.95, 0.3 + totalTurns * 0.01), entry.at, relation.id)
       }
 
-      // 原文轮次裁剪（保留最近 maxTurns 条）。
-      const overflow = Number(handle.prepare('SELECT COUNT(*) AS c FROM memory_turns').get()?.c) - config.maxTurns
-      if (overflow > 0) {
-        const result = handle
-          .prepare('DELETE FROM memory_turns WHERE rowid IN (SELECT rowid FROM memory_turns ORDER BY rowid ASC LIMIT ?)')
-          .run(overflow)
-        evicted = Number(result.changes) || 0
+      // 原文轮次裁剪（v2.3.1：**按会话**，只裁「未归档且未消化」的原文）。
+      // 已归档 / 已后台消化的行永不因上限被删（宁可留，也不丢原文；episode/archive 的
+      // turn_ids 指针因此不会悬空）。sessionId 为空时跳过裁剪。
+      if (entry.sessionId !== null) {
+        const pending = Number(
+          handle
+            .prepare(
+              'SELECT COUNT(*) AS c FROM memory_turns WHERE session_id = ? AND consolidated = 0 AND archived = 0',
+            )
+            .get(entry.sessionId)?.c,
+        ) || 0
+        const overflow = pending - config.maxTurns
+        if (overflow > 0) {
+          const result = handle
+            .prepare(
+              `DELETE FROM memory_turns WHERE id IN (
+                 SELECT id FROM memory_turns WHERE session_id = ? AND consolidated = 0 AND archived = 0
+                 ORDER BY rowid ASC LIMIT ?)`,
+            )
+            .run(entry.sessionId, overflow)
+          evicted = Number(result.changes) || 0
+        }
       }
     })
     if (inserted > 0) {
@@ -790,14 +844,16 @@ export function createMemoryService({ ctx, config, log, dir }) {
       }))
   }
 
-  /** 插入一条事实（不做相似度合并，调用方负责判断）。 */
-  function insertFactRow(fact) {    const norm = normalizeFactText(fact.text)
-    handle
+  /** 插入一条事实（不做相似度合并，调用方负责判断）；返回是否真的插入（UNIQUE 忽略时 false）。 */
+  function insertFactRow(fact) {
+    const norm = normalizeFactText(fact.text)
+    const result = handle
       .prepare(
         `INSERT OR IGNORE INTO memory_facts(id, side, text, norm, kind, weight, hits, created_at, last_seen_at)
          VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(fact.id, fact.side, fact.text, norm, fact.kind, fact.weight, fact.hits, fact.createdAt, fact.lastSeenAt)
+    return (Number(result.changes) || 0) > 0
   }
 
   /** 一侧全部事实（DB 行 → 服务对象）。 */
@@ -828,11 +884,15 @@ export function createMemoryService({ ctx, config, log, dir }) {
     const rows = facts(side)
     const now = new Date().toISOString()
     for (const item of incoming) {
-      const text = trimFactText(item.text, config.maxFactChars)
-      if (text.length === 0) continue
+      // v2.3.1：相似度用**未截断原文**比较，先判断是不是同一条，再决定入库写截断文本；
+      // 否则两条前缀很长、结论不同的长事实会被截成同一段而被误合并。
+      const raw = String(item?.text ?? '').replace(/\s+/gu, ' ').trim()
+      if (raw.length === 0 || normalizeFactText(raw).length === 0) continue
       const kind = allowed.includes(item.kind) ? item.kind : 'other'
       const weight = clamp01(item.weight ?? KIND_WEIGHT[kind], KIND_WEIGHT[kind])
-      const match = rows.find((row) => factSimilarity(row.text, text) >= 0.8)
+      const text = trimFactText(raw, config.maxFactChars)
+      if (text.length === 0) continue
+      const match = rows.find((row) => factSimilarity(row.text, raw) >= 0.8)
       if (match !== undefined) {
         const nextWeight = Math.min(1, (Number(match.weight) || 0.5) + 0.04)
         const nextHits = (Number(match.hits) || 1) + 1
@@ -854,7 +914,20 @@ export function createMemoryService({ ctx, config, log, dir }) {
         lastSeenAt: now,
         hits: 1,
       }
-      insertFactRow(fact)
+      if (!insertFactRow(fact)) {
+        // UNIQUE(side, norm) 忽略：库里已有归一化相同的一条，按「合并」计（不动文本、hits + 1），
+        // 不计入 added —— 避免日志和实际库不一致。
+        const existing = handle
+          .prepare('SELECT * FROM memory_facts WHERE side = ? AND norm = ?')
+          .get(side, normalizeFactText(text))
+        if (existing !== undefined) {
+          handle
+            .prepare('UPDATE memory_facts SET hits = hits + 1, weight = ?, last_seen_at = ? WHERE id = ?')
+            .run(Math.min(1, (Number(existing.weight) || 0.5) + 0.04), now, existing.id)
+          merged += 1
+        }
+        continue
+      }
       rows.push(fact)
       added += 1
     }
@@ -885,7 +958,8 @@ export function createMemoryService({ ctx, config, log, dir }) {
     const result = mergeIntoDb(side, [{ ...input, text }])
     const userName = extractUserName(text)
     if (side === 'user' && userName) setMeta(handle, 'profile.user_name', userName)
-    writeMarkdown()
+    // 手工改事实：镜像立即落盘（不受 2s 节流影响）。
+    writeMarkdown(true)
     log('fact-upsert', { side, added: result.added, merged: result.merged, total: facts(side).length })
     const after = facts(side)
     const addedFact = after.find((fact) => !before.has(fact.id))
@@ -898,7 +972,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
     for (const side of FACT_SIDES) {
       const result = handle.prepare('DELETE FROM memory_facts WHERE id = ? AND side = ?').run(id, side)
       if ((Number(result.changes) || 0) > 0) {
-        writeMarkdown()
+        writeMarkdown(true)
         log('fact-remove', { side, id })
         return true
       }
@@ -1467,7 +1541,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
   }
 
   /** 规则抽取 + 可选 LLM 补充并写入 DB。 */
-  function applyFacts(userTexts, selfTexts, llmFacts) {
+  function applyFacts(userTexts, selfTexts, llmFacts, options = {}) {
     let userResult = { added: 0, merged: 0, evicted: 0 }
     let selfResult = { added: 0, merged: 0, evicted: 0 }
     handle.transaction(() => {
@@ -1481,7 +1555,10 @@ export function createMemoryService({ ctx, config, log, dir }) {
         const userName = extractUserName(text)
         if (userName) setMeta(handle, 'profile.user_name', userName)
       }
-      setMeta(handle, 'memory.last_extract_rowid', maxTurnRowid())
+      // 水位：优先用调用方在 await 之前记下的值（见 runFactExtraction），
+      // 否则 LLM 期间新到的轮次会被一并标成"已抽取"，永远抽不到。
+      const watermark = Number.isFinite(options.watermark) ? options.watermark : maxTurnRowid()
+      setMeta(handle, 'memory.last_extract_rowid', watermark)
     })
     writeMarkdown()
     log('fact-extract', {
@@ -1501,6 +1578,8 @@ export function createMemoryService({ ctx, config, log, dir }) {
       if (count <= 0) return
       const recent = recentTurns(count).filter((turn) => !isNoiseTurn(turn) && turn.origin !== 'system')
       if (recent.length === 0) return
+      // v2.3.1：水位在 await 之前取——LLM 调用期间新到的轮次留到下一轮处理。
+      const watermark = maxTurnRowid()
       let llmFacts
       if (config.factExtractMode === 'llm' && ctx !== undefined) {
         try {
@@ -1532,6 +1611,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
         recent.map((turn) => turn.user),
         recent.map((turn) => turn.assistant),
         llmFacts,
+        { watermark },
       )
     } finally {
       extracting = false
@@ -1547,6 +1627,8 @@ export function createMemoryService({ ctx, config, log, dir }) {
       const turns = recentTurns(Math.min(config.summaryThreshold, 60)).filter(
         (turn) => !isNoiseTurn(turn) && turn.origin !== 'system',
       )
+      // v2.3.1：水位在 await 之前取（原因同 runFactExtraction）。
+      const watermark = maxTurnRowid()
       const previous = summaries()
       const route = resolveRoute(ctx, {})
       const output = await completeText(ctx, {
@@ -1579,7 +1661,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
       if (!parsed) return
       if (parsed.user.length > 0) setSummary('user', parsed.user)
       if (parsed.self.length > 0) setSummary('self', parsed.self)
-      setMeta(handle, 'memory.last_summary_rowid', maxTurnRowid())
+      setMeta(handle, 'memory.last_summary_rowid', watermark)
       log('summary-updated', { user: parsed.user.length, self: parsed.self.length })
     } catch (error) {
       log('summary-failed', { message: error?.message ?? String(error) })
@@ -1645,7 +1727,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
     }
   }
 
-  /** 重置（默认不备份 DB；删除三张记忆表与采集状态）。 */
+  /** 重置（默认先 VACUUM INTO 备份；删除全部记忆域表：原文/事实/摘要/情节/事件/实体/归档/角色/召回学习/采集状态）。 */
   function reset(options = {}) {
     const backups = []
     if (options.backup !== false) {
@@ -1663,12 +1745,30 @@ export function createMemoryService({ ctx, config, log, dir }) {
       handle.db.exec('DELETE FROM memory_summaries')
       handle.db.exec('DELETE FROM memory_episodes')
       handle.db.exec('DELETE FROM memory_events')
+      // v2.3.1：实体档案 / 归档记录 / 表意识槽位 / 角色定义也是"记忆"，reset 必须一起忘掉。
+      handle.db.exec('DELETE FROM entities')
+      handle.db.exec('DELETE FROM entity_facts')
+      handle.db.exec('DELETE FROM entity_turns')
+      handle.db.exec('DELETE FROM characters')
+      handle.db.exec('DELETE FROM character_versions')
+      handle.db.exec('DELETE FROM memory_archives')
+      handle.db.exec('DELETE FROM wm_state')
+      // v2.3.1：召回自学习数据同样清空（learning.reset 会重建特征权重初始行）。
+      handle.db.exec('DELETE FROM recall_item_stats')
+      handle.db.exec('DELETE FROM recall_term_weights')
+      handle.db.exec('DELETE FROM recall_misses')
+      handle.db.exec('DELETE FROM recall_feature_weights')
       handle.prepare('DELETE FROM collector_state WHERE layer = ?').run('memory')
       handle.prepare('DELETE FROM collector_pending WHERE layer = ?').run('memory')
       handle.prepare("DELETE FROM meta WHERE key LIKE 'memory.%' OR key = 'profile.user_name'").run()
     })
     learning?.reset()
-    writeMarkdown()
+    // 特征权重行删掉后立刻补回初始值，避免读取侧长期走兜底。
+    seedRecallFeatures(handle.db)
+    // 实体/角色服务是懒创建的：清表后丢掉缓存实例，下次读会重新建。
+    entities = null
+    characters = null
+    writeMarkdown(true)
     log('memory-reset', { backups: backups.length })
     return { backups }
   }
@@ -1681,9 +1781,21 @@ export function createMemoryService({ ctx, config, log, dir }) {
     init,
     close() {
       closed = true
+      // 节流里可能还有一次没写的 brain.md：先落盘再关库。
+      if (markdownTimer !== null) {
+        clearTimeout(markdownTimer)
+        markdownTimer = null
+      }
       characters = null
       entities = null
-      if (handle !== undefined) handle.release()
+      if (handle !== undefined) {
+        try {
+          if (markdownDirty) writeMarkdown(true)
+        } catch {
+          /* 卸载时写盘失败忽略 */
+        }
+        handle.release()
+      }
       handle = undefined
     },
     rememberTurn,

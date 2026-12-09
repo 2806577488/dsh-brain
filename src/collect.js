@@ -74,7 +74,11 @@ function matchesPattern(value, pattern) {
 export function sessionIncluded(session, config) {
   const header = session?.header ?? {}
   const id = String(session?.id ?? header.id ?? '')
-  if (header.origin === 'subagent' || header.parentSession !== undefined || Number(header.delegationDepth) > 0) {
+  if (
+    header.origin === 'subagent' ||
+    (header.parentSession !== undefined && header.parentSession !== null) ||
+    Number(header.delegationDepth) > 0
+  ) {
     return config.collectSubagents ? { include: true, reason: 'subagent-allowed' } : { include: false, reason: 'subagent' }
   }
   if (Array.isArray(config.includeSessions) && config.includeSessions.length > 0) {
@@ -185,11 +189,29 @@ export function createCollector({ ctx, config, log, onTurn, onSystemEvent, getLa
     return undefined
   }
 
-  /** 记住待配对用户消息并落库。 */
-  function rememberPending(sessionId, text, seq) {
-    pending.set(sessionId, { text, seq })
+  /**
+   * 记住待配对用户消息并落库。
+   *
+   * 连发两条用户消息（助手还没回复）时**追加**而不是覆盖：旧实现直接覆盖，
+   * 前一条人类消息会静默丢失。合并后的总长受 `maxTextChars` 限制，
+   * 超限时从头部截掉旧内容（最新一句优先），并落一条 `pending-appended` 诊断日志。
+   */
+  function rememberPending(sessionId, event, text, seq) {
+    const existing = pendingOf(sessionId)
+    let merged = text
+    if (existing !== undefined && typeof existing.text === 'string' && existing.text.length > 0) {
+      const limit = Number(config?.maxTextChars) > 0 ? Number(config.maxTextChars) : 0
+      const joined = `${existing.text}\n${text}`
+      merged = limit > 0 && joined.length > limit ? joined.slice(joined.length - limit) : joined
+      logSkip(sessionId, event, 'pending-appended', {
+        appended: text.length,
+        merged: merged.length,
+        dropped: joined.length - merged.length,
+      })
+    }
+    pending.set(sessionId, { text: merged, seq })
     try {
-      setPending?.(sessionId, { text, seq, at: new Date().toISOString() })
+      setPending?.(sessionId, { text: merged, seq, at: new Date().toISOString() })
     } catch (error) {
       log('collect-pending-failed', { sessionId, message: error?.message ?? String(error) })
     }
@@ -238,9 +260,10 @@ export function createCollector({ ctx, config, log, onTurn, onSystemEvent, getLa
         const rawText = extractMessageText(message)
         const length = rawText.length
         const role = classifyMessage(message, config)
-        // v2.1.0 角色隔离：role 判定为 system，或“用户 role”但文本是运行时注入块，
-        // 都不进 user 侧；只在 includeSystemEvents 时落 memory_events。
-        const system = role === 'system' || (role === 'user' && looksSynthetic(rawText))
+        // 角色隔离：只有「真人用户」且不是运行时注入块才算 user 侧；
+        // assistant / system / developer / 子代理消息一律进系统事件分支，
+        // 绝不进 user 侧（旧实现只排除 'system'，被判成 assistant 的消息会被当成用户原话入库）。
+        const system = role !== 'user' || looksSynthetic(rawText)
         if (system) {
           recordSystemEvent(sessionId, event, 'system', rawText, {
             sourceKind: message?.source?.kind ?? null,
@@ -250,6 +273,7 @@ export function createCollector({ ctx, config, log, onTurn, onSystemEvent, getLa
           logSkip(sessionId, event, role === 'assistant' ? 'assistant-on-user-event' : 'system-source', {
             length,
             sourceKind: message?.source?.kind ?? null,
+            classifiedRole: role,
           })
           return
         }
@@ -259,7 +283,7 @@ export function createCollector({ ctx, config, log, onTurn, onSystemEvent, getLa
           return
         }
         // 人类消息：无条件记为待配对并推进水位（即使这一轮助手回复迟/丢失，也不丢用户消息）。
-        rememberPending(sessionId, text, event.seq)
+        rememberPending(sessionId, event, text, event.seq)
         highWater.set(sessionId, event.seq)
         try {
           setLastSeq?.(sessionId, event.seq)

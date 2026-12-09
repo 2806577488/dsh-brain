@@ -4,12 +4,16 @@
  * 归一化 config → 创建双向记忆服务 → 挂成 `brainMemory` → 订阅 `session/event`
  * 自动采集（用户消息 + 助手回复配对成轮）→ 记忆层自行低频做事实抽取 / 滚动摘要
  * （异步、失败静默，绝不阻塞 DSH）。
+ *
+ * v2.3.1：`enabled: false` 时真正什么都不做（不建库、不迁移、不 provide、不订阅）；
+ * 兼容入口与 bundle 行同时挂载时不会重复 provide。
  */
 
 import { createCollector } from '../collect.js'
 import { normalizeMemoryConfig } from '../config.js'
 import { createMemoryService } from '../memory.js'
 import { createLayerLog, resolveDataDir } from '../store.js'
+import { provideLayer, serviceExists } from './util.js'
 
 /** Loader 行 id 里的插件名。 */
 export const name = 'dsh-memory'
@@ -28,6 +32,15 @@ export function apply(ctx, rawConfig) {
   const log = createLayerLog(dir, 'memory')
   for (const warning of warnings) log('config-warning', { warning })
 
+  if (!config.enabled) {
+    log('layer-disabled', { layer: 'memory' })
+    return
+  }
+  if (serviceExists(ctx, 'brainMemory')) {
+    log('service-exists', { service: 'brainMemory' })
+    return
+  }
+
   const service = createMemoryService({ ctx, config, log, dir })
   try {
     service.init()
@@ -35,45 +48,46 @@ export function apply(ctx, rawConfig) {
     log('init-failed', { message: error?.message ?? String(error) })
   }
 
-  ctx.provide('brainMemory', service)
-
-  if (config.enabled) {
-    const collector = createCollector({
-      ctx,
-      config,
-      log,
-      getLastSeq: (sessionId) => service.getLastSeq(sessionId),
-      setLastSeq: (sessionId, seq) => service.setLastSeq(sessionId, seq),
-      getPending: (sessionId) => service.getPending(sessionId),
-      setPending: (sessionId, pending) => service.setPending(sessionId, pending),
-      clearPending: (sessionId) => service.clearPending(sessionId),
-      onSystemEvent: (event) => service.rememberEvent(event),
-      onTurn: (turn) => {
-        service.rememberTurn(turn)
-        if (service.dueForFacts()) {
-          service.runFactExtraction().catch((error) => {
-            try {
-              log('fact-extract-failed', { message: error?.message ?? String(error) })
-            } catch {
-              /* 静默 */
-            }
-          })
-        }
-        if (service.dueForSummary()) {
-          service.runSummary().catch((error) => {
-            try {
-              log('summary-failed', { message: error?.message ?? String(error) })
-            } catch {
-              /* 静默 */
-            }
-          })
-        }
-      },
-    })
-    service.setCollectorStats(() => collector.stats())
-    collector.subscribe()
-    ctx.effect(() => () => collector.dispose())
+  if (!provideLayer(ctx, 'brainMemory', service, log)) {
+    service.close()
+    return
   }
+
+  const collector = createCollector({
+    ctx,
+    config,
+    log,
+    getLastSeq: (sessionId) => service.getLastSeq(sessionId),
+    setLastSeq: (sessionId, seq) => service.setLastSeq(sessionId, seq),
+    getPending: (sessionId) => service.getPending(sessionId),
+    setPending: (sessionId, pending) => service.setPending(sessionId, pending),
+    clearPending: (sessionId) => service.clearPending(sessionId),
+    onSystemEvent: (event) => service.rememberEvent(event),
+    onTurn: (turn) => {
+      service.rememberTurn(turn)
+      if (service.dueForFacts()) {
+        service.runFactExtraction().catch((error) => {
+          try {
+            log('fact-extract-failed', { message: error?.message ?? String(error) })
+          } catch {
+            /* 静默 */
+          }
+        })
+      }
+      if (service.dueForSummary()) {
+        service.runSummary().catch((error) => {
+          try {
+            log('summary-failed', { message: error?.message ?? String(error) })
+          } catch {
+            /* 静默 */
+          }
+        })
+      }
+    },
+  })
+  service.setCollectorStats(() => collector.stats())
+  collector.subscribe()
+  ctx.effect(() => () => collector.dispose())
 
   ctx.effect(() => () => service.close())
 
@@ -98,4 +112,3 @@ export function apply(ctx, rawConfig) {
     },
   })
 }
-

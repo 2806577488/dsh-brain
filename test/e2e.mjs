@@ -17,6 +17,7 @@ import * as memoryPlugin from '../src/plugins/memory.js'
 import * as moodPlugin from '../src/plugins/mood.js'
 import * as personaPlugin from '../src/plugins/persona.js'
 import * as contextPlugin from '../src/plugins/context.js'
+import { closeAllDatabases } from '../src/db.js'
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const results = []
@@ -124,6 +125,16 @@ function createFakeCtx() {
     inject(deps, callback) {
       const names = Array.isArray(deps) ? deps : Object.keys(deps)
       if (names.every((name) => ctx.get(name) !== undefined)) callback(ctx)
+    },
+    /** v2.3.1：收尾时按注册逆序注销，避免 SQLite 句柄没关就 rm 临时目录（Windows 上会 EPERM）。 */
+    disposeAll() {
+      for (const dispose of disposers.splice(0).reverse()) {
+        try {
+          dispose()
+        } catch {
+          /* 注销失败不影响收尾 */
+        }
+      }
     },
     services,
     sections,
@@ -237,6 +248,9 @@ check('模型确实被调过角色与实体抽取', calls.includes('character') 
 // ---- 收尾 -------------------------------------------------------------------
 const failed = results.filter((item) => !item.ok)
 console.log(`\n=== ${results.length - failed.length}/${results.length} passed ===`)
+ctx.disposeAll()
+closeAllDatabases()
+await wait(100)
 fs.rmSync(dir, { recursive: true, force: true })
 if (failed.length > 0) {
   console.log('FAILED: ' + JSON.stringify(failed.map((item) => item.name)))
