@@ -10,6 +10,7 @@
  */
 
 import { DEFAULT_CONSOLIDATE_CONFIG } from './consolidator.js'
+import { FELT_THRESHOLDS, normalizeFeltThresholds } from './felt.js'
 import { DEFAULT_ROLE_SECTION_ORDER, EMPTY_ROLE, normalizeRoleConfig } from './role.js'
 import { booleanOr, clamp, integerOr, numberOr, stringOr } from './store.js'
 
@@ -198,7 +199,9 @@ export const DEFAULT_CONTEXT_CONFIG = Object.freeze({
    * v2.3.7（P1 前置）：记忆召回排序用哪套分。
    *   - `legacy`：完全走旧三套打分器（不计算 access）；
    *   - `shadow`（默认）：**排序仍用旧分**，只额外算 access 并写 `access-shadow` 日志；
+   *   - `auto`（v2.3.8）：仍从 shadow 开始，满足自动切换判据后按会话转 `active`（可回退）；
    *   - `active`：用 access 分数替换旧排序（配额仍按 v0.7 §5.3），可随时回退 `shadow`/`legacy`。
+   * 自动切换判据见 `docs/DESIGN-access-shadow.md` §5 与 `/brain access`。
    */
   accessScoring: 'shadow',
   /**
@@ -206,6 +209,11 @@ export const DEFAULT_CONTEXT_CONFIG = Object.freeze({
    * **默认 false（opt-in）**：关闭时零注入、零写表，行为与上一版完全一致。
    */
   feltEnabled: false,
+  /**
+   * v2.3.8：felt 投影阈值（**默认值 = v2.3.7 行为**；非法值回落默认）。
+   * 只有 `feltEnabled:true` 时才生效；键含义见 `src/felt.js` 的 `FELT_THRESHOLDS`。
+   */
+  feltThresholds: Object.freeze({ ...FELT_THRESHOLDS }),
   /** 诊断：每次 sectionText() 被调用时写 section-text 日志（默认关）。 */
   debugSection: false,
   /** 后台消化相关（详见 consolidator.js 的 DEFAULT_CONSOLIDATE_CONFIG）。 */
@@ -430,10 +438,17 @@ export function normalizeContextConfig(raw) {
         ? String(input.entityExtractMode).trim()
         : DEFAULT_CONTEXT_CONFIG.entityExtractMode,
       commandEnabled: booleanOr(input.commandEnabled, DEFAULT_CONTEXT_CONFIG.commandEnabled),
-      accessScoring: ['legacy', 'shadow', 'active'].includes(String(input.accessScoring ?? '').trim())
+      accessScoring: ['legacy', 'shadow', 'auto', 'active'].includes(String(input.accessScoring ?? '').trim())
         ? String(input.accessScoring).trim()
         : DEFAULT_CONTEXT_CONFIG.accessScoring,
       feltEnabled: booleanOr(input.feltEnabled, DEFAULT_CONTEXT_CONFIG.feltEnabled),
+      // v2.3.8：felt 阈值可配置（逐项 clamp；非法/缺省回落默认 → 默认输出与 v2.3.7 相同）。
+      feltThresholds: Object.freeze(
+        normalizeFeltThresholds(
+          input.feltThresholds !== null && typeof input.feltThresholds === 'object' ? input.feltThresholds : {},
+          DEFAULT_CONTEXT_CONFIG.feltThresholds,
+        ),
+      ),
       debugSection: booleanOr(input.debugSection, DEFAULT_CONTEXT_CONFIG.debugSection),
       consolidateEnabled: booleanOr(input.consolidateEnabled, DEFAULT_CONTEXT_CONFIG.consolidateEnabled),
       consolidateEveryTurns: integerOr(

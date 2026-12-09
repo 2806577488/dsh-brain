@@ -13,6 +13,20 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v2.3.8：access 自动切换判据 + felt 语义回归（schema 不变、默认行为不变）
+
+- **access 四态**：`accessScoring: 'legacy' | 'shadow' | 'auto' | 'active'`（默认仍是 **`shadow`**）。
+  新增 `auto`：先按 shadow 只量不切，等 shadow 统计达标后**按会话**自动转 `active`（可回退）。
+- **切换判据（写进 `/brain access` 与 DESIGN-access-shadow §5）**：每类型（episode/fact/turn；
+  配额为 0 的类型豁免）样本 ≥200 **或** 轮 ≥20、`overlapRate ≥0.85`、`top1Same ≥0.90`、无 error；
+  统计存 `meta`（`access.shadow.stats`，有上限/幂等），不新增表、**schema 仍是 13**。
+- **可回退**：`/brain access reset` 清空统计回到观察期；或把 `accessScoring` 改回 `shadow`/`legacy`。
+- **felt 语义回归**：投影阈值可配置（`feltThresholds`，5 个键，**默认 = v2.3.7 行为**；非法值回落默认），
+  `projectFelt/feltForTurn` 支持可选 `thresholds`；episode 的 felt 快照带 `felt_v`（阈值版本，可回放）。
+  `feltEnabled` 仍默认 **false**（opt-in），默认零注入零写表。
+- 迁移见 [docs/MIGRATION-v2.3.8.md](docs/MIGRATION-v2.3.8.md)，测试
+  `test/access-auto.test.mjs` 与 `test/felt-regression.test.mjs`。
+
 ## v2.3.7：边界清理 + access shadow + 即时体验 felt（本版重点）
 
 - **删除 `narrative` 列（schema 12）**：按 App/文游边界，叙事是可选插件的事，brain 不再保留标记列
@@ -308,9 +322,12 @@ v2.3.1 用"相关性下限"缓解了串味，但 `memory_facts` 只有 `side`（
   另有 `brain.md` 镜像（原子写 + 2s 节流）与 `brain.log` 日志。
   旧 v1.0.0 JSON 会在首次打开时自动导入并改名 `*.imported-<ts>`。
 - **检索排序分**：`accessScoring`（默认 `shadow` = 只算 access 并写 `access-shadow` 日志、排序仍用旧分；
-  `active` = 用 access 换排序；`legacy` = 完全用旧分）。
+  `auto` = 判据达标后按会话自动切 active；`active` = 用 access 换排序；`legacy` = 完全用旧分）。
+  判据与回退见 `/brain access`。
 - **即时体验**：`feltEnabled`（默认 false）；开启后注入「【即时】当前感受：…（只说这些，不新增情绪词）」，
-  稀疏标签存 `experience`，episode 存 felt 快照。
+  稀疏标签存 `experience`，episode 存 felt 快照。felt 投影阈值可手调：
+  `feltThresholds: { uncertain: 0.5, curiosityEnergy: 0.5, tiredEnergy: 0.3, tiredTurns: 10, calmValence: 0.15 }`
+  （默认 = 现行为；非法值回落默认；快照里的 `felt_v` 记录当时用的阈值版本）。
 - **核查工具**：`node tools/brain-db.mjs stats|turns|facts|mood|persona|learn|sql`；
   `node tools/verify-learning.mjs`（临时库 + 合成 user 事件，一键复现 used/ignored、权重上浮、
   miss、分数上升与 echo 回落）；`node tools/session-surface.mjs <session.v4.jsonl.zstd>`
@@ -319,7 +336,7 @@ v2.3.1 用"相关性下限"缓解了串味，但 `memory_facts` 只有 `side`（
   （按关键词列原文）、`/brain recall <关键词>`（召回打分 + 学习词倍率）、`/brain learn`
   （召回学习命中率/top 词/miss/特征权重）、`/brain mood`、`/brain persona`、
   `/brain character [set <id>]`、`/brain user [set …]`、
-  `/brain competence [set <domain> <level>]`、
+  `/brain competence [set <domain> <level>]`、`/brain access [reset]`（access 自动切换观测/回退）、
   `/brain consolidate`（立即整理一次）、`/brain reset confirm`。
 - **诊断**：`collect-skip` / `collect-filtered` 日志默认开启（只记原因与长度，不记内容）；
   `debugSection: true` 可让注入文本每次组装时打 `section-text` 日志，并额外写 `recall-explain`
@@ -332,14 +349,16 @@ v2.3.1 用"相关性下限"缓解了串味，但 `memory_facts` 只有 `side`（
 [docs/MIGRATION-v2.3.4.md](docs/MIGRATION-v2.3.4.md) /
 [docs/MIGRATION-v2.3.5.md](docs/MIGRATION-v2.3.5.md) /
 [docs/MIGRATION-v2.3.6.md](docs/MIGRATION-v2.3.6.md) /
-[docs/MIGRATION-v2.3.7.md](docs/MIGRATION-v2.3.7.md)**；
+[docs/MIGRATION-v2.3.7.md](docs/MIGRATION-v2.3.7.md) /
+[docs/MIGRATION-v2.3.8.md](docs/MIGRATION-v2.3.8.md)**；
 **文游（角色扮演/叙事）不属于本包**：边界见
 [docs/DESIGN-wenyou-boundary.md](docs/DESIGN-wenyou-boundary.md)，引擎在独立仓库
 `https://github.com/2806577488/dsh-story`；
 离线自测见 [test/README.md](test/README.md)（含 v2.3.1 回归 `test/fixes.test.mjs`、
 v2.3.2 回归 `test/scope.test.mjs`、v2.3.4 回归 `test/confidence.test.mjs`、
 v2.3.5 回归 `test/isolation.test.mjs`、v2.3.6 回归 `test/competence.test.mjs`、
-v2.3.7 回归 `test/access-shadow.test.mjs` 与 `test/felt.test.mjs`）。
+v2.3.7 回归 `test/access-shadow.test.mjs` 与 `test/felt.test.mjs`、
+v2.3.8 回归 `test/access-auto.test.mjs` 与 `test/felt-regression.test.mjs`）。
 
 ```powershell
 # 从本地目录安装（Plugin Manager 的 Plugins > Add plugin 也可以）

@@ -1,4 +1,16 @@
-# DSH 助手大脑（@shenyue/dsh-brain v2.3.7）
+# DSH 助手大脑（@shenyue/dsh-brain v2.3.8）
+
+v2.3.8 是两件事（**schema 13 不变、默认行为不变**）：
+
+1. **access 自动切换判据（`accessScoring: 'auto'`）**：先按 `shadow` 只量不切，把每类型
+   （episode/fact/turn）的 shadow 统计（轮数/样本/overlapRate/top1Same/wouldDrop）存 `meta` 的
+   `access.shadow.stats`；每类型满足「样本 ≥200 或 轮 ≥20」且 overlapRate ≥0.85、top1Same ≥0.90、
+   无 error 后，按会话切 `active`（写 `access-auto-switched`），`/brain access` 可看状态、
+   `/brain access reset` 可回退观察期。默认仍是 `shadow`，**不会自动切**。
+2. **felt 语义回归与阈值可配置**：`config.feltThresholds`（5 个键，默认 = v2.3.7 行为；非法值回落默认），
+   `projectFelt/feltForTurn` 接受可选 `thresholds`；episode felt 快照带阈值版本 `felt_v` 便于回放；
+   新增 `test/felt-regression.test.mjs` 覆盖顺序/上限/冲突/平静/全部阈值边界/幂等/空值/开关。
+   `feltEnabled` 仍默认 **false**（opt-in）。
 
 v2.3.7 是三件事（schema 11 → 12 → 13）：
 
@@ -6,7 +18,8 @@ v2.3.7 是三件事（schema 11 → 12 → 13）：
    `session_character.narrative_level` 迁移删除（`ALTER TABLE … DROP COLUMN`，数据/索引/约束保留；
    幂等、事务、失败不阻塞打开）；代码不再写/不再按它过滤，`narrativeOf/setNarrative` 与
    `/brain narrative` 命令移除。**叙事语义归 App 侧文游插件**，brain 不再保留该标记。
-2. **access shadow 接线**（schema 不变）：`accessScoring: legacy|shadow|active`（默认 `shadow`）。
+2. **access shadow 接线**（schema 不变）：`accessScoring: legacy|shadow|active`（默认 `shadow`；v2.3.8 扩为
+   `legacy|shadow|auto|active`，见顶部 v2.3.8 段）。
    `shadow` 只对**已选中的** episodes/facts/turns 计算 access 分项并写 `access-shadow` 日志
    （含每项 access/旧分/曝光/ageDays + `compare`/`wouldDrop`），**注入内容、顺序、配额不变**；
    `active` 才用 access 替换旧排序（可回退）。曝光走只读接口 `recallExposure(ids)`。
@@ -191,6 +204,7 @@ surface 替换（`session.append(..., { surfaceOp:{op:'replace', startSeq, endSe
 | `markFactsInjected(ids)` / `observeFactFeedback(text)` | v2.3.4：记住本轮注入的事实 / 下一轮文本句首确认-否定时给它们计数 |
 | `characterOf(sessionId)` / `setCharacter(sessionId, id, {ownerId})` | v2.3.5：会话绑定的角色（默认 `self`）/ 显式切换（不动旧角色记忆；v2.3.7 起不再带叙事态） |
 | `recallExposure(ids)` | v2.3.7：只读曝光（`recall_item_stats.injected`）→ `{available, exposure}`；access shadow 用 |
+| `metaGet(key)` / `metaSet(key, value)` | v2.3.8：通用 meta 读写（best-effort）；access shadow 统计存 `access.shadow.stats`（JSON，有上限/幂等） |
 | `recordExperience({sessionId, turn, labels, at})` / `recentExperience(limit, {characterId})` | v2.3.7：即时体验稀疏标签（每轮 ≤2、按角色、同会话同 turn 幂等）/ 回看 |
 | `listUserProfile()` / `upsertUserProfile({field, value, ...})` / `userProfileForPrompt()` | v2.3.5：U 层（设备级用户档案；白名单字段；自动抽取**永不写**） |
 | `competenceOf(domain?)` / `competenceList()` / `setDeclaredLevel(domain, level)` / `explainCompetence(domain?)` | v2.3.6：能力档案 K（用户级；档位/证据/分项；`auto` 回证据档） |
@@ -251,34 +265,52 @@ surface 替换（`session.append(..., { surfaceOp:{op:'replace', startSeq, endSe
   `debugSection: true` 时 `recall-explain` 也带 `competence`（domain/level/tier/requiresConfirm/hardChecks）。
 - 本轮不做：`access`/配额/曝光惩罚/抑制/supersession（P1）、即时体验 X（P2）。
 
-**access shadow（v2.3.7，schema 不变）**：
+**access shadow / auto（v2.3.7 接线，v2.3.8 加自动切换判据；schema 不变）**：
 
-- 配置 `accessScoring: legacy | shadow | active`（默认 `shadow`）。只影响**检索排序**，不改注入段名、
+- 配置 `accessScoring: legacy | shadow | auto | active`（默认 `shadow`）。只影响**检索排序**，不改注入段名、
   子命令、服务签名或 schema。
 - `shadow`：对**已选中的** episodes/facts/turns 计算 access 分项
   （`rec=normalizeRec(exposure, ageDays, τ)`；rel/imp/goal/mood 由旧分项映射；
   `final = scoreAccess(parts) × exposurePenalty × learnedTerm`），写 `access-shadow` 日志：
-  `{mode, reordered:false, exposureAvailable, items[{id,kind,legacy,access,final,exposure,ageDays}],
+  `{mode, configuredMode, reordered:false, exposureAvailable, items[{id,kind,legacy,access,final,exposure,ageDays}],
   compare{episode,fact,turn,all}(overlap/jaccard/top1Same/overlapRate), wouldDrop{kind:[]}, quotas, ms}`。
   **不改注入内容/顺序/配额**。
+- `auto`（v2.3.8）：shadow 统计（`src/access-auto.js`，存 `meta` key `access.shadow.stats`，JSON version 2，
+  **有上限**：每类型轮/样本 ≤1000、错误 ≤1000，`normalizeShadowStats` 幂等）。判据：每类型
+  （配额为 0 的类型豁免）「样本 ≥200 或 轮 ≥20」+ overlapRate ≥0.85 + top1Same ≥0.90 + `errors === 0`；
+  达标后按会话切 `active` 并写 `access-auto-switched`（首轮只对当前会话生效）。`active` 下继续写
+  `access-shadow` compare 日志，但不再累积判据样本（避免换序后自我污染）。
 - 曝光：`brainMemory.recallExposure(ids)` 读 `recall_item_stats.injected`；拿不到时
   `exposureAvailable:false` 且按 `exposure=0` 计算（只对拍 τ 衰减，不能据此下切换结论）。
 - `active`：用 access 分数替换旧排序（配额上限仍是 `recallLimit/factLimit/turnRecallLimit`）；
-  改回 `shadow`/`legacy` 即回退（零数据成本）。
-- 纯函数与对拍工具：`src/access.js`、`tools/access-explain.mjs`、`test/access.test.mjs`（他方维护）；
-  接线回归 `test/access-shadow.test.mjs`。
+  改回 `shadow`/`legacy` 即回退（零数据成本）；`/brain access reset` 清空统计与切换态。
+- 纯函数与对拍工具：`src/access.js`、`src/access-auto.js`、`tools/access-explain.mjs`、
+  `test/access.test.mjs`；接线回归 `test/access-shadow.test.mjs`、`test/access-auto.test.mjs`。
 
-**即时体验 X / felt（v2.3.7，schema 13；默认关闭）**：
+**即时体验 X / felt（v2.3.7 落地，v2.3.8 阈值可配置；schema 13；默认关闭）**：
 
 - 配置 `feltEnabled`（默认 **false**）；开启后每轮注入一行
   `【即时】当前感受：<标签1>[/<标签2>]（只说这些，不新增情绪词；没把握就说没把握，别猜）`，
   `平静` 时写"（不描写情绪；…）"——**软约束**，插件没有输出后置 hook，不做硬改写。
+- v2.3.8：投影阈值可配置 `feltThresholds`（5 个键，默认 = 现行为；非法值回落默认、越界夹紧）：
+
+  | 键 | 默认 | 含义 |
+  |---|---|---|
+  | `uncertain` | 0.5 | conf 低于它 → 拿不准 |
+  | `curiosityEnergy` | 0.5 | 好奇所需最低 energy |
+  | `tiredEnergy` | 0.3 | energy 低于它 → 疲惫 |
+  | `tiredTurns` | 10 | 连续轮次超过它 → 疲惫 |
+  | `calmValence` | 0.15 | \|valence−0.5\| 小于它 → 平静（不描写情绪） |
+
+  手调示例：`feltThresholds: { tiredEnergy: 0.25, calmValence: 0.2 }`（只改想改的键）。
 - 7 标签固定判定顺序（拿不准 → 被顶 → 被认可 → 好奇 → 疲惫 → 平静 → 说不上来），
   每轮最多 2 个；`拿不准` 可叠加 `好奇`；相反信号并存 → 说不上来。
-- 落库：`experience` 每轮 ≤2 行（按角色；同会话同 turn 幂等）；episode 消化时存 `felt` JSON 快照。
+- 落库：`experience` 每轮 ≤2 行（按角色；同会话同 turn 幂等）；episode 消化时存 `felt` JSON 快照，
+  快照带 `felt_v`（阈值版本，如 `v1:u.50-c.50-t.30-r10-v.15`），用于以后回放/对比。
 - 元认知只保留已有两条（`conf<0.4` → "没把握"；`inferred` → "猜的"），**不新增 access 版**。
 - 开关关闭时零注入、零写表（与上一版完全一致）。
-- 设计见 `docs/DESIGN-mind-loop-v0.3.md` §6；测试 `test/felt.test.mjs`。felt 词表**不开放自定义**。
+- 设计见 `docs/DESIGN-mind-loop-v0.3.md` §6；测试 `test/felt.test.mjs`、`test/felt-regression.test.mjs`。
+  felt 词表**不开放自定义**。
 
 **置信度与来源（v2.3.4 P0a）**：
 
@@ -482,6 +514,7 @@ surface 替换（`session.append(..., { surfaceOp:{op:'replace', startSeq, endSe
 | `/brain character` | v2.3.5：当前会话绑定的角色；`set <id>` 显式切换（切角色=换一个人）；v2.3.7 起不再显示叙事态 |
 | `/brain user` | v2.3.5：列出 U 层（设备级用户档案）；`set <field> <value> [share=1\|0] [safety=1\|0]` 写入（白名单校验） |
 | `/brain competence` | v2.3.6：能力档案 K（用户级）—— 档位/证据 E/逐项分项 + 最近护栏评估；`set <domain> <novice\|practitioner\|expert\|auto>` 一键改档 |
+| `/brain access [reset]` | v2.3.8：access 自动切换观测（配置/生效模式、判据、各类型样本/overlap/top1Same/wouldDrop、ready 与原因）；`reset` 清空 shadow 统计与 auto 切换态（回退观察期） |
 | `/brain consolidate` | 立即对当前会话跑一次后台整理（不调 compaction、不改原文；失败给中文原因） |
 | `/brain reset confirm` | 重置三层（各自先备份 `*.bak-<ts>`）；缺 `confirm` 会拒绝；v2.3.5 起连会话角色绑定与 U 层一起清；v2.3.7 起能力/护栏日志/即时体验也清 |
 
@@ -542,8 +575,9 @@ surface 替换（`session.append(..., { surfaceOp:{op:'replace', startSeq, endSe
 | `includeUser` / `includeSelf` | `true` / `true` | 是否注入某一侧 |
 | `sectionOrder` | `100` | system prompt 排序位置 |
 | `commandEnabled` | `true` | 是否注册 `/brain` |
-| `accessScoring` | `shadow` | v2.3.7：`legacy` / `shadow`（只算 access + 写日志，排序不变）/ `active`（用 access 换排序；可回退） |
+| `accessScoring` | `shadow` | v2.3.7/v2.3.8：`legacy` / `shadow`（只算 access + 写日志，排序不变）/ `auto`（shadow 统计达标后按会话自动切 active，可回退）/ `active`（用 access 换排序；可回退） |
 | `feltEnabled` | `false` | v2.3.7：是否注入即时体验约束行（默认关；开启后写 `experience` + episode felt 快照） |
+| `feltThresholds` | `{uncertain:.5, curiosityEnergy:.5, tiredEnergy:.3, tiredTurns:10, calmValence:.15}` | v2.3.8：felt 投影阈值（默认 = 现行为；非法值回落默认、越界夹紧；episode 快照记 `felt_v`） |
 | `debugSection` | `false` | 诊断：每次 `sectionText()` 被调用时写 `section-text` 日志（长度/段数/三层是否取到/注入条数）；v2.3.4 起同时写 `recall-explain`（每条注入记忆的 id / kind / score / conf / sourceKind） |
 | `consolidateEnabled` | `true` | 是否启用后台消化 |
 | `consolidateEveryTurns` | `4` | 累计多少轮 `turn/end` 触发一次 |
@@ -606,7 +640,7 @@ surface 替换（`session.append(..., { surfaceOp:{op:'replace', startSeq, endSe
 
 | 表 | 作用 |
 |---|---|
-| `meta(key, value)` | schema 版本、创建时间、主人名、抽取/摘要水位线、上次整理时间、persona 更新时间等 |
+| `meta(key, value)` | schema 版本、创建时间、主人名、抽取/摘要水位线、上次整理时间、persona 更新时间、v2.3.8 的 `access.shadow.stats`（access auto 判据统计）等 |
 | `memory_turns(id, session_id, seq, at, user_text, assistant_text, mood, provider, model, consolidated, turn, archived, archive_id, character_id)` | 原文轮次（**无损**）；`consolidated`=已后台消化，`turn`=会话内 turn 号，`archived/archive_id`=已从 surface 换出；v2.3.5：`character_id`=所属角色（v2.3.7 起无 narrative 列） |
 | `memory_archives(id, session_id, at, start_seq, end_seq, turn_count, tokens_before, tokens_after, marker_seq, marker_message_id, turn_ids, status, created_at)` | 归档记录（v2.0.0）：哪段 surface 被换成标记、原文 turn_ids |
 | `memory_facts(id, side, text, norm, kind, weight, hits, created_at, last_seen_at, scope_kind, scope_id, source_session, source_kind, n_plus, n_minus, character_id)` | 双向事实；`UNIQUE(side, scope_kind, scope_id, norm)` 兜底去重（v2.3.2：同一句话在不同会话/对象各存一条）；v2.3.4：`source_kind ∈ user_said/inferred/tool_result/consolidated`，`n_plus/n_minus` 是用户确认/否定次数（`conf = (n_plus+1)/(n_plus+n_minus+2)`，不落库）；v2.3.5：`character_id` 默认 `self` |

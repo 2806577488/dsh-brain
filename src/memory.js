@@ -3101,6 +3101,28 @@ export function createMemoryService({ ctx, config, log, dir }) {
     setPending,
     clearPending,
     counts,
+    /**
+     * v2.3.8：通用 meta 读写（给 access shadow 统计等层内小状态用；schema 不变）。
+     * 读：不存在/不可用时返回 undefined；写：失败返回 false（调用方按尽力而为处理）。
+     */
+    metaGet(key) {
+      if (handle === undefined) return undefined
+      try {
+        const value = getMetaValue(handle, String(key ?? ''))
+        return typeof value === 'string' ? value : undefined
+      } catch {
+        return undefined
+      }
+    },
+    metaSet(key, value) {
+      if (handle === undefined) return false
+      try {
+        setMeta(handle, String(key ?? ''), String(value ?? ''))
+        return true
+      } catch {
+        return false
+      }
+    },
     /** 底层句柄（工具/测试只读）。 */
     handle() {
       return handle

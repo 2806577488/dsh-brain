@@ -30,6 +30,16 @@ import {
   toAccess,
 } from './access.js'
 import {
+  ACCESS_SHADOW_STATS_KEY,
+  ACCESS_AUTO_CRITERIA,
+  resolveAccessMode,
+  recordShadowError,
+  recordShadowObservation,
+  shadowReady,
+  shadowStatsReport,
+  normalizeShadowStats,
+} from './access-auto.js'
+import {
   attributeUse,
   detectForgetSignal,
   forgetTopicTerms,
@@ -40,7 +50,7 @@ import { buildRoleText, roleSummary, ROLE_SECTION_NAME } from './role.js'
 import { renderCharacterSection, runCharacterStep } from './character.js'
 import { renderEntitySection } from './entities.js'
 import { detectFactFeedback, USER_PROFILE_LABELS } from './memory.js'
-import { feltForTurn, feltSnapshot, renderFeltLine } from './felt.js'
+import { feltForTurn, feltSnapshot, renderFeltLine, normalizeFeltThresholds } from './felt.js'
 import { classifyMessage } from './roles.js'
 import { oneLine } from './store.js'
 
@@ -259,6 +269,10 @@ export function buildContextText(input) {
     hardSafetyText = '',
     // v2.3.7（P2 即时体验 X）：felt 约束行（由 context 服务按 feltEnabled 注入）。
     feltText = '',
+    // v2.3.8：服务层解析后的最终 access 模式（`legacy|shadow|active`；`auto` 由服务决议后传入）。
+    accessMode: accessModeOverride = '',
+    // v2.3.8：配置里的原始模式（`auto` 时 `accessMode` 已是决议结果，这里保留原值用于观测）。
+    accessConfiguredMode = '',
   } = input ?? {}
   const maxChars = Math.max(200, Number(config.maxChars ?? 1800))
   const factLimit = Number(config.factLimit ?? 6)
@@ -419,11 +433,31 @@ export function buildContextText(input) {
   // v2.3.7（P1 前置）：access 打分。
   // `shadow`（默认）：只算、只写 `access-shadow` 日志，**排序/注入/配额全不变**；
   // `active`：用 access 分数替换旧排序（配额仍按 v0.7 §5.3，即各类型 config 上限）；
-  // `legacy`：完全不计算。失败一律静默（绝不影响注入）。
+  // `legacy`：完全不计算；`auto`（v2.3.8）由服务层决议成 shadow|active 后传入。
+  // 失败一律静默（绝不影响注入）。
   // -------------------------------------------------------------------------
-  const accessMode = ['legacy', 'shadow', 'active'].includes(config.accessScoring)
-    ? config.accessScoring
-    : 'shadow'
+  const configuredAccess =
+    typeof accessConfiguredMode === 'string' && ['legacy', 'shadow', 'auto', 'active'].includes(accessConfiguredMode)
+      ? accessConfiguredMode
+      : typeof accessModeOverride === 'string' && ['legacy', 'shadow', 'auto', 'active'].includes(accessModeOverride)
+        ? accessModeOverride
+        : ['legacy', 'shadow', 'auto', 'active'].includes(config.accessScoring)
+          ? config.accessScoring
+          : 'shadow'
+  // 纯函数层不做自动切换：拿到 `auto` 且服务层没传最终模式时按 shadow 处理。
+  // 服务层传入的 `accessMode` 是**已决议的最终模式**（legacy/shadow/active），优先采用。
+  const resolvedAccessOverride =
+    typeof accessModeOverride === 'string' && ['legacy', 'shadow', 'active'].includes(accessModeOverride)
+      ? accessModeOverride
+      : ''
+  const accessMode =
+    resolvedAccessOverride !== ''
+      ? resolvedAccessOverride
+      : configuredAccess === 'active'
+        ? 'active'
+        : configuredAccess === 'legacy'
+          ? 'legacy'
+          : 'shadow'
   const accessNow = Date.now()
   const accessOf = new Map()
   let accessItems = []
@@ -941,6 +975,9 @@ export function buildContextText(input) {
     )
     stats.access = {
       mode: accessMode,
+      // v2.3.8：配置里写的是哪一档（`auto` 时 mode 已是决议后的 shadow/active）。
+      configuredMode: configuredAccess,
+      auto: configuredAccess === 'auto',
       // 排序是否真的换了（shadow 恒 false；active 为 true）。
       reordered: accessMode === 'active',
       exposureAvailable: exposureState.available === true,
@@ -985,6 +1022,204 @@ export function createContextService({ ctx, config, log }) {
   let consolidator = null
   /** 归档器（由插件入口挂上；没有时 /brain archive 状态显示不可用）。 */
   let archiver = null
+  /**
+   * v2.3.8：access `auto` 模式的运行态。
+   * - `stats`：从 meta 懒加载的 shadow 统计（null = 还没读）；
+   * - `sessions`：已切到 active 的会话（`auto` 先按会话生效，符合"首轮先仅在本会话生效"）；
+   * - `switchedAt` / `switchedSessionId`：首次切换的时间与会话（`/brain access` 展示用）。
+   */
+  const accessAuto = { stats: null, sessions: new Set(), switchedAt: null, switchedSessionId: null }
+
+  /** 当前配置下要参与 ready 判定的类型（配额为 0 的类型豁免）。 */
+  function accessRequiredKinds() {
+    const kinds = []
+    if (Number(config?.recallLimit ?? 0) > 0) kinds.push('episode')
+    if (Number(config?.factLimit ?? 0) > 0) kinds.push('fact')
+    if (Number(config?.turnRecallLimit ?? 0) > 0) kinds.push('turn')
+    return kinds
+  }
+
+  /** 读 shadow 统计（meta 优先；缓存到运行态；失败按空统计，不写库）。 */
+  function loadAccessShadowStats(memory) {
+    if (accessAuto.stats !== null) return accessAuto.stats
+    let raw
+    try {
+      raw = memory && typeof memory.metaGet === 'function' ? memory.metaGet(ACCESS_SHADOW_STATS_KEY) : undefined
+    } catch {
+      raw = undefined
+    }
+    let parsed
+    if (typeof raw === 'string' && raw.length > 0) {
+      try {
+        parsed = JSON.parse(raw)
+      } catch {
+        parsed = undefined
+      }
+    }
+    accessAuto.stats = normalizeShadowStats(parsed)
+    return accessAuto.stats
+  }
+
+  /** 落库 shadow 统计（best-effort；失败只写日志，不影响注入）。 */
+  function saveAccessShadowStats(memory, stats) {
+    accessAuto.stats = stats
+    try {
+      if (memory && typeof memory.metaSet === 'function') {
+        memory.metaSet(ACCESS_SHADOW_STATS_KEY, JSON.stringify(stats))
+      }
+    } catch (error) {
+      try {
+        log('access-shadow-stats-failed', { message: error?.message ?? String(error) })
+      } catch {
+        /* 静默 */
+      }
+    }
+  }
+
+  /** 配置里的原始 access 模式（`auto` 时用于观测/命令，区别于决议后的 effective）。 */
+  function configuredAccessMode() {
+    const value = typeof config?.accessScoring === 'string' ? config.accessScoring : 'shadow'
+    return ['legacy', 'shadow', 'auto', 'active'].includes(value) ? value : 'shadow'
+  }
+
+  /**
+   * 决议本轮实际 access 模式（v2.3.8）：
+   * - 非 `auto` 直接返回配置值；
+   * - `auto`：已切过 → active；否则读统计、ready 就**本会话**切 active 并写 `access-auto-switched`。
+   */
+  function effectiveAccessMode(memory, sessionId) {
+    const configured = configuredAccessMode()
+    if (configured !== 'auto') {
+      return ['legacy', 'shadow', 'active'].includes(configured) ? configured : 'shadow'
+    }
+    const key = typeof sessionId === 'string' && sessionId.length > 0 ? sessionId : '(unknown)'
+    if (accessAuto.sessions.has(key)) return 'active'
+    try {
+      const stats = loadAccessShadowStats(memory)
+      const decision = resolveAccessMode({
+        configured,
+        autoActive: false,
+        stats,
+        requiredKinds: accessRequiredKinds(),
+      })
+      if (!decision.ready) return 'shadow'
+      accessAuto.sessions.add(key)
+      if (accessAuto.switchedAt === null) {
+        accessAuto.switchedAt = new Date().toISOString()
+        accessAuto.switchedSessionId = key
+      }
+      try {
+        log('access-auto-switched', {
+          instanceId,
+          sessionId: key,
+          mode: 'active',
+          // 样本量/均值的证据快照（判据见 /brain access 与设计文档 §5）。
+          kinds: Object.fromEntries(
+            Object.entries(decision.readiness.kinds ?? {}).map(([kind, summary]) => [
+              kind,
+              {
+                rounds: summary.rounds,
+                samples: summary.samples,
+                overlapRate: round3(summary.overlapRate),
+                top1Same: round3(summary.top1Same),
+              },
+            ]),
+          ),
+          switchedAt: accessAuto.switchedAt,
+        })
+      } catch {
+        /* 日志失败不影响切换 */
+      }
+      return 'active'
+    } catch (error) {
+      try {
+        log('access-auto-failed', { message: error?.message ?? String(error) })
+      } catch {
+        /* 静默 */
+      }
+      return 'shadow'
+    }
+  }
+
+  /**
+   * 一轮 assemble/sectionText 之后：累积 shadow 统计（v2.3.8）。
+   * 只在 shadow 模式（含 auto 尚未切换时）累积；active 后继续写 compare 日志但不污染判据样本。
+   */
+  function noteAccessShadowStats(memory, result) {
+    const access = result?.stats?.access
+    if (access === undefined || access === null || access.mode !== 'shadow') return
+    const items = Array.isArray(access.items) ? access.items : []
+    const required = accessRequiredKinds()
+    if (required.length === 0) return
+    try {
+      let stats = loadAccessShadowStats(memory)
+      for (const kind of required) {
+        const typed = items.filter((item) => item.kind === kind)
+        if (typed.length === 0) continue
+        stats = recordShadowObservation(stats, {
+          kind,
+          overlapRate: access.compare?.[kind]?.overlapRate ?? 0,
+          top1Same: access.compare?.[kind]?.top1Same === true,
+          sampleCount: typed.length,
+          wouldDropCount: Array.isArray(access.wouldDrop?.[kind]) ? access.wouldDrop[kind].length : 0,
+        })
+      }
+      saveAccessShadowStats(memory, stats)
+    } catch (error) {
+      try {
+        log('access-shadow-stats-failed', { message: error?.message ?? String(error) })
+      } catch {
+        /* 静默 */
+      }
+    }
+  }
+
+  /** `access-shadow-error` 也要计入"无 error"判据。 */
+  function noteAccessShadowError(memory) {
+    try {
+      const stats = recordShadowError(loadAccessShadowStats(memory))
+      saveAccessShadowStats(memory, stats)
+    } catch {
+      /* 静默 */
+    }
+  }
+
+  /** `/brain access` 与 snapshot 用的状态（带 ready 判定原因）。 */
+  function accessAutoStatus(memory) {
+    const configured = typeof config?.accessScoring === 'string' ? config.accessScoring : 'shadow'
+    const stats = loadAccessShadowStats(memory)
+    const required = accessRequiredKinds()
+    const report = shadowStatsReport(stats, { requiredKinds: required })
+    const active = accessAuto.sessions.size > 0
+    return {
+      configured,
+      effective: configured === 'auto' ? (active ? 'active' : 'shadow') : configured,
+      autoActive: configured === 'auto' && active,
+      switchedAt: accessAuto.switchedAt,
+      switchedSessionId: accessAuto.switchedSessionId,
+      activeSessions: accessAuto.sessions.size,
+      requiredKinds: required,
+      ready: report.ready,
+      reasons: report.reasons,
+      errors: report.errors,
+      criteria: report.criteria,
+      kinds: report.kinds,
+    }
+  }
+
+  /** `/brain access reset`：清空统计与 auto 切换态（回退到 shadow 观察期）。 */
+  function clearAccessAuto(memory) {
+    accessAuto.stats = normalizeShadowStats(undefined)
+    accessAuto.sessions.clear()
+    accessAuto.switchedAt = null
+    accessAuto.switchedSessionId = null
+    try {
+      if (memory && typeof memory.metaSet === 'function') memory.metaSet(ACCESS_SHADOW_STATS_KEY, '')
+    } catch {
+      /* 落库失败也把内存态清掉 */
+    }
+    return true
+  }
 
   /** 记录一条用户消息（只用于检索，不落任何会话数据）。 */
   function rememberUserText(sessionId, text, at) {
@@ -1277,10 +1512,13 @@ export function createContextService({ ctx, config, log }) {
     try {
       const moodSelf = moodState?.self ?? {}
       const feedback = detectFactFeedback(userText)
+      // v2.3.8：阈值来自 config.feltThresholds（默认 = v2.3.7 行为）。
+      const feltThresholds = normalizeFeltThresholds(config?.feltThresholds)
       const felt = feltForTurn({
         mood: { valence: moodSelf.valence, energy: moodSelf.energy, affection: moodSelf.affection },
         userText,
         feedback,
+        thresholds: feltThresholds,
       })
       const feltText = renderFeltLine(felt)
       // 稀疏落库（同会话同 turn 幂等；拿不到 turn 时不写，避免污染）。
@@ -1313,7 +1551,7 @@ export function createContextService({ ctx, config, log }) {
    * v2.3.7：写一条 `access-shadow` 日志（shadow/active 都会写；字段见 DESIGN-access-shadow.md §4.3）。
    * 失败只写 `access-shadow-error`，绝不影响注入。
    */
-  function logAccessShadow(sessionId, result, startedAt) {
+  function logAccessShadow(sessionId, result, startedAt, memory) {
     const access = result?.stats?.access
     if (access === undefined || access === null) return
     try {
@@ -1321,6 +1559,7 @@ export function createContextService({ ctx, config, log }) {
         instanceId,
         sessionId: sessionId ?? null,
         mode: access.mode,
+        configuredMode: access.configuredMode ?? null,
         reordered: access.reordered === true,
         // 排序仍用旧分（shadow）/已换成 access（active）。
         exposureAvailable: access.exposureAvailable === true,
@@ -1340,6 +1579,8 @@ export function createContextService({ ctx, config, log }) {
       })
     } catch (error) {
       log('access-shadow-error', { message: error?.message ?? String(error) })
+      // v2.3.8：错误要计入 auto 判据（"无 error"），否则坏了还自动切。
+      noteAccessShadowError(memory)
     }
   }
 
@@ -1367,6 +1608,8 @@ export function createContextService({ ctx, config, log }) {
         userText,
         typeof mood?.current === 'function' ? mood.current() : undefined,
       )
+      // v2.3.8：`auto` 在这里决议成本会话的 shadow|active（首轮先仅本会话生效）。
+      const accessMode = effectiveAccessMode(memory, effectiveSession)
       const result = buildContextText({
         config,
         memory,
@@ -1380,8 +1623,12 @@ export function createContextService({ ctx, config, log }) {
         competenceText: competenceCtx.competenceText,
         hardSafetyText: competenceCtx.hardSafetyText,
         feltText: feltCtx.feltText,
+        accessMode,
+        accessConfiguredMode: configuredAccessMode(),
       })
       noteInjection(memory, sessionId, result)
+      // v2.3.8：累积 shadow 统计（供 auto 判据与 /brain access）。
+      noteAccessShadowStats(memory, result)
       // v2.3.4（P0a）：记住本轮注入的事实 —— 下一轮用户文本命中确认/否定词时给它计数。
       if (memory && typeof memory.markFactsInjected === 'function') {
         try {
@@ -1399,7 +1646,7 @@ export function createContextService({ ctx, config, log }) {
         at: new Date().toISOString(),
       }
       // v2.3.7：access shadow/active 日志（每次组装一条；shadow 不改注入）。
-      logAccessShadow(effectiveSession, result, startedAt)
+      logAccessShadow(effectiveSession, result, startedAt, memory)
       if (config?.debugSection) {
         // v2.3.4（P0a）：可解释日志 —— 每条注入的 fact/召回原文都带 id/kind/score(或分项)/conf/sourceKind。
         log('recall-explain', {
@@ -1458,6 +1705,8 @@ export function createContextService({ ctx, config, log }) {
     const recentUserTexts = Array.isArray(input.recentUserTexts)
       ? input.recentUserTexts
       : recentTextsFor(sessionId, memory, userText)
+    // v2.3.8：`auto` 决议（assemble 与 sectionText 用同一套状态/判据）。
+    const accessMode = effectiveAccessMode(memory, sessionId)
     const result = buildContextText({
       config,
       memory,
@@ -1468,12 +1717,16 @@ export function createContextService({ ctx, config, log }) {
       recallState,
       sessionId,
       advanceState,
+      accessMode,
+      accessConfiguredMode: configuredAccessMode(),
       ...characterContextFor(sessionId, memory),
       ...competenceContextFor(memory, sessionId, userText),
       // v2.3.7（P2）：felt 只在 feltEnabled 时注入；关闭时是空串。
       feltText: feltContextFor(memory, sessionId, userText, typeof mood?.current === 'function' ? mood.current() : undefined)
         .feltText,
     })
+    // v2.3.8：预览（advanceState:false）不累积 shadow 统计——否则看一次 /brain 就污染切换判据。
+    if (advanceState) noteAccessShadowStats(memory, result)
     if (advanceState) noteInjection(memory, sessionId, result)
     // v2.3.4（P0a）：只有真实注入（advanceState）才记待反馈事实；预览不污染。
     if (advanceState && memory && typeof memory.markFactsInjected === 'function') {
@@ -1490,7 +1743,7 @@ export function createContextService({ ctx, config, log }) {
       queryChars: result.stats.workingMemory.queryChars,
       at: new Date().toISOString(),
     }
-    logAccessShadow(sessionId, result, startedAt)
+    logAccessShadow(sessionId, result, startedAt, memory)
     return {
       systemSections: result.sections,
       text: result.text,
@@ -1723,6 +1976,14 @@ export function createContextService({ ctx, config, log }) {
     lastRecallStats,
     archiveStats,
     memoryStatus,
+    /** v2.3.8：`/brain access` 与观测用的 access 自动切换状态。 */
+    accessStatus() {
+      return accessAutoStatus(layer(ctx, 'brainMemory'))
+    },
+    /** v2.3.8：`/brain access reset` —— 清空 shadow 统计与 auto 切换态。 */
+    resetAccessAuto() {
+      return clearAccessAuto(layer(ctx, 'brainMemory'))
+    },
     snapshot() {
       const counts = memoryStatus()
       const organization = consolidator && typeof consolidator.stats === 'function' ? consolidator.stats() : null
@@ -1784,6 +2045,47 @@ function missing(layerName) {
 }
 
 /**
+ * `/brain access`（v2.3.8）：access shadow 统计 + 自动切换判据 + 回退。
+ *
+ * - `/brain access`        当前模式/判据/各类型样本与均值/是否 ready/不能切的原因；
+ * - `/brain access reset`  清空统计与 auto 切换态（回到 shadow 观察期）。
+ */
+function accessView({ context, args }) {
+  if (!context || typeof context.accessStatus !== 'function') {
+    return { kind: 'error', text: missing('上下文整理') }
+  }
+  const action = String(args?.[1] ?? '').toLowerCase()
+  if (action === 'reset' || action === '重置') {
+    context.resetAccessAuto()
+    return { kind: 'success', text: '已清空 access shadow 统计并回到观察期（模式仍按配置；auto 会重新累计）。' }
+  }
+  const status = context.accessStatus()
+  const pct = (value) => `${(Number(value) * 100).toFixed(1)}%`
+  const modeText =
+    status.configured === 'auto'
+      ? status.autoActive
+        ? `auto → active（已切换：${status.switchedAt ?? '—'}，会话 ${status.switchedSessionId ?? '—'}）`
+        : 'auto（尚未满足判据，当前按 shadow 只量不切）'
+      : `${status.configured}（当前 ${status.effective}）`
+  const lines = [
+    '可及性打分（access）',
+    `模式：${modeText}`,
+    `判据：每类型 ≥${status.criteria.minSamplesPerKind} 条 或 ≥${status.criteria.minRoundsPerKind} 轮；overlapRate ≥${status.criteria.minOverlapRate}；top1Same ≥${status.criteria.minTop1Same}；无 error（当前 ${status.errors} 次）`,
+  ]
+  for (const kind of ['episode', 'fact', 'turn']) {
+    const item = status.kinds?.[kind]
+    if (item === undefined) continue
+    const flag = item.required ? (item.ready ? '✅ 就绪' : '⏳ 未就绪') : '（配额 0，豁免）'
+    lines.push(
+      `${kind}：样本 ${item.samples} / 轮 ${item.rounds} · overlapRate ${pct(item.overlapRate)} · top1Same ${pct(item.top1Same)} · wouldDrop ${pct(item.wouldDropRate)} ${flag}`,
+    )
+  }
+  lines.push(status.ready ? '结论：已满足自动切换判据（配置为 auto 时下一轮起按会话切 active）。' : `结论：未就绪${status.reasons.length > 0 ? `（${status.reasons.slice(0, 4).join('；')}）` : ''}。`)
+  lines.push('回退：/brain access reset 清空统计；或把 accessScoring 改回 shadow / legacy（active 下也随时可退）。')
+  return { kind: 'success', text: lines.join('\n') }
+}
+
+/**
  * 构造 `/brain` 命令定义（由上下文层插件注册）。
  * @param {object} options 依赖。
  * @param {import('@deepseek-ai/cordis').Context} options.ctx Host 上下文。
@@ -1836,6 +2138,10 @@ export function buildCommandDefinition({ ctx, config, log }) {
       if (command === 'competence' || command === '能力' || command === '能力档案') {
         return competenceView({ memory, config, args, rawArgs })
       }
+      // v2.3.8：access 自动切换（观测 / 回退）。
+      if (command === 'access' || command === '可及性') {
+        return accessView({ context, args })
+      }
       if (command === 'consolidate' || command === '整理') {
         return consolidateView({ context, sessionId })
       }
@@ -1847,7 +2153,7 @@ export function buildCommandDefinition({ ctx, config, log }) {
       }
       return {
         kind: 'error',
-        text: '用法：/brain [memory|recall|learn|mood|persona|profile|who|patient|character|user|competence|consolidate|reset confirm]',
+        text: '用法：/brain [memory|recall|learn|mood|persona|profile|who|patient|character|user|competence|access|consolidate|reset confirm]',
       }
     } catch (error) {
       log('command-failed', { message: error?.message ?? String(error) })
@@ -1858,9 +2164,9 @@ export function buildCommandDefinition({ ctx, config, log }) {
   return {
     name: 'brain',
     description:
-      '查看/整理 DSH 助手大脑（双向记忆、情绪、人格、域角色、角色自我定义、工作记忆、召回学习、角色隔离、用户档案、能力档案与护栏）',
+      '查看/整理 DSH 助手大脑（双向记忆、情绪、人格、域角色、角色自我定义、工作记忆、召回学习、角色隔离、用户档案、能力档案与护栏、可及性打分）',
     input: {
-      hint: '[memory|recall|learn|mood|persona|profile|who|patient|character|user|competence|consolidate|reset confirm]',
+      hint: '[memory|recall|learn|mood|persona|profile|who|patient|character|user|competence|access [reset]|consolidate|reset confirm]',
     },
     handler: (invocation) => execute(invocation),
   }
