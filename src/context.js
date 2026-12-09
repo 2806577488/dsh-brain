@@ -43,6 +43,33 @@ export const WORK_MEMORY_HEADER = '【工作记忆 · 相关回忆】（只在�
 /** 注入文本的收尾提示（现有行为保持不变）。 */
 const PROMPT_HINT = '（以上只是背景，不必主动复述，也不要报出具体数值。）'
 
+/** v2.3.4（心智回路 P0a）：低置信/推测事实的元认知短约束（放在收尾提示之前）。 */
+const UNCERTAIN_HINT = '（不确定的记忆要明说没把握/是猜的。）'
+
+/** v2.3.4：置信度低于该值时，注入的事实加「（没把握）」。 */
+const LOW_CONF_THRESHOLD = 0.4
+
+/**
+ * v2.3.4（P0a）：事实的置信/来源措辞（只加前缀，不改行格式与预算）。
+ *
+ * - `conf < 0.4` →「（没把握）」；
+ * - `sourceKind === 'inferred'` →「（推测）」；
+ * - 两者都命中只加一个：「（没把握，推测）」；
+ * - 高置信的 `user_said` / `consolidated` 事实不加前缀。
+ *
+ * @param {{conf?: number, sourceKind?: string}} fact
+ * @returns {string} 空串表示不加。
+ */
+export function factWording(fact) {
+  const conf = Number(fact?.conf)
+  const low = Number.isFinite(conf) && conf < LOW_CONF_THRESHOLD
+  const inferred = fact?.sourceKind === 'inferred'
+  if (low && inferred) return '（没把握，推测）'
+  if (low) return '（没把握）'
+  if (inferred) return '（推测）'
+  return ''
+}
+
 /** 取一层服务；不存在返回 undefined。 */
 function layer(ctx, name) {
   try {
@@ -176,7 +203,12 @@ export function buildContextText(input) {
     layers: { memory: Boolean(memory), mood: Boolean(mood), persona: Boolean(persona) },
     workingMemory: { count: 0, chars: 0, ids: [], queryChars: 0 },
     recalls: { count: 0, candidates: 0 },
+    // v2.3.4（P0a）：本轮注入的事实 id（下一轮用户确认/否定计数用）+ explain 明细。
+    injectedFactIds: [],
+    explain: [],
   }
+  /** v2.3.4：注入行 id（`fact:<id>`）→ explain 条目（含 conf / sourceKind）。 */
+  const factExplain = new Map()
 
   const moodState = mood && typeof mood.current === 'function' ? mood.current() : undefined
   const personaRender = persona && typeof persona.render === 'function' ? persona.render() : undefined
@@ -321,7 +353,21 @@ export function buildContextText(input) {
       // v2.3.1：事实也进冷却（同一句画像不要每轮都灌一遍）。
       const id = `fact:${fact.id ?? normalizeQueryText(fact.text).slice(0, 24)}`
       if (cooling(id, '')) continue
-      push(line(fact.text, 60), 1, 'user', id)
+      // v2.3.4（P0a）：置信/来源只加措辞前缀，行格式与预算逻辑不变。
+      const conf = Number(fact.conf)
+      const sourceKind = typeof fact.sourceKind === 'string' ? fact.sourceKind : 'consolidated'
+      if (typeof fact.id === 'string' && fact.id.length > 0) {
+        factExplain.set(id, {
+          id: fact.id,
+          kind: 'fact',
+          side: 'user',
+          score: null,
+          components: null,
+          conf: Number.isFinite(conf) ? conf : null,
+          sourceKind,
+        })
+      }
+      push(factWording({ conf, sourceKind }) + line(fact.text, 60), 1, 'user', id)
     }
   }
   if (factsSelf.length > 0) {
@@ -329,7 +375,20 @@ export function buildContextText(input) {
     for (const fact of factsSelf) {
       const id = `fact:${fact.id ?? normalizeQueryText(fact.text).slice(0, 24)}`
       if (cooling(id, '')) continue
-      push(line(fact.text, 60), 1, 'self', id)
+      const conf = Number(fact.conf)
+      const sourceKind = typeof fact.sourceKind === 'string' ? fact.sourceKind : 'consolidated'
+      if (typeof fact.id === 'string' && fact.id.length > 0) {
+        factExplain.set(id, {
+          id: fact.id,
+          kind: 'fact',
+          side: 'self',
+          score: null,
+          components: null,
+          conf: Number.isFinite(conf) ? conf : null,
+          sourceKind,
+        })
+      }
+      push(factWording({ conf, sourceKind }) + line(fact.text, 60), 1, 'self', id)
     }
   }
   // 相关记忆（tier 2）：先情节（摘要索引），再旧对话原文兜底。
@@ -480,7 +539,25 @@ export function buildContextText(input) {
     })
   }
   if (parts.length === 0) return { text: '', sections: [], stats }
-  const renderParts = () => [...parts.map((part) => part.text), PROMPT_HINT].join('\n\n')
+  // v2.3.4（P0a）：元认知 —— 只有「真正被注入的低置信或推测事实」才加一句短约束；
+  // 因为随段丢弃动态变化，所以放到 renderParts 里按当前 parts 现算。
+  const needsUncertainHint = () => {
+    for (const part of parts) {
+      if (part.kind !== 'user' && part.kind !== 'self') continue
+      for (const id of part.ids) {
+        const info = factExplain.get(id)
+        if (info === undefined) continue
+        if ((typeof info.conf === 'number' && info.conf < LOW_CONF_THRESHOLD) || info.sourceKind === 'inferred') {
+          return true
+        }
+      }
+    }
+    return false
+  }
+  const renderParts = () => {
+    const hint = needsUncertainHint() ? UNCERTAIN_HINT : ''
+    return [...parts.map((part) => part.text), ...(hint.length > 0 ? [hint] : []), PROMPT_HINT].join('\n\n')
+  }
   // 丢弃顺序：self → user → work（实体段最后，且只能按整行裁）。
   for (const kind of ['self', 'user', 'work']) {
     if (renderParts().length <= maxChars) break
@@ -516,6 +593,33 @@ export function buildContextText(input) {
   // 记录本轮真正注入过的记忆：下一轮起按冷却窗口抑制重复注入（预览时不写）。
   const round = state.round
   if (advanceState) for (const id of injectedIds) state.seen.set(id, { round })
+
+  // v2.3.4（P0a）：本轮注入的事实 id（供下一轮确认/否定计数）+ explain 明细
+  //（facts 与召回原文都给，缺分项/置信的用 null）。
+  const factIds = []
+  for (const part of parts) {
+    if (part.kind !== 'user' && part.kind !== 'self') continue
+    for (const id of part.ids) {
+      const info = factExplain.get(id)
+      if (info === undefined || factIds.includes(info.id)) continue
+      factIds.push(info.id)
+    }
+  }
+  const explainItems = factIds
+    .map((id) => [...factExplain.values()].find((info) => info.id === id))
+    .filter((info) => info !== undefined)
+  for (const source of stats.workingMemory.sources ?? []) {
+    explainItems.push({
+      id: source.id,
+      kind: source.kind,
+      score: Number.isFinite(Number(source.score)) ? Number(source.score) : null,
+      components: source.components ?? null,
+      conf: null,
+      sourceKind: null,
+    })
+  }
+  stats.injectedFactIds = factIds
+  stats.explain = explainItems
   return { text, sections: parts.map((part) => part.text), stats }
 }
 
@@ -721,6 +825,15 @@ export function createContextService({ ctx, config, log }) {
           const memory = layer(ctx, 'brainMemory')
           // 1) 上一轮注入的归因（用本轮 user 文本 + 上一轮 assistant 回复）。
           finalizeInjection(memory, sessionId, text)
+          // 1.5) v2.3.4（P0a）：上一轮注入的事实被用户确认/否定 → conf 计数。
+          //      只进置信度，不混进 used/ignored 的召回归因（v0.3 §7.1）。
+          if (memory && typeof memory.observeFactFeedback === 'function') {
+            try {
+              memory.observeFactFeedback(text)
+            } catch {
+              /* 反馈计数失败不影响任何流程 */
+            }
+          }
           // 2) 遗忘信号：记 miss 并加权相关词，下一轮召回优先（学习关闭时不落表）。
           if (memory && typeof memory.recordRecallMiss === 'function' && recallLearningEnabled(memory)) {
             const signal = detectForgetSignal(text)
@@ -780,6 +893,14 @@ export function createContextService({ ctx, config, log }) {
         sessionId: effectiveSession,
       })
       noteInjection(memory, sessionId, result)
+      // v2.3.4（P0a）：记住本轮注入的事实 —— 下一轮用户文本命中确认/否定词时给它计数。
+      if (memory && typeof memory.markFactsInjected === 'function') {
+        try {
+          memory.markFactsInjected(result.stats.injectedFactIds ?? [])
+        } catch {
+          /* 记录失败不影响注入 */
+        }
+      }
       lastRecall = {
         count: result.stats.workingMemory.count,
         chars: result.stats.workingMemory.chars,
@@ -789,6 +910,13 @@ export function createContextService({ ctx, config, log }) {
         at: new Date().toISOString(),
       }
       if (config?.debugSection) {
+        // v2.3.4（P0a）：可解释日志 —— 每条注入的 fact/召回原文都带 id/kind/score(或分项)/conf/sourceKind。
+        log('recall-explain', {
+          instanceId,
+          sessionId: effectiveSession ?? null,
+          items: result.stats.explain ?? [],
+          hint: result.text.includes('没把握/是猜的'),
+        })
         log('section-text', {
           instanceId,
           chars: result.text.length,
@@ -839,6 +967,14 @@ export function createContextService({ ctx, config, log }) {
       advanceState,
     })
     if (advanceState) noteInjection(memory, sessionId, result)
+    // v2.3.4（P0a）：只有真实注入（advanceState）才记待反馈事实；预览不污染。
+    if (advanceState && memory && typeof memory.markFactsInjected === 'function') {
+      try {
+        memory.markFactsInjected(result.stats.injectedFactIds ?? [])
+      } catch {
+        /* 记录失败不影响注入 */
+      }
+    }
     lastRecall = {
       count: result.stats.workingMemory.count,
       chars: result.stats.workingMemory.chars,

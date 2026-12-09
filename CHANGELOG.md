@@ -1,5 +1,47 @@
 # 变更记录
 
+## v2.3.4 — 心智回路 P0a：置信度 / 来源 / 元认知 / 可解释
+
+> 设计：[`docs/DESIGN-mind-loop-v0.3.md`](docs/DESIGN-mind-loop-v0.3.md)（§3.2 / §7 / §8 / §9-P0a）
+> 手机端迁移：[`docs/MIGRATION-v2.3.4.md`](docs/MIGRATION-v2.3.4.md)
+
+**问题**：记忆只有"在不在"和权重，没有"这条有多可信 / 从哪来"。
+低置信的推测与用户亲口说的混在一起注入，模型分不清该不该断言，用户也没法从注入里看出依据。
+
+**改法**（第一刀只做 P0a，不新建表、不动 access/抑制/supersession）：
+
+- **schema 8 → 9**：`memory_facts` 加 `source_kind`（`user_said|inferred|tool_result|consolidated`）/
+  `n_plus`（用户确认次数）/ `n_minus`（用户否定次数）；旧库 `ensureColumn` 幂等补列，
+  旧行按 `consolidated / 0 / 0` 处理（`conf = 0.5`，不假装有数字）。
+- **写入来源**：规则抽取的事实 → `user_said`；`factExtractMode: 'llm'` 补充的事实 → `inferred`；
+  旧数据/兜底 → `consolidated`；`upsertFact` 默认 `user_said`，可显式传 `sourceKind`。
+  合并到已有事实时**保留原有来源与计数**（不从 `user_said` 降级成 `inferred`，也不重置用户确认）。
+- **置信度**：`conf = (n_plus + 1) / (n_plus + n_minus + 2)`（初值 0.5 = 未知），由
+  `rowToFact` / `factsForPrompt` 一并给出；`used/ignored`（召回被用上/被忽略）**只进召回学习与可及性，
+  不混进 conf**（v0.3 §7.1）。
+- **注入措辞**（`src/context.js`，追加不改变原格式）：`conf < 0.4` 前缀「（没把握）」；
+  `sourceKind === 'inferred'` 前缀「（推测）」；两者都命中只加一个「（没把握，推测）」；
+  高置信事实不加前缀、行格式与预算逻辑不变。
+- **元认知**（P0a 只做两条）：只要本轮**真正注入**了低置信或推测事实，就在注入段尾部
+  （收尾提示之前）加一句「（不确定的记忆要明说没把握/是猜的。）」；没有这类事实不加。
+- **用户确认/否定计数（P0b 最简版）**：下一轮用户文本**句首**命中
+  `对|是的|没错|就是这样|对的|对的呢` → 上一轮注入的事实 `n_plus + 1`；
+  命中 `不对|不是|错了|不是这样|你记错了` → `n_minus + 1` 且 `weight − 0.05`（下限 0.05）。
+  检测是纯函数 `detectFactFeedback`（「对不起」「对不对？」不会被误判）；应用后清空，
+  同一条事实不会被连点。服务新方法：`confirmFact(id, {delta})` / `confidenceOf(id)` /
+  `markFactsInjected(ids)` / `observeFactFeedback(text)`。
+- **可解释**：`debugSection: true` 时 `sectionText` 额外写 `recall-explain` 日志，
+  每条注入的 fact/召回原文都带 `id / kind / score(或分项) / conf / sourceKind`
+  （facts 没有分项时 `score: null`）。
+- **测试**：新增 `test/confidence.test.mjs`（22 条：schema 8→9 迁移、conf 公式、
+  规则/LLM 来源标记、`（没把握）`/`（推测）`、确认/否定 ±、weight 下限、explain 字段、
+  上下文接线）；`test/smoke.mjs` 的 schema 断言 8→9。
+- **文档**：README / DETAIL / test/README 同步；新增 `docs/MIGRATION-v2.3.4.md`；
+  `package.json` → `2.3.4`。
+
+**没做（留 P0b/P1+）**：`user_correction` 抑制表与 TTL、`confidence` 独立表（P0a 复用 facts 的三列）、
+access 打分（shadow→active）、配额、supersession、即时体验 X、目标栈 G。
+
 ## v2.3.3 — 匿名病例（不知道名字也能认人）
 
 > 设计：[`docs/DESIGN-anonymous-case-v2.3.3.md`](docs/DESIGN-anonymous-case-v2.3.3.md)
