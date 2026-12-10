@@ -15,6 +15,7 @@ window.__ModuleLoader__.load({
 
     const NS = 'dsh-brain'
     const STATE_URL = '/api/dsh-brain/state'
+    const SETTINGS_URL = '/api/dsh-brain/settings'
     const ACTION_URL = '/api/dsh-brain/action'
 
     const DICTS = {
@@ -66,6 +67,13 @@ window.__ModuleLoader__.load({
         archiveDry: 'archive dry-run',
         roleOn: 'role on',
         feltOn: 'felt on',
+        settingsTitle: 'Settings',
+        settingsHint: 'Saved through the profile config layer (same path as the Plugins page).',
+        settingsUnavailable: 'The config editor is unavailable in this profile, so settings cannot be saved here.',
+        saving: 'Saving…',
+        saved: 'Saved',
+        saveFailed: 'Save failed',
+        restartHint: 'Some changes apply immediately; layer switches apply on the next activation.',
       },
       'zh-CN': {
         nav: '大脑',
@@ -114,6 +122,13 @@ window.__ModuleLoader__.load({
         archiveDry: '归档演练',
         roleOn: '角色开',
         feltOn: '感受开',
+        settingsTitle: '设置',
+        settingsHint: '改动写回 profile 的配置层（和「插件」页改配置是同一条路径）。',
+        settingsUnavailable: '这个 profile 没有 configEditor，设置在这里存不了。',
+        saving: '保存中…',
+        saved: '已保存',
+        saveFailed: '保存失败',
+        restartHint: '开关类改动即时生效；整层开关在下次激活时生效。',
       },
     }
 
@@ -157,6 +172,21 @@ window.__ModuleLoader__.load({
 .dsh-brain-confirm-text{flex:1 1 220px;min-width:0}
 .dsh-brain-foot{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;font-size:11px;color:var(--dsw-alias-label-secondary)}
 .dsh-brain-path{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;word-break:break-all}
+.dsh-brain-group{margin-top:12px}
+.dsh-brain-group-title{font-size:11px;font-weight:600;color:var(--dsw-alias-label-secondary);text-transform:none;margin-bottom:4px}
+.dsh-brain-setting{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:7px 0;border-top:1px solid var(--dsw-alias-border-l1)}
+.dsh-brain-setting:first-of-type{border-top:0}
+.dsh-brain-setting-label{min-width:0}
+.dsh-brain-setting-key{font-size:10px;color:var(--dsw-alias-label-secondary);font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.dsh-brain-switch{position:relative;flex:none;width:34px;height:20px;border-radius:999px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-2);cursor:pointer;padding:0;transition:background .12s ease}
+.dsh-brain-switch:disabled{opacity:.55;cursor:default}
+.dsh-brain-switch--on{background:var(--dsw-alias-brand-primary);border-color:transparent}
+.dsh-brain-switch-dot{position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.25);transition:left .12s ease}
+.dsh-brain-switch--on .dsh-brain-switch-dot{left:16px}
+.dsh-brain-select,.dsh-brain-number{flex:none;box-sizing:border-box;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);border:1px solid var(--dsw-alias-border-l1);border-radius:6px;padding:4px 8px;font-size:12px;font-family:inherit}
+.dsh-brain-number{width:96px;text-align:right;font-variant-numeric:tabular-nums}
+.dsh-brain-select{min-width:96px}
+.dsh-brain-select:disabled,.dsh-brain-number:disabled{opacity:.55}
 @media (max-width:720px){.dsh-brain-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.dsh-brain-cols{grid-template-columns:minmax(0,1fr)}}
 `
 
@@ -191,7 +221,202 @@ window.__ModuleLoader__.load({
       return data
     }
 
-    /** 时间展示：今天只显示时分，其它显示月-日 时:分。 */
+    /** 取可改的配置值。 */
+    async function fetchSettings() {
+      const response = await fetch(SETTINGS_URL, {
+        headers: { accept: 'application/json' },
+        cache: 'no-store',
+        credentials: 'same-origin',
+      })
+      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+      const data = await response.json()
+      if (data === null || typeof data !== 'object' || data.ok !== true) {
+        throw new Error(String(data?.reason ?? 'bad payload'))
+      }
+      return data
+    }
+
+    /** 保存一项（或几项）配置。 */
+    async function saveSettings(row, values) {
+      return postAction('save', { row, values })
+    }
+
+    /**
+     * 可改的配置项。`kind`: boolean | number | enum。
+     * `zh`/`en` 是标签，`hint` 是可选说明；`group` 用来分组。
+     */
+    const FIELD_GROUPS = [
+      {
+        row: 'dsh-context',
+        en: 'Context (working memory)',
+        zh: '上下文（工作记忆）',
+        fields: [
+          { key: 'enabled', kind: 'boolean', en: 'Context layer', zh: '上下文层' },
+          { key: 'maxChars', kind: 'number', min: 200, max: 8000, step: 100, en: 'Injection budget (chars)', zh: '注入总预算（字符）' },
+          { key: 'workingMemoryMaxChars', kind: 'number', min: 200, max: 6000, step: 100, en: 'Working memory budget', zh: '工作记忆预算' },
+          { key: 'recallLimit', kind: 'number', min: 0, max: 12, step: 1, en: 'Recall items per turn', zh: '每轮召回条数' },
+          { key: 'factLimit', kind: 'number', min: 0, max: 20, step: 1, en: 'Profile facts per turn', zh: '每轮画像事实条数' },
+          { key: 'accessScoring', kind: 'enum', options: ['legacy', 'shadow', 'auto', 'active'], en: 'Ranking mode', zh: '排序打分' },
+          { key: 'feltEnabled', kind: 'boolean', en: 'Immediate feeling', zh: '即时感受' },
+          { key: 'entityEnabled', kind: 'boolean', en: 'Entity profiles', zh: '对象档案' },
+          { key: 'entityExtractMode', kind: 'enum', options: ['rule', 'llm', 'off'], en: 'Entity extraction', zh: '实体抽取' },
+          { key: 'roleEnabled', kind: 'boolean', en: 'Domain role', zh: '域角色' },
+          { key: 'characterEnabled', kind: 'boolean', en: 'Character narrative', zh: '角色自述' },
+        ],
+      },
+      {
+        row: 'dsh-context',
+        en: 'Archive & consolidation',
+        zh: '归档与整理',
+        fields: [
+          { key: 'archiveEnabled', kind: 'boolean', en: 'Archive old turns', zh: '归档旧轮次' },
+          { key: 'archiveDryRun', kind: 'boolean', en: 'Archive dry run', zh: '归档演练（只写日志）' },
+          { key: 'archiveAtPercent', kind: 'number', min: 0.1, max: 0.95, step: 0.05, en: 'Trigger at context use', zh: '触发占用比例' },
+          { key: 'keepRecentTurns', kind: 'number', min: 1, max: 20, step: 1, en: 'Keep recent turns', zh: '保留最近轮次' },
+          { key: 'consolidateEnabled', kind: 'boolean', en: 'Background consolidation', zh: '后台整理' },
+          { key: 'consolidateEveryTurns', kind: 'number', min: 1, max: 30, step: 1, en: 'Consolidate every N turns', zh: '每 N 轮整理' },
+          { key: 'idleConsolidateMs', kind: 'number', min: 10000, max: 600000, step: 10000, en: 'Idle consolidate (ms)', zh: '空闲整理（毫秒）' },
+        ],
+      },
+      {
+        row: 'dsh-memory',
+        en: 'Memory',
+        zh: '记忆',
+        fields: [
+          { key: 'enabled', kind: 'boolean', en: 'Memory layer', zh: '记忆层' },
+          { key: 'maxTurns', kind: 'number', min: 10, max: 500, step: 10, en: 'Turns kept per session', zh: '每会话保留轮数' },
+          { key: 'summaryEnabled', kind: 'boolean', en: 'Rolling summary', zh: '滚动摘要' },
+          { key: 'factExtractInterval', kind: 'number', min: 1, max: 50, step: 1, en: 'Fact extraction interval', zh: '事实抽取间隔' },
+          { key: 'factExtractMode', kind: 'enum', options: ['rule', 'llm'], en: 'Fact extraction mode', zh: '事实抽取模式' },
+          { key: 'factScopeFilter', kind: 'boolean', en: 'Scope-filter facts', zh: '事实按作用域过滤' },
+          { key: 'recallLearningEnabled', kind: 'boolean', en: 'Recall self-learning', zh: '召回自学习' },
+          { key: 'maxFactsPerSide', kind: 'number', min: 10, max: 500, step: 10, en: 'Max facts per side', zh: '每侧事实上限' },
+        ],
+      },
+      {
+        row: 'dsh-mood',
+        en: 'Mood',
+        zh: '情绪',
+        fields: [{ key: 'enabled', kind: 'boolean', en: 'Mood layer', zh: '情绪层' }],
+      },
+      {
+        row: 'dsh-persona',
+        en: 'Persona',
+        zh: '人格',
+        fields: [
+          { key: 'enabled', kind: 'boolean', en: 'Persona layer', zh: '人格层' },
+          { key: 'dynamicsEnabled', kind: 'boolean', en: 'Evolve with conversation', zh: '随对话演化' },
+        ],
+      },
+      {
+        row: 'dsh-brain-ui',
+        en: 'This page',
+        zh: '本页',
+        fields: [
+          { key: 'factsLimit', kind: 'number', min: 0, max: 200, step: 10, en: 'Facts listed per side', zh: '每侧事实条数' },
+          { key: 'episodesLimit', kind: 'number', min: 0, max: 50, step: 1, en: 'Episodes listed', zh: '情节条数' },
+          { key: 'turnsLimit', kind: 'number', min: 0, max: 50, step: 1, en: 'Turns listed', zh: '对话条数' },
+          { key: 'maxTextChars', kind: 'number', min: 40, max: 2000, step: 20, en: 'Text chars per row', zh: '每条文本字符数' },
+          { key: 'allowReset', kind: 'boolean', en: 'Allow reset button', zh: '允许重置按钮' },
+        ],
+      },
+    ]
+
+    /** 布尔开关（自己画，不依赖宿主 primitives）。 */
+    function Switch({ checked, disabled, onChange, label }) {
+      return h('button', {
+        type: 'button',
+        role: 'switch',
+        'aria-checked': checked === true,
+        'aria-label': label,
+        disabled: disabled === true,
+        className: `dsh-brain-switch${checked === true ? ' dsh-brain-switch--on' : ''}`,
+        onClick: () => { onChange(checked !== true) },
+      }, h('span', { className: 'dsh-brain-switch-dot' }))
+    }
+
+    function SettingsRow({ field, value, t, locale, onSave, disabled }) {
+      const label = locale.active !== undefined && String(locale.active).startsWith('zh') ? field.zh : field.en
+      const save = (next) => { onSave(field.key, next) }
+      let control
+      if (field.kind === 'boolean') {
+        control = h(Switch, {
+          checked: value === true,
+          disabled,
+          label,
+          onChange: (next) => { save(next) },
+        })
+      } else if (field.kind === 'enum') {
+        control = h('select', {
+          className: 'dsh-brain-select',
+          value: String(value ?? ''),
+          disabled,
+          onChange: (event) => { save(event.target.value) },
+        }, field.options.map((option) => h('option', { key: option, value: option }, option)))
+      } else {
+        control = h('input', {
+          className: 'dsh-brain-number',
+          type: 'number',
+          value: typeof value === 'number' ? value : '',
+          min: field.min,
+          max: field.max,
+          step: field.step,
+          disabled,
+          onChange: (event) => {
+            const parsed = Number(event.target.value)
+            if (!Number.isFinite(parsed)) return
+            save(parsed)
+          },
+        })
+      }
+      return h('div', { className: 'dsh-brain-setting' },
+        h('div', { className: 'dsh-brain-setting-label' },
+          h('div', null, label),
+          h('div', { className: 'dsh-brain-setting-key' }, field.key),
+        ),
+        control,
+      )
+    }
+
+    function SettingsPanel({ settings, status, onSave, t, locale }) {
+      if (settings === null) return h('div', { className: 'dsh-brain-empty' }, t('loading'))
+      if (settings.available !== true) {
+        return h('div', { className: 'dsh-brain-card' },
+          h('div', { className: 'dsh-brain-card-title' }, t('settingsTitle')),
+          h('div', { className: 'dsh-brain-empty' }, t('settingsUnavailable')),
+        )
+      }
+      const disabled = status !== null && status.busy === true
+      return h('div', { className: 'dsh-brain-card' },
+        h('div', { className: 'dsh-brain-card-title' },
+          t('settingsTitle'),
+          h('span', { className: 'dsh-brain-stat-label' },
+            status === null
+              ? t('settingsHint')
+              : status.busy === true
+                ? t('saving')
+                : status.error !== null && status.error !== undefined
+                  ? `${t('saveFailed')}: ${status.error}`
+                  : t('saved'),
+          ),
+        ),
+        FIELD_GROUPS.map((group) => h('div', { className: 'dsh-brain-group', key: `${group.row}-${group.zh}` },
+          h('div', { className: 'dsh-brain-group-title' }, locale.active !== undefined && String(locale.active).startsWith('zh') ? group.zh : group.en),
+          group.fields.map((field) => h(SettingsRow, {
+            key: `${group.row}-${field.key}`,
+            field,
+            value: settings.rows?.[group.row]?.[field.key],
+            t,
+            locale,
+            disabled,
+            onSave: (key, next) => { onSave(group.row, key, next) },
+          })),
+        )),
+        h('div', { className: 'dsh-brain-foot' }, t('restartHint')),
+      )
+    }
+
+
     function formatTime(value) {
       if (typeof value !== 'string' || value.length === 0) return '—'
       const date = new Date(value)
@@ -250,6 +475,8 @@ window.__ModuleLoader__.load({
 
     function BrainView() {
       const [snapshot, setSnapshot] = React.useState({ status: 'loading', data: null, error: null })
+      const [settings, setSettings] = React.useState(null)
+      const [saveStatus, setSaveStatus] = React.useState(null)
       const [busy, setBusy] = React.useState('')
       const [notice, setNotice] = React.useState(null)
       const [confirming, setConfirming] = React.useState(false)
@@ -274,11 +501,32 @@ window.__ModuleLoader__.load({
         }
       }, [])
 
+      const loadSettings = React.useCallback(async () => {
+        try {
+          setSettings(await fetchSettings())
+        } catch (error) {
+          setSettings({ ok: false, available: false, rows: {}, error: String(error?.message ?? error) })
+        }
+      }, [])
+
+      const saveField = React.useCallback(async (row, key, next) => {
+        setSaveStatus({ busy: true, error: null })
+        try {
+          await saveSettings(row, { [key]: next })
+          setSaveStatus({ busy: false, error: null })
+          await loadSettings()
+          await load()
+        } catch (error) {
+          setSaveStatus({ busy: false, error: String(error?.message ?? error) })
+        }
+      }, [load, loadSettings])
+
       React.useEffect(() => {
         let alive = true
         load().then(() => { if (!alive) return })
+        loadSettings()
         return () => { alive = false }
-      }, [load])
+      }, [load, loadSettings])
 
       async function runAction(action, extra) {
         setBusy(action)
@@ -451,6 +699,7 @@ window.__ModuleLoader__.load({
         header,
         noticeBar,
         confirmBar,
+        h(SettingsPanel, { settings, status: saveStatus, onSave: saveField, t, locale }),
         stats,
         factsCols,
         h('div', { className: 'dsh-brain-cols' }, metrics, personaCard),
@@ -499,6 +748,13 @@ window.__ModuleLoader__.load({
 
         const localeFacade = {
           t,
+          get active() {
+            try {
+              return ctx.locale.getLocale().active
+            } catch {
+              return 'en'
+            }
+          },
           subscribe(listener) {
             try {
               return ctx.locale.subscribe(listener)

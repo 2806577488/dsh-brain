@@ -37,7 +37,26 @@
 - 读取方：`brainMemory.counts()/facts()/episodes()/recentTurns()`、`brainMood.current()`、
   `brainPersona.traits()/baseline()`、`brainContext.snapshot()`；任一层缺席都能降级（JSON 里 `layers` 标记）。
 
-### 三、其他
+### 三、设置项（可改，不是只读）
+
+页面顶部「设置」就是这五行插件的配置，改完即时写回 **profile 的配置层**
+（`ctx.configEditor.edit()`，和「插件」页改配置是同一条 Loader 路径；写进
+`%DSH_HOME%\profiles\<profile>\cordis.patch.yml` 对应行）。分组：
+
+- **上下文（工作记忆）**：`enabled`、`maxChars`、`workingMemoryMaxChars`、`recallLimit`、
+  `factLimit`、`accessScoring`(legacy/shadow/auto/active)、`feltEnabled`、`entityEnabled`、
+  `entityExtractMode`(rule/llm/off)、`roleEnabled`、`characterEnabled`
+- **归档与整理**：`archiveEnabled`、`archiveDryRun`、`archiveAtPercent`、`keepRecentTurns`、
+  `consolidateEnabled`、`consolidateEveryTurns`、`idleConsolidateMs`
+- **记忆**：`enabled`、`maxTurns`、`summaryEnabled`、`factExtractInterval`、`factExtractMode`(rule/llm)、
+  `factScopeFilter`、`recallLearningEnabled`、`maxFactsPerSide`
+- **情绪 / 人格**：`enabled`、`dynamicsEnabled`
+- **本页**：`factsLimit`、`episodesLimit`、`turnsLimit`、`maxTextChars`、`allowReset`
+
+控件是自画的 switch / select / number（不依赖宿主 primitives），带 `role="switch"` 与 `aria-checked`；
+保存结果在标题右侧显示「保存中… / 已保存 / 保存失败: 原因」。
+
+### 四、其他
 
 - 本包 `package.json` 不再声明 `dsh.client`、不再导出 `./client`（v2.4.0 那版加过，已撤回）。
 - 「大脑」入口首次出现需要刷新页面；HMR 会在文件变更后自动换模块（本轮改完即时生效，无需重启）。

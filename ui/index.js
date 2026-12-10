@@ -6,13 +6,13 @@
  * 大脑的 4 个 Host 层是 4 个独立行，所以它们的包不能同时挂 `dsh.client`；
  * 界面单独成包、只留一行，客户端那半才注册得上。
  *
- * 职责只有两件：
- *   1. `GET  /api/dsh-brain/state`  把记忆 / 情绪 / 人格 / 上下文状态读成一个 JSON 快照；
- *   2. `POST /api/dsh-brain/action` 立即整理 / 重置记忆（重置要显式 confirm）。
+ * 职责：
+ *   1. `GET  /api/dsh-brain/state`     记忆 / 情绪 / 人格 / 上下文状态快照（只读数据）；
+ *   2. `GET  /api/dsh-brain/settings`  五行插件的当前配置（可改项的值）；
+ *   3. `POST /api/dsh-brain/action`    立即整理 / 重置记忆 / **保存配置**（走 ctx.configEditor 写回 profile）。
  *
- * 只读：不写库、不改原文。传输入口用 `ctx.connection.fetch`（认证浏览器专用的 exact fetch
- * 路由），挂在共享的 `/api` 通道上，和页面自己的 RPC 同一条链路 —— 鉴权与信任检查由框架负责，
- * 插件不自己开端口。没有 Web 的 profile（CLI）里自动跳过。
+ * 配置写回用的是宿主自己的 configEditor：和设置页里改插件配置是同一条 Loader 路径，
+ * 不是自己另写一份配置文件。
  */
 
 import fs from 'node:fs'
@@ -27,7 +27,11 @@ export const inject = []
 
 /** 路由路径（客户端 client.js 写死同一份）。 */
 const STATE_PATH = '/api/dsh-brain/state'
+const SETTINGS_PATH = '/api/dsh-brain/settings'
 const ACTION_PATH = '/api/dsh-brain/action'
+
+/** 可配置的行（与 cordis.patch.yml 的 id 一致）。 */
+const ROWS = ['dsh-memory', 'dsh-mood', 'dsh-persona', 'dsh-context', 'dsh-brain-ui']
 
 /** 重置需要这个确认词。 */
 const RESET_CONFIRM = 'RESET'
@@ -123,7 +127,7 @@ function safe(read, fallback) {
 }
 
 /**
- * 取一个大脑层服务（层被关掉时返回 undefined）。
+ * 取一个宿主服务（不存在时返回 undefined）。
  * @param {import('@deepseek-ai/cordis').Context} ctx Host 上下文。
  * @param {string} serviceName 服务名。
  */
@@ -217,7 +221,7 @@ function trimRuntime(snapshot) {
 }
 
 /**
- * 组装界面快照。
+ * 组装界面快照（只读数据）。
  * @param {import('@deepseek-ai/cordis').Context} ctx Host 上下文。
  * @param {typeof DEFAULT_CONFIG} config 归一化后的配置。
  * @param {string} dir 数据目录。
@@ -269,6 +273,114 @@ function buildState(ctx, config, dir) {
     },
     runtime: trimRuntime(safe(() => context?.snapshot() ?? null, null)),
   }
+}
+
+/** 从 Loader 条目里认出属于某一行的那条（不同 Loader 版本字段名不完全一致）。 */
+function findEntry(entries, row) {
+  for (const entry of entries) {
+    const candidates = [
+      entry?.options?.id,
+      entry?.id,
+      entry?.patchId,
+      entry?.options?.patchId,
+    ]
+    for (const candidate of candidates) {
+      if (candidate === row) return entry
+    }
+    const entryName = entry?.options?.name
+    if (typeof entryName === 'string') {
+      if (row.startsWith('dsh-brain-ui') && entryName === '@shenyue/dsh-brain-ui') return entry
+      if (entryName === `@shenyue/dsh-brain/plugins/${row.replace('dsh-', '')}`) return entry
+    }
+  }
+  return undefined
+}
+
+/**
+ * 读五行插件的当前配置（继承层 + profile 覆盖层合并后的效果值）。
+ * @param {import('@deepseek-ai/cordis').Context} ctx Host 上下文。
+ * @returns {object} 设置快照。
+ */
+function buildSettings(ctx) {
+  const editor = layer(ctx, 'configEditor')
+  if (editor === undefined || typeof editor.entries !== 'function') {
+    return { ok: true, available: false, rows: {}, at: new Date().toISOString() }
+  }
+  const configuration = safe(() => editor.configuration?.() ?? [], [])
+  const entries = safe(() => editor.entries() ?? [], [])
+  /** @type {Record<string, Record<string, unknown>>} */
+  const rows = {}
+  for (const row of ROWS) {
+    const found = configuration.find((item) => findEntry([item?.entry], row) !== undefined)
+    const inherited = found?.inherited !== null && typeof found?.inherited === 'object' ? found.inherited : {}
+    const override = found?.override !== null && typeof found?.override === 'object' ? found.override : {}
+    const entry = found?.entry ?? findEntry(entries, row)
+    const own = entry?.options?.config
+    const current = own !== null && typeof own === 'object' ? own : {}
+    rows[row] = {
+      // 优先级：显式覆盖 > 入口当前值 > 继承（bundle 默认）
+      ...inherited,
+      ...current,
+      ...override,
+    }
+  }
+  return {
+    ok: true,
+    available: true,
+    rows,
+    at: new Date().toISOString(),
+  }
+}
+
+/**
+ * 保存一行配置（走 configEditor：校验 + 落盘 + Loader 重配）。
+ * @param {import('@deepseek-ai/cordis').Context} ctx Host 上下文。
+ * @param {unknown} body 请求体 { row, values }。
+ * @returns {Promise<object>} 结果。
+ */
+async function runSave(ctx, body) {
+  const editor = layer(ctx, 'configEditor')
+  if (editor === undefined || typeof editor.edit !== 'function') {
+    return { ok: false, reason: 'config-editor-unavailable' }
+  }
+  const row = String(body?.row ?? '')
+  if (!ROWS.includes(row)) return { ok: false, reason: 'unknown-row' }
+  const values = body?.values
+  if (values === null || typeof values !== 'object' || Array.isArray(values)) {
+    return { ok: false, reason: 'bad-values' }
+  }
+  const cleaned = {}
+  for (const [key, value] of Object.entries(values)) {
+    if (!/^[A-Za-z][A-Za-z0-9_]{0,63}$/u.test(key)) continue
+    if (typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value)) || typeof value === 'string') {
+      cleaned[key] = value
+    }
+  }
+  if (Object.keys(cleaned).length === 0) return { ok: false, reason: 'nothing-to-save' }
+
+  const entries = safe(() => editor.entries() ?? [], [])
+  const entry = findEntry(entries, row)
+  if (entry === undefined) {
+    return {
+      ok: false,
+      reason: 'row-not-found',
+      seen: entries.slice(0, 12).map((item) => ({
+        id: item?.options?.id ?? item?.id ?? null,
+        name: item?.options?.name ?? null,
+        patchId: item?.patchId ?? null,
+      })),
+    }
+  }
+  try {
+    await editor.edit(entry, (current, inherited) => ({
+      ...(inherited !== null && typeof inherited === 'object' ? inherited : {}),
+      ...(current !== null && typeof current === 'object' ? current : {}),
+      ...cleaned,
+    }))
+  } catch (error) {
+    return { ok: false, reason: error?.message ?? String(error) }
+  }
+  return { ok: true, row, saved: cleaned }
 }
 
 /**
@@ -348,6 +460,10 @@ export function apply(ctx, rawConfig) {
     return jsonResponse(buildState(ctx, config, dir))
   }
 
+  async function settingsRoute() {
+    return jsonResponse(buildSettings(ctx))
+  }
+
   async function actionRoute(request) {
     let body
     try {
@@ -357,6 +473,11 @@ export function apply(ctx, rawConfig) {
     }
     const action = String(body?.action ?? '')
     const at = new Date().toISOString()
+    if (action === 'save') {
+      const result = await runSave(ctx, body)
+      log('ui-action', { action, row: body?.row ?? null, ok: result.ok === true, reason: result.reason ?? null, at })
+      return jsonResponse({ ...result, at }, result.ok === true ? 200 : 400)
+    }
     if (action === 'consolidate') {
       const result = await runConsolidate(ctx)
       log('ui-action', { action, ok: result.ok === true, sessions: result.results?.length ?? 0, at })
@@ -384,6 +505,12 @@ export function apply(ctx, rawConfig) {
         fetch: stateRoute,
       }))
       disposers.push(fetchRoutes.register({
+        path: SETTINGS_PATH,
+        methods: ['GET', 'HEAD'],
+        requestBody: 'buffered',
+        fetch: settingsRoute,
+      }))
+      disposers.push(fetchRoutes.register({
         path: ACTION_PATH,
         methods: ['POST'],
         requestBody: 'buffered',
@@ -408,7 +535,7 @@ export function apply(ctx, rawConfig) {
 
   log('plugin-apply', {
     dir,
-    routes: [STATE_PATH, ACTION_PATH],
+    routes: [STATE_PATH, SETTINGS_PATH, ACTION_PATH],
     allowReset: config.allowReset,
   })
 }
