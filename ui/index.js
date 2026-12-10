@@ -1,28 +1,31 @@
 /**
- * dsh-brain-ui：给「大脑」装一张界面（Host 侧）。
+ * @shenyue/dsh-brain-ui —— 「设置 → 大脑」的 Host 半。
  *
- * 为什么单独一行：前四层都是纯 Host 插件，Web 端看不见任何东西，只能在对话里敲
- * `/brain`。这一行只做两件事：
+ * 为什么单独成一个包：DSH 的 client-modules 只允许**一个包对应一个 Loader 源**
+ * （同一 package name 解析出多个 active Loader source 会被判冲突、整个客户端模块被丢弃）。
+ * 大脑的 4 个 Host 层是 4 个独立行，所以它们的包不能同时挂 `dsh.client`；
+ * 界面单独成包、只留一行，客户端那半才注册得上。
+ *
+ * 职责只有两件：
  *   1. `GET  /api/dsh-brain/state`  把记忆 / 情绪 / 人格 / 上下文状态读成一个 JSON 快照；
  *   2. `POST /api/dsh-brain/action` 立即整理 / 重置记忆（重置要显式 confirm）。
  *
- * 它不写库、不改记忆，只是把既有服务（brainMemory / brainMood / brainPersona /
- * brainContext）读出来给浏览器；四层任一缺席都能降级工作。
- *
- * 传输入口用 `ctx.connection.fetch`（认证浏览器专用的 exact fetch 路由），路由挂在
- * 共享的 `/api` 通道上 —— 和页面自己的 RPC 走同一条链路，因此凭据、信任检查都由
- * 框架负责，插件不自己开端口、不做鉴权。没有 Web 的 profile（CLI）里自动跳过。
+ * 只读：不写库、不改原文。传输入口用 `ctx.connection.fetch`（认证浏览器专用的 exact fetch
+ * 路由），挂在共享的 `/api` 通道上，和页面自己的 RPC 同一条链路 —— 鉴权与信任检查由框架负责，
+ * 插件不自己开端口。没有 Web 的 profile（CLI）里自动跳过。
  */
 
-import { createLayerLog, resolveDataDir } from '../store.js'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 
 /** Loader 行 id 里的插件名。 */
 export const name = 'dsh-brain-ui'
 
-/** connection 用可选项读取（CLI / 无 Web 的 profile 里本行静默不工作）。 */
+/** connection 用可选项读取。 */
 export const inject = []
 
-/** 路由路径（客户端写死同一份，改这里要同步改 client.js）。 */
+/** 路由路径（客户端 client.js 写死同一份）。 */
 const STATE_PATH = '/api/dsh-brain/state'
 const ACTION_PATH = '/api/dsh-brain/action'
 
@@ -69,6 +72,39 @@ function normalizeUiConfig(raw) {
   return { config, warnings }
 }
 
+/** 数据目录（与大脑四层保持一致：默认 `%USERPROFILE%\.dsh\dsh-brain`）。 */
+function resolveDataDir(configured) {
+  return typeof configured === 'string' && configured.trim().length > 0
+    ? configured.trim()
+    : path.join(os.homedir(), '.dsh', 'dsh-brain')
+}
+
+/** 与四层共用的 JSONL 日志（写在同一个 brain.log 里）。 */
+function createLayerLog(dir, layer) {
+  const file = path.join(dir, 'brain.log')
+  const rotateBytes = 2 * 1024 * 1024
+  try {
+    fs.mkdirSync(dir, { recursive: true })
+  } catch {
+    /* 目录建不出来就只打控制台 */
+  }
+  return (event, data = {}) => {
+    const entry = { ts: new Date().toISOString(), layer, event, ...data }
+    console.log(`[${layer}] ${JSON.stringify(entry)}`)
+    try {
+      const stat = fs.statSync(file, { throwIfNoEntry: false })
+      if (stat && stat.size > rotateBytes) fs.renameSync(file, `${file}.1`)
+    } catch {
+      /* 滚动失败就继续追加 */
+    }
+    try {
+      fs.appendFileSync(file, `${JSON.stringify(entry)}\n`, 'utf8')
+    } catch {
+      /* 日志失败不影响主流程 */
+    }
+  }
+}
+
 /** 截断文本，避免把整段原文塞进浏览器。 */
 function clip(text, limit) {
   const value = String(text ?? '').replace(/\s+/gu, ' ').trim()
@@ -76,7 +112,7 @@ function clip(text, limit) {
   return `${value.slice(0, Math.max(1, limit - 1))}…`
 }
 
-/** 读一个服务/取值，异常一律给兜底值（界面不能因为某个字段失败整页挂掉）。 */
+/** 读一个服务/取值，异常一律给兜底值。 */
 function safe(read, fallback) {
   try {
     const value = read()
@@ -111,7 +147,7 @@ function jsonResponse(payload, status = 200) {
   })
 }
 
-/** 事实精简（只留界面要用的字段）。 */
+/** 事实精简。 */
 function trimFacts(facts, maxChars, limit) {
   const list = Array.isArray(facts) ? facts : []
   return list.slice(0, limit).map((fact) => ({
@@ -286,7 +322,7 @@ function runReset(ctx) {
 }
 
 /**
- * 挂载界面层。
+ * 挂载界面层的 Host 半。
  * @param {import('@deepseek-ai/cordis').Context} ctx Host 上下文。
  * @param {unknown} rawConfig 行配置。
  */

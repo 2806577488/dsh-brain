@@ -1,0 +1,36 @@
+{
+  "name": "@shenyue/dsh-brain-ui",
+  "version": "2.4.0",
+  "private": true,
+  "type": "module",
+  "description": "Web settings page for @shenyue/dsh-brain: a read-only brain snapshot (memory, mood, persona) plus consolidate and reset actions over an authenticated fetch route.",
+  "license": "MIT",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-settings-shell"
+      ]
+    }
+  }
+}

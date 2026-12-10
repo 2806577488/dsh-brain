@@ -1,12 +1,14 @@
 /**
- * @shenyue/dsh-brain 的浏览器端：设置 → 大脑。
+ * @shenyue/dsh-brain-ui 的浏览器端：设置 → 大脑。
  *
- * 数据全部来自 Host 侧 `dsh-brain-ui` 行注册的两个本机回环路由
- * （`/dsh-brain/state`、`/dsh-brain/action`）；这里不读别的插件 DOM、
+ * 数据全部来自 Host 侧 `dsh-brain-ui` 行注册的两个认证浏览器路由
+ * （`/api/dsh-brain/state`、`/api/dsh-brain/action`）；这里不读别的插件 DOM、
  * 不写 document.body，只用宿主主题变量画自己的卡片。
+ *
+ * 注意：`id` 必须等于本包名（不是 @shenyue/dsh-brain）——模块系统按包名核对注册。
  */
 window.__ModuleLoader__.load({
-  id: '@shenyue/dsh-brain',
+  id: '@shenyue/dsh-brain-ui',
   factory(require) {
     const React = require('react')
     const h = React.createElement
@@ -397,13 +399,20 @@ window.__ModuleLoader__.load({
       const personaTraits = persona?.traits ?? null
       const personaCard = h('div', { className: 'dsh-brain-card' },
         h('div', { className: 'dsh-brain-card-title' }, t('persona')),
-        personaTraits === null
+        personaTraits === null || typeof personaTraits !== 'object'
           ? h('div', { className: 'dsh-brain-empty' }, '—')
           : h('div', null,
-              Object.keys(personaTraits).slice(0, 8).map((key) => {
-                const value = personaTraits[key]
-                if (value !== null && typeof value === 'object') return null
-                return h(Meter, { key, label: String(key), value })
+              ['user', 'self'].map((side) => {
+                const traits = personaTraits[side]
+                if (traits === null || typeof traits !== 'object') return null
+                return h('div', { key: side },
+                  h('div', { className: 'dsh-brain-stat-label', style: { marginTop: '6px' } }, side),
+                  Object.keys(traits).slice(0, 8).map((key) => h(Meter, {
+                    key: `${side}-${key}`,
+                    label: String(key),
+                    value: traits[key],
+                  })),
+                )
               }),
             ),
       )

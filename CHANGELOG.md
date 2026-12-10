@@ -2,42 +2,46 @@
 
 ## v2.4.0 — Web 界面（设置 → 大脑）
 
-> 新增第 5 行插件 `dsh-brain-ui`（Host）+ 浏览器端 `client.js`；schema 仍是 13，
-> 前四层配置与默认行为**一个字没改**，只是多了一个入口和一个只读页面。
+> 新增**第二个包** `@shenyue/dsh-brain-ui`（仓库 `ui/` 目录，一行 Host 插件 + 浏览器端）；
+> 本包（`@shenyue/dsh-brain`）的 schema 13、四层配置与默认行为**一个字没改**。
+> 安装时要装两个目录：`dsh-brain` 和 `dsh-brain/ui`。
 
-### 一、界面（客户端）
+### 为什么分成两个包（踩到的两个硬约束）
 
-- `client.js`：注册 `settings.section`（`id: 'brain'`，`order: 30`，label 走 client locale，
-  中英双语）+ `settings.section.icon`（同 id 的导航图标）。入口在 **设置 → 大脑**，
-  与 General / Models / Plugins 并列。
+1. **一个包只能对应一个 Loader 源**：`dsh-client-modules` 在 `reconcilePackage` 里发现同一
+   package name 被多个 active Loader 行解析出来时直接抛
+   `resolves from multiple active Loader sources`，整个客户端模块被丢弃。本包有 4 个 Host 行
+   （4 个源），所以客户端那半不能挂在这里，必须由「只有一行」的独立包提供。
+2. **客户端注册 id 必须等于包名**：客户端脚本里的
+   `window.__ModuleLoader__.load({ id })` 若写错（例如仍写 `@shenyue/dsh-brain`），
+   Web 端会报 `loaded without registering "@shenyue/dsh-brain-ui" via __ModuleLoader__.load`
+   并在「设置 → 内置插件」里显示失败。两边名字必须一致。
+
+### 一、界面（客户端，`ui/client.js`）
+
+- 注册 `settings.section`（`id: 'brain'`，`order: 30`，label 走 client locale，中英双语）
+  + `settings.section.icon`（同 id 的导航图标）。入口在 **设置 → 大脑**。
 - 页面内容：计数卡（轮次/事实/情节/已归档）、关于你 / 关于我两列事实（来源 + kind + 低置信标记）、
-  情绪五条量表（用户 valence/energy、助手 valence/energy/affection + status）、人格量表、
+  情绪五条量表（用户 valence/energy、助手 valence/energy/affection + status）、人格量表（user/self 两侧）、
   最近情节、最近对话、脚注（上次整理 / 待整理 / 数据目录 / 归档·角色·感受开关）。
-- 样式只用宿主主题变量（`--dsw-alias-*`），自带 class 前缀 `dsh-brain-`；
-  不 require 宿主 primitives、不写 `document.body`、不读别的插件 DOM。
-- 组件内样式用 `<style>` 元素随组件挂载/卸载，locale 注册走 `ctx.effect` 清理。
+- 样式只用宿主主题变量（`--dsw-alias-*`），class 前缀 `dsh-brain-`；不 require 宿主 primitives、
+  不写 `document.body`、不读别的插件 DOM；组件内 `<style>` 随挂载/卸载，locale 注册走 `ctx.effect`。
 
-### 二、传输入口（Host）
+### 二、传输入口（Host，`ui/index.js`）
 
-- 新行 `dsh-brain-ui`（`src/plugins/ui.js`），`config`：`enabled` / `dataDir` /
-  `factsLimit`(60) / `episodesLimit`(10) / `turnsLimit`(8) / `maxTextChars`(160) / `allowReset`。
 - 用 `ctx.connection.fetch.register()` 注册两个**认证浏览器专用** exact fetch 路由：
   `GET|HEAD /api/dsh-brain/state`、`POST /api/dsh-brain/action`（`requestBody: 'buffered'`）。
-  和页面自己的 RPC 走同一条 `/api` 链路，插件不自己开端口、不做鉴权；
-  没有 `connection`（CLI profile）时这一行静默跳过。
-- 动作：`consolidate`（把还有未整理轮次的会话各触发一次 `brainContext.consolidateNow`，最多 3 个会话，
-  不写会话、不压缩）、`reset`（必须 `confirm: 'RESET'`，`brainMemory/brainMood/brainPersona`
-  各自 `reset()`，各自默认先 `VACUUM INTO` 备份）。
-- 只读读取方：`brainMemory.counts()/facts()/episodes()/recentTurns()`、
-  `brainMood.current()`、`brainPersona.traits()/baseline()`、`brainContext.snapshot()`；
-  每层缺席都能降级（JSON 里 `layers` 标记）。
+  和页面自己的 RPC 走同一条 `/api` 链路，插件不自己开端口、不做鉴权；无 `connection`（CLI）时静默跳过。
+- 动作：`consolidate`（把还有未整理轮次的会话各触发一次 `brainContext.consolidateNow`，最多 3 个会话）、
+  `reset`（必须 `confirm: 'RESET'`，三层各自 `reset()`，各自默认先 `VACUUM INTO` 备份）。
+- 读取方：`brainMemory.counts()/facts()/episodes()/recentTurns()`、`brainMood.current()`、
+  `brainPersona.traits()/baseline()`、`brainContext.snapshot()`；任一层缺席都能降级（JSON 里 `layers` 标记）。
 
 ### 三、其他
 
-- `package.json`：加 `./client` 导出、`files: client.js`、`dsh.client`（`platform: web`、
-  `immediately: true`、`inject: ['@deepseek-ai/dsh-client-ui-settings-shell']`）；版本 → `2.4.0`。
-- 界面首次生效需要刷新页面；「大脑」入口没出现就重启一次 DSH（客户端模块表在启动时组装）。
-- 验证范围：Host 侧路由注册与四层服务读取已在运行中的实例上确认；页面的最终渲染需要刷新/重启后目视确认。
+- 本包 `package.json` 不再声明 `dsh.client`、不再导出 `./client`（v2.4.0 那版加过，已撤回）。
+- 「大脑」入口首次出现需要刷新页面；HMR 会在文件变更后自动换模块（本轮改完即时生效，无需重启）。
+- 验证：页面已在运行中的实例上确认可用（计数、事实、情绪、人格、情节、对话均渲染，接口返回真实数据）。
 
 
 ## v2.3.8 — access auto 切换判据 + felt 语义回归（schema 13 不变）

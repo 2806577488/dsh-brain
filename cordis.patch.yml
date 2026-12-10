@@ -170,19 +170,3 @@
         consolidateEpisodeMaxChars: 160
         summaryAppendMaxChars: 600
         debugConsolidate: false
-
-    # v2.4.0：界面层。只读快照 + 立即整理 / 重置记忆，给 Web 端「设置 → 大脑」用。
-    # 没有 Web 的 profile（CLI）会自动跳过，不影响前四层。
-    - id: dsh-brain-ui
-      name: '@shenyue/dsh-brain/plugins/ui'
-      config:
-        enabled: true
-        dataDir: ''
-        # 界面上一侧最多列多少条事实、多少条情节、最近多少轮对话。
-        factsLimit: 60
-        episodesLimit: 10
-        turnsLimit: 8
-        # 每条文本在浏览器里最多显示多少字符（原文仍在库里）。
-        maxTextChars: 160
-        # 关掉后界面上不出现「重置记忆」按钮。
-        allowReset: true

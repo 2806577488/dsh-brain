@@ -1,0 +1,22 @@
+# @shenyue/dsh-brain-ui：界面层（bundle patch）。
+#
+# 单独成包的原因：DSH 的 client-modules 只允许一个包对应一个 Loader 源，
+# 大脑的 4 个 Host 层是 4 个独立行（4 个源），所以客户端模块必须由这个「一行」的包提供。
+# 这个包只做界面：读大脑四层的服务 + 两个认证浏览器路由，不写库、不改原文。
+
+- insert:
+    - id: dsh-brain-ui
+      name: '@shenyue/dsh-brain-ui'
+      config:
+        # 关掉后不注册任何路由（页面上也读不到数据）。
+        enabled: true
+        # 与大脑四层一致的数据目录；空 = %USERPROFILE%\.dsh\dsh-brain
+        dataDir: ''
+        # 页面上一侧最多列多少条事实、多少条情节、最近多少轮对话。
+        factsLimit: 60
+        episodesLimit: 10
+        turnsLimit: 8
+        # 每条文本在浏览器里最多显示多少字符（原文仍在库里）。
+        maxTextChars: 160
+        # 关掉后界面上不出现「重置记忆」按钮。
+        allowReset: true

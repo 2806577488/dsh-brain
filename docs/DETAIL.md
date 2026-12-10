@@ -1,17 +1,21 @@
 # DSH 助手大脑（@shenyue/dsh-brain v2.4.0）
 
-v2.4.0 只加**界面**，不改记忆/情绪/人格/上下文四层的任何默认行为（schema 仍 13）：
+v2.4.0 只加**界面**，不改记忆/情绪/人格/上下文四层的任何默认行为（schema 仍 13）。
+界面在**独立包** `@shenyue/dsh-brain-ui`（本仓库 `ui/` 目录）：一个包只能对应一个 Loader 源，
+而大脑这四层是四行四源，客户端那半必须由「只有一行」的包提供。
 
-1. **设置 → 大脑**：新增第 5 行 `dsh-brain-ui`（Host）+ `client.js`（浏览器）。页面显示四张计数卡
-   （轮次/事实/情节/已归档）、关于你 / 关于我两列事实（带来源与置信标签）、情绪五条量表、
-   人格量表、最近情节、最近对话、运行状态脚注；顶部三个动作：刷新 / 立即整理 / 重置记忆
-   （重置需二次确认，三层各自先 `VACUUM INTO` 备份）。
-2. **传输**：Host 侧用 `ctx.connection.fetch.register()` 注册认证浏览器专用路由
+1. **设置 → 大脑**：`ui/client.js` 注册 `settings.section`（`id: brain`，`order: 30`）+ 导航图标。
+   页面显示四张计数卡（轮次/事实/情节/已归档）、关于你 / 关于我两列事实（带来源与置信标签）、
+   情绪五条量表、人格量表（user/self 两侧）、最近情节、最近对话、运行状态脚注；
+   顶部三个动作：刷新 / 立即整理 / 重置记忆（重置需二次确认，三层各自先 `VACUUM INTO` 备份）。
+2. **传输**：`ui/index.js` 用 `ctx.connection.fetch.register()` 注册认证浏览器专用路由
    `GET /api/dsh-brain/state`、`POST /api/dsh-brain/action`，与页面自己的 RPC 同一条 `/api` 链路；
    插件不自己开端口、不做鉴权；CLI profile 里自动跳过。
 3. **可调**：`factsLimit`(60) / `episodesLimit`(10) / `turnsLimit`(8) / `maxTextChars`(160) /
    `allowReset`(true)。页面只读，唯一破坏性动作是 `allowReset` 控制的重置。
-4. **生效**：刷新页面；入口仍未出现则重启一次 DSH（客户端模块表在启动时组装）。
+4. **安装**：两个目录都要装（`dsh-brain` 与 `dsh-brain/ui`）。客户端脚本里的
+   `window.__ModuleLoader__.load({ id })` 必须写 `@shenyue/dsh-brain-ui`，
+   写错会在「设置 → 内置插件」里报 `loaded without registering ...`。
 
 v2.3.8 是两件事（**schema 13 不变、默认行为不变**）：
 
