@@ -80,6 +80,7 @@ window.__ModuleLoader__.load({
         hintArchiveDryRun: 'Dry run = compute only (no DB writes, no surface change). Turn it off to archive for real.',
         hintArchiveAtPercent: 'Archive attempts start once context use passes this share.',
         hintKeepRecentTurns: 'Recent turns never enter the archive span.',
+        hintArchiveMaxTurnsPerBatch: 'How many turns one batch may archive. Larger frees more at once and lowers the sawtooth.',
       },
       'zh-CN': {
         nav: '大脑',
@@ -141,6 +142,7 @@ window.__ModuleLoader__.load({
         hintArchiveDryRun: '演练 = 只算不写（不落库、不改 surface）。关掉它才会真归档。',
         hintArchiveAtPercent: '上下文占用超过这个比例才开始尝试归档。',
         hintKeepRecentTurns: '最近这些轮次永远不进入归档区间。',
+        hintArchiveMaxTurnsPerBatch: '一批最多归档多少轮。调大 = 一次腾出更多空间、锯齿更低。',
       },
     }
 
@@ -288,6 +290,7 @@ window.__ModuleLoader__.load({
           { key: 'archiveDryRun', kind: 'boolean', en: 'Archive dry run', zh: '归档演练（只写日志）' },
           { key: 'archiveAtPercent', kind: 'number', min: 0.1, max: 0.95, step: 0.05, en: 'Trigger at context use', zh: '触发占用比例' },
           { key: 'keepRecentTurns', kind: 'number', min: 1, max: 20, step: 1, en: 'Keep recent turns', zh: '保留最近轮次' },
+          { key: 'archiveMaxTurnsPerBatch', kind: 'number', min: 1, max: 50, step: 1, en: 'Turns archived per batch', zh: '每批归档轮数' },
           { key: 'consolidateEnabled', kind: 'boolean', en: 'Background consolidation', zh: '后台整理' },
           { key: 'consolidateEveryTurns', kind: 'number', min: 1, max: 30, step: 1, en: 'Consolidate every N turns', zh: '每 N 轮整理' },
           { key: 'idleConsolidateMs', kind: 'number', min: 10000, max: 600000, step: 10000, en: 'Idle consolidate (ms)', zh: '空闲整理（毫秒）' },
@@ -435,7 +438,7 @@ window.__ModuleLoader__.load({
             banner,
             group.fields.map((field) => {
               const hintKey = `hint${field.key.charAt(0).toUpperCase()}${field.key.slice(1)}`
-              const hintText = ['archiveEnabled', 'archiveDryRun', 'archiveAtPercent', 'keepRecentTurns'].includes(field.key)
+              const hintText = ['archiveEnabled', 'archiveDryRun', 'archiveAtPercent', 'keepRecentTurns', 'archiveMaxTurnsPerBatch'].includes(field.key)
                 ? t(hintKey)
                 : null
               return h(SettingsRow, {

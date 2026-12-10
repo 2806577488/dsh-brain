@@ -155,7 +155,9 @@
         archiveEnabled: false
         archiveAtPercent: 0.5
         keepRecentTurns: 4
-        archiveMaxTurnsPerBatch: 8
+        # 一批最多归档多少轮（v2.4.0：8 → 12）。大一点 = 一次腾出更多空间、锯齿更低；
+        # 代价是一次改动的区间更长，出问题时可回退的一批范围也更大。
+        archiveMaxTurnsPerBatch: 12
         archiveMarker: oneline
         # 空数组 = 对所有会话生效；要限定范围就填 session id。
         archiveSessionIds: []
