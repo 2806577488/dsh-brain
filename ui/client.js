@@ -74,6 +74,12 @@ window.__ModuleLoader__.load({
         saved: 'Saved',
         saveFailed: 'Save failed',
         restartHint: 'Some changes apply immediately; layer switches apply on the next activation.',
+        archiveDryBanner: 'Dry run: the archiver only computes a plan and writes one archive-dry-run line to brain.log — it does not archive.',
+        archiveLiveBanner: 'Live archiving is ON: it persists the originals to memory_turns and replaces that span of the session surface. DSH compaction may touch the same span — consider the archiveSessionIds whitelist first.',
+        hintArchiveEnabled: 'With dry run also on, enabling this only produces a plan and a log line; nothing is archived.',
+        hintArchiveDryRun: 'Dry run = compute only (no DB writes, no surface change). Turn it off to archive for real.',
+        hintArchiveAtPercent: 'Archive attempts start once context use passes this share.',
+        hintKeepRecentTurns: 'Recent turns never enter the archive span.',
       },
       'zh-CN': {
         nav: '大脑',
@@ -129,6 +135,12 @@ window.__ModuleLoader__.load({
         saved: '已保存',
         saveFailed: '保存失败',
         restartHint: '开关类改动即时生效；整层开关在下次激活时生效。',
+        archiveDryBanner: '演练中：归档器只算一遍并往 brain.log 写一行 archive-dry-run，不会真的归档。',
+        archiveLiveBanner: '真归档已开启：会把原文落进 memory_turns 并替换会话 surface。DSH 自己的压缩可能改同一段，建议先用 archiveSessionIds 白名单小范围试。',
+        hintArchiveEnabled: '同时开着「归档演练」时，这个开关只产出计划 + 一行日志，不会真归档。',
+        hintArchiveDryRun: '演练 = 只算不写（不落库、不改 surface）。关掉它才会真归档。',
+        hintArchiveAtPercent: '上下文占用超过这个比例才开始尝试归档。',
+        hintKeepRecentTurns: '最近这些轮次永远不进入归档区间。',
       },
     }
 
@@ -178,6 +190,9 @@ window.__ModuleLoader__.load({
 .dsh-brain-setting:first-of-type{border-top:0}
 .dsh-brain-setting-label{min-width:0}
 .dsh-brain-setting-key{font-size:10px;color:var(--dsw-alias-label-secondary);font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.dsh-brain-hint{font-size:11px;line-height:1.45;color:var(--dsw-alias-label-secondary);margin-top:3px;max-width:46ch}
+.dsh-brain-banner{margin:6px 0 2px;padding:7px 9px;border-radius:6px;font-size:11px;line-height:1.5;color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l1)}
+.dsh-brain-banner--warn{color:var(--dsw-alias-label-primary);border-color:var(--dsw-alias-state-warn-primary);background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 12%,transparent)}
 .dsh-brain-switch{position:relative;flex:none;width:34px;height:20px;border-radius:999px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-2);cursor:pointer;padding:0;transition:background .12s ease}
 .dsh-brain-switch:disabled{opacity:.55;cursor:default}
 .dsh-brain-switch--on{background:var(--dsw-alias-brand-primary);border-color:transparent}
@@ -335,7 +350,7 @@ window.__ModuleLoader__.load({
       }, h('span', { className: 'dsh-brain-switch-dot' }))
     }
 
-    function SettingsRow({ field, value, t, locale, onSave, disabled }) {
+    function SettingsRow({ field, value, t, locale, onSave, disabled, hint }) {
       const label = locale.active !== undefined && String(locale.active).startsWith('zh') ? field.zh : field.en
       const save = (next) => { onSave(field.key, next) }
       let control
@@ -373,6 +388,9 @@ window.__ModuleLoader__.load({
         h('div', { className: 'dsh-brain-setting-label' },
           h('div', null, label),
           h('div', { className: 'dsh-brain-setting-key' }, field.key),
+          hint === undefined || hint === null || hint.length === 0
+            ? null
+            : h('div', { className: 'dsh-brain-hint' }, hint),
         ),
         control,
       )
@@ -400,18 +418,39 @@ window.__ModuleLoader__.load({
                   : t('saved'),
           ),
         ),
-        FIELD_GROUPS.map((group) => h('div', { className: 'dsh-brain-group', key: `${group.row}-${group.zh}` },
-          h('div', { className: 'dsh-brain-group-title' }, locale.active !== undefined && String(locale.active).startsWith('zh') ? group.zh : group.en),
-          group.fields.map((field) => h(SettingsRow, {
-            key: `${group.row}-${field.key}`,
-            field,
-            value: settings.rows?.[group.row]?.[field.key],
-            t,
-            locale,
-            disabled,
-            onSave: (key, next) => { onSave(group.row, key, next) },
-          })),
-        )),
+        FIELD_GROUPS.map((group) => {
+          const isZh = locale.active !== undefined && String(locale.active).startsWith('zh')
+          const archiveRow = settings.rows?.['dsh-context'] ?? {}
+          const archiveOn = archiveRow.archiveEnabled === true
+          const archiveDry = archiveRow.archiveDryRun !== false
+          const banner = group.zh !== '归档与整理'
+            ? null
+            : archiveOn !== true
+              ? null
+              : h('div', {
+                  className: `dsh-brain-banner${archiveDry ? '' : ' dsh-brain-banner--warn'}`,
+                }, t(archiveDry ? 'archiveDryBanner' : 'archiveLiveBanner'))
+          return h('div', { className: 'dsh-brain-group', key: `${group.row}-${group.zh}` },
+            h('div', { className: 'dsh-brain-group-title' }, isZh ? group.zh : group.en),
+            banner,
+            group.fields.map((field) => {
+              const hintKey = `hint${field.key.charAt(0).toUpperCase()}${field.key.slice(1)}`
+              const hintText = ['archiveEnabled', 'archiveDryRun', 'archiveAtPercent', 'keepRecentTurns'].includes(field.key)
+                ? t(hintKey)
+                : null
+              return h(SettingsRow, {
+                key: `${group.row}-${field.key}`,
+                field,
+                value: settings.rows?.[group.row]?.[field.key],
+                t,
+                locale,
+                disabled,
+                hint: hintText,
+                onSave: (key, next) => { onSave(group.row, key, next) },
+              })
+            }),
+          )
+        }),
         h('div', { className: 'dsh-brain-foot' }, t('restartHint')),
       )
     }

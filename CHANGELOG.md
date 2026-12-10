@@ -56,6 +56,14 @@
 控件是自画的 switch / select / number（不依赖宿主 primitives），带 `role="switch"` 与 `aria-checked`；
 保存结果在标题右侧显示「保存中… / 已保存 / 保存失败: 原因」。
 
+**归档相关的提示**（v2.4.0 同日补）：`archiveEnabled` / `archiveDryRun` / `archiveAtPercent` /
+`keepRecentTurns` 四个字段下方各有一行说明；「归档与整理」分组顶部还会根据当前状态出一条横幅：
+
+- `archiveEnabled && archiveDryRun` → 「演练中：只算一遍并写一行 archive-dry-run，不会真的归档」
+- `archiveEnabled && !archiveDryRun` → 警示色横幅「真归档已开启：会落 memory_turns 并替换会话 surface」
+
+这组状态是实时的：拨一下开关横幅立刻变。
+
 ### 四、其他
 
 - 本包 `package.json` 不再声明 `dsh.client`、不再导出 `./client`（v2.4.0 那版加过，已撤回）。
