@@ -268,6 +268,9 @@ export const COGNITIVE_MAX_LINES = 16
 const COGNITIVE_GROUPS = Object.freeze([
   { key: 'observation', cap: 260 },
   { key: 'archive', cap: 320 },
+  // Phase 4.4：持续事项（匹配 Record 及其摘要/知识/未完成 Action/最近 Decision）。
+  // 排在「相关经历」之前（§7 顺序：匹配 Record → 最近 Episode），低于当前观察与档案。
+  { key: 'continuity', cap: 260 },
   { key: 'experience', cap: 220 },
   { key: 'relation', cap: 140 },
   { key: 'belief', cap: 180 },
@@ -283,6 +286,9 @@ const COGNITIVE_GROUPS = Object.freeze([
  *   - 先按优先级 + 档位软上限装箱，再把被软上限压住的行按优先级回填；
  *   - SELF_OBSERVATION / SELF_MEMORY 关键项排在最前，所以先丢的永远是
  *     PUBLIC_KNOWLEDGE / SHARED_KNOWLEDGE / 长期关系这类低优先内容。
+ *
+ * Phase 4.4：`composed.continuity` 存在时追加「持续事项」行（当前事项 / 摘要 / 知识 /
+ * 未完成 Action / 最近 Decision），与其它档位共用同一套行级预算；没有就不输出。
  *
  * @param {object|null} composed `memory.composeCognitiveContext()` 的结果。
  * @param {{maxChars?: number, maxLines?: number}} [options] 预算（默认 1000 字符 / 16 行）。
@@ -329,13 +335,47 @@ export function renderCognitiveContext(composed, options = {}) {
       `[SELF_MEMORY] 当前状态：valence=${Number(composed.mood.valence).toFixed(2)} energy=${Number(composed.mood.energy).toFixed(2)}`,
     )
   }
-  // 3) 实体 / Episode —— 本轮相关的对象与经历。
+  // 3) 持续事项（Phase 4.4，§7）—— 匹配 Record → 摘要 → 关键知识 → 未完成 Action → 最近 Decision。
+  // 只在 `composeCognitiveContext({ recordId })` 显式加载过事项时才有内容；
+  // 没有 continuity 时一行都不输出（不猜最近事项）。
+  const continuity = composed.continuity
+  if (continuity !== null && typeof continuity === 'object' && continuity.record) {
+    const record = continuity.record
+    const tag = oneLine(continuity.sourceTag ?? 'SELF_EXPERIENCE', 32) || 'SELF_EXPERIENCE'
+    const recordTitle = oneLine(record.title ?? '', 60)
+    const recordStatus = oneLine(record.status ?? '', 24)
+    if (recordTitle.length > 0) {
+      push(
+        'continuity',
+        `[${tag}] 当前事项：${recordStatus.length > 0 ? `${recordTitle}（${recordStatus}）` : recordTitle}`,
+      )
+    }
+    const recordSummary = oneLine(record.summary ?? record.description ?? '', 120)
+    if (recordSummary.length > 0) push('continuity', `[${tag}] 事项摘要：${recordSummary}`)
+    for (const item of rowsOf(continuity.knowledge).slice(0, 2)) {
+      const content = oneLine(item.content ?? '', 90)
+      if (content.length === 0) continue
+      push('continuity', `[${tag}] 事项知识（${oneLine(item.knowledgeType ?? 'note', 24)}）：${content}`)
+    }
+    // 未完成 Action 排在最近 Decision 之前：正在进行的事情最该被接上。
+    for (const item of rowsOf(continuity.actions).slice(0, 2)) {
+      const actionTitle = oneLine(item.title ?? '', 80)
+      if (actionTitle.length === 0) continue
+      push('continuity', `[${tag}] 未完成：${actionTitle}（${oneLine(item.status ?? 'pending', 24)}）`)
+    }
+    for (const item of rowsOf(continuity.decisions).slice(0, 2)) {
+      const decisionTitle = oneLine(item.title ?? '', 80)
+      if (decisionTitle.length === 0) continue
+      push('continuity', `[${tag}] 最近决策：${decisionTitle}（${oneLine(item.status ?? 'proposed', 24)}）`)
+    }
+  }
+  // 4) 实体 / Episode —— 本轮相关的对象与经历。
   const entityName = oneLine(composed.entity?.name ?? composed.entity?.title ?? '', 40)
   if (entityName.length > 0) push('experience', `[SELF_MEMORY] 当前对象：${entityName}`)
   if (composed.episode) {
     push('experience', `[SELF_EXPERIENCE] 相关经历：${oneLine(composed.episode.summary ?? '', 120)}`)
   }
-  // 4) 相关经历（关系互动状态）。
+  // 5) 相关经历（关系互动状态）。
   for (const relationship of rowsOf(composed.relationships).slice(0, 2)) {
     const relationType = relationship.relationshipType ?? relationship.relationship_type ?? relationship.type ?? '关系'
     const state = { ...(relationship.state ?? {}) }
@@ -345,18 +385,18 @@ export function renderCognitiveContext(composed, options = {}) {
       `[SELF_MEMORY] 与${relationship.targetType}:${relationship.targetId} 的${relationType}：${JSON.stringify(state)}`,
     )
   }
-  // 5) 观点 —— 低一档，预算不够时先丢。
+  // 6) 观点 —— 低一档，预算不够时先丢。
   for (const belief of rowsOf(composed.beliefs).slice(0, 3)) {
     push('belief', `[${belief.sourceTag ?? 'SELF_BELIEF'}] ${oneLine(belief.proposition, 100)}`)
   }
-  // 6) 共享知识 —— 更低一档。
+  // 7) 共享知识 —— 更低一档。
   for (const shared of rowsOf(composed.sharedKnowledge).slice(0, 3)) {
     push(
       'shared',
       `[SHARED_KNOWLEDGE] 来自 ${shared.sourceCharacterId} 的共享知识：${oneLine(shared.content, 100)}`,
     )
   }
-  // 7) 长期知识 —— 最低一档，超预算时最先整档丢。
+  // 8) 长期知识 —— 最低一档，超预算时最先整档丢。
   for (const item of rowsOf(composed.publicKnowledge).slice(0, 3)) {
     push('longterm', `[PUBLIC_KNOWLEDGE] ${oneLine(item.title, 60)}：${oneLine(item.content, 100)}`)
   }
@@ -415,6 +455,8 @@ export function buildContextText(input) {
     accessMode: accessModeOverride = '',
     // v2.3.8：配置里的原始模式（`auto` 时 `accessMode` 已是决议结果，这里保留原值用于观测）。
     accessConfiguredMode = '',
+    // Phase 4.4（§7）：显式指定要加载的持续事项；不传则不加载（由 Resolver 的强证据决定，见下）。
+    recordId = '',
   } = input ?? {}
   const maxChars = Math.max(200, Number(config.maxChars ?? 1800))
   const factLimit = Number(config.factLimit ?? 6)
@@ -913,6 +955,28 @@ export function buildContextText(input) {
   })
   // v3.5.2（Phase 3 规范残余）：认知段在**预算计算之前**渲染，长度从这里预留 ——
   // 否则它会像早期的实体段一样挤爆 `maxChars`，最后把收尾提示/最后一行切掉。
+  // Phase 4.4（§7）：事务接线的唯一入口 —— 显式 recordId 优先；没给时只接受 Resolver 的
+  // **强证据唯一命中**（status=matched 且只有一条 match）。候选/歧义/无法判断一律不加载，
+  // 也绝不按「最近活动事项」补一个（§1：不猜当前事项）。
+  let continuityRecordId = typeof recordId === 'string' ? recordId.trim() : ''
+  if (
+    continuityRecordId.length === 0 &&
+    config.continuityAutoResolve !== false &&
+    memory &&
+    typeof memory.continuityResolve === 'function' &&
+    typeof userText === 'string' &&
+    userText.length > 0
+  ) {
+    try {
+      const resolved = memory.continuityResolve({ text: userText, limit: 3 }, memoryScopeOptions)
+      const matches = Array.isArray(resolved?.matches) ? resolved.matches : []
+      if (resolved?.status === 'matched' && matches.length === 1) {
+        continuityRecordId = String(matches[0]?.recordId ?? '').trim()
+      }
+    } catch {
+      continuityRecordId = ''
+    }
+  }
   let cognitiveSection = ''
   const configuredCognitiveChars = Number(config.cognitiveMaxChars)
   const cognitiveBudget =
@@ -926,6 +990,7 @@ export function buildContextText(input) {
         memory.composeCognitiveContext({
           sessionId: typeof input?.sessionId === 'string' ? input.sessionId : undefined,
           ...(focusEntityId ? { entityId: focusEntityId } : {}),
+          ...(continuityRecordId.length > 0 ? { recordId: continuityRecordId } : {}),
           limit: 6,
         }),
         { maxChars: cognitiveBudget },
@@ -986,6 +1051,8 @@ export function buildContextText(input) {
   // v3.5.2：内容已在预算阶段渲染（含优先级装箱），这里只做拼接；字符数记进 stats。
   if (cognitiveSection.length > 0) parts.push({ kind: 'cognitive', text: cognitiveSection, ids: [] })
   stats.cognitive = { chars: cognitiveSection.length, budget: cognitiveBudget }
+  // Phase 4.4（§7）：只记「这一轮按哪个事项接的线」，不记录是否真的渲染出（渲染在预算内）。
+  stats.continuity = { recordId: continuityRecordId.length > 0 ? continuityRecordId : null }
   const workItems = included.work
   if (workItems.length > 0) {
     parts.push({
@@ -2019,6 +2086,9 @@ export function createContextService({ ctx, config, log }) {
       accessMode,
       accessConfiguredMode: configuredAccessMode(),
       ...characterCtx,
+      ...(typeof input.recordId === 'string' && input.recordId.trim().length > 0
+        ? { recordId: input.recordId }
+        : {}),
       ...competenceContextFor(memory, sessionId, userText),
       // v2.3.7（P2）：felt 只在 feltEnabled 时注入；关闭时是空串。
       feltText: feltContextFor(memory, sessionId, userText, typeof mood?.current === 'function' ? mood.current() : undefined)

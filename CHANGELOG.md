@@ -1,5 +1,15 @@
 # 变更记录
 
+## v3.7.0 — Phase 4.3 领域注册 / 4.4 上下文接线
+
+- Domain Registry：software_project/general_task/technical_issue/personal_goal/general_event；
+  extension schema 校验、schemaVersion、未知域降级、medical 可选、领域生命周期隔离；
+  已接入 memory service（domainRegistryList/Get/Validate/RegisterMedical）。
+- Resolver 接线：memory.continuityResolve；composeCognitiveContext({recordId}) 加载
+  record/knowledge/decisions/actions/artifacts；context 渲染事项段并纳入预算；
+  无证据不猜最近事项。
+- 测试：phase4-3 12 项、phase4-context 10 项、phase3-spec 17 项；全量 37 个入口通过。
+
 ## v3.6.0 — Phase 2 解耦、Phase 4.2/4.4、Phase 3 预算
 
 - Phase 2：医疗默认 `domains.medical=false`；核心 schema 不再建 cases/encounters/case_notes；

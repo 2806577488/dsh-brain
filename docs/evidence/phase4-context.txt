@@ -1,0 +1,11 @@
+﻿ok 1 - Resolve 三态：matched（强证据）/ candidate（单一实体）/ unresolved（无信号或缺角色）
+ok 2 - Compose：recordId 注入 Record + Knowledge + Decision + Action + Artifact，带 SELF_EXPERIENCE
+ok 3 - 角色隔离：B 用 A 的 recordId 得不到任何事项上下文，B 只读得到自己的
+ok 4 - 无 recordId 不加载（即使有多个活跃事项，也不猜最近）
+ok 5 - 渲染：事项标题、摘要、知识、未完成 Action、最近 Decision 都进认知段
+ok 6 - 无 continuity 的 composed 不输出任何事项行
+ok 7 - 预算：continuity 整行装箱，总长不超预算，且优先级高于 PUBLIC/SHARED
+ok 8 - 上下文接线：显式 recordId 与 Resolver 唯一强命中都会接上，其他状态不接
+ok 9 - 只读：Resolve 与 Compose 前后 continuity 各表行数不变
+ok 10 - 多事项并行不串线：两个 record 各自只带自己的 Action/Decision
+phase4-context: 10 passed in 152 ms

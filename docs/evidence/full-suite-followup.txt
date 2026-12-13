@@ -27,10 +27,12 @@ PASS test\phase3-public.test.mjs
 PASS test\phase3-spec.test.mjs
 PASS test\phase4-1.test.mjs
 PASS test\phase4-2.test.mjs
+PASS test\phase4-3.test.mjs
+PASS test\phase4-context.test.mjs
 PASS test\phase4-resolver.test.mjs
 PASS test\review-followup.test.mjs
 PASS test\role.test.mjs
 PASS test\scope.test.mjs
 PASS test\smoke.mjs
 PASS test\e2e.mjs
-TOTAL=35 FAIL=0
+TOTAL=37 FAIL=0

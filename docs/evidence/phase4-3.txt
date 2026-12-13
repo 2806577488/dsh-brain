@@ -1,0 +1,13 @@
+﻿ok 1 - 内置域：5 个通用域默认注册，核心状态与 continuity 白名单一致
+ok 2 - 自定义域：注册后可见、重复注册拒绝、replace 显式升级版本
+ok 3 - 未知域：get/validateExtension 降级 general_event 并标记 unknown
+ok 4 - schemaVersion 校验：不匹配拒绝、缺省当前版本、非法版本拒绝
+ok 5 - 非法 extension data：类型/枚举/未知字段/长度/自定义规则聚合为 errors
+ok 6 - medical 可选域：默认未注册、显式注册后可用、幂等且不污染其它域
+ok 7 - 领域生命周期：附加状态只属于声明域，核心状态全域可用，未知状态拒绝
+ok 8 - list/get 不泄露内部对象：返回值冻结、改动不回写、无内部 Map/闭包暴露
+ok 9 - 注册期校验：非法定义整体拒绝且不污染注册表，fallback 受保护
+ok 10 - 校验函数受控降级：抛错/异步/异常返回不冒泡，其它域不受影响
+ok 11 - extensionSchema 边界：min/max、长度、pattern、数组元素、enum、required 语义
+ok 12 - 确定性与无副作用：同输入同输出、不改输入、注册表不随校验变化
+phase4-3: 12 passed

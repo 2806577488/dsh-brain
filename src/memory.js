@@ -54,7 +54,9 @@ import { createCognitionStore } from './cognition.js'
 import { createEvolutionStore } from './evolution.js'
 import { createSharingStore } from './sharing.js'
 import { createContinuityStore } from './continuity.js'
+import { createContinuityResolver } from './continuity-resolver.js'
 import { createPublicKnowledgeStore } from './public-knowledge.js'
+import { createDomainRegistry } from './domain-registry.js'
 import { rankEntityResolution } from './resolver.js'
 import { createLearningStore } from './learning.js'
 import { completeText, resolveRoute } from './llm.js'
@@ -796,6 +798,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
   let sharingRegistry
   let continuityRegistry
   let publicKnowledgeRegistry
+  let domainRegistry
   let closed = false
   let loaded = false
   let extracting = false
@@ -1091,6 +1094,61 @@ export function createMemoryService({ ctx, config, log, dir }) {
     return continuityRegistry
   }
 
+  /** Phase 4.4：Composer 里每个事项最多带几条（渲染层还会再按预算压缩）。 */
+  const CONTINUITY_KNOWLEDGE_LIMIT = 5
+  const CONTINUITY_DECISION_LIMIT = 3
+  const CONTINUITY_ACTION_LIMIT = 5
+  const CONTINUITY_ARTIFACT_LIMIT = 3
+  /** Phase 4.4：算「未完成 Action」用的状态集合（与 continuity.js 的状态机对齐）。 */
+  const CONTINUITY_OPEN_ACTION_STATUSES = Object.freeze(['pending', 'in_progress', 'blocked', 'deferred'])
+
+  /**
+   * Phase 4.4（§7）：组装一个事项在上下文里需要的全部内容（只读、带角色边界）。
+   *
+   * 只在调用方**显式**给出 recordId 时使用；拿不到属于该角色的记录就返回 null，
+   * 绝不按「最近活动事项」猜一个顶上（§1）。知识/决策/行动/产物只取引用与短文本，
+   * 不复制 Phase 2/3 的正文；顺序按写入顺序（只有「最近决策」才反转成最新在前），
+   * 不按 `updated_at` 推断重要性。
+   */
+  function composeContinuity(characterId, recordId) {
+    const store = continuityStore()
+    if (store === null) return null
+    try {
+      const record = store.getRecord(recordId, { characterId })
+      // 跨角色 / 不存在：getRecord 已 fail-closed；这里再兜一次，不注入别人的事项。
+      if (record === null || record.characterId !== characterId) return null
+      const knowledgeAll = store.listKnowledge(recordId, { characterId })
+      const decisionsAll = store.listDecisions(recordId, { characterId })
+      const actionsAll = store.listActions(recordId, { characterId })
+      const artifactsAll = store.listArtifacts(recordId, { characterId })
+      const openActions = actionsAll.filter((item) => CONTINUITY_OPEN_ACTION_STATUSES.includes(item.status))
+      const tag = 'SELF_EXPERIENCE'
+      return {
+        sourceTag: tag,
+        recordId: record.recordId,
+        record: { ...record, sourceTag: tag },
+        knowledge: knowledgeAll.slice(-CONTINUITY_KNOWLEDGE_LIMIT).map((item) => ({ ...item, sourceTag: tag })),
+        // 「最近决策」= 最后写入的几条（最新在前）；旧决策不删除，仍可被追溯。
+        decisions: decisionsAll
+          .slice(-CONTINUITY_DECISION_LIMIT)
+          .reverse()
+          .map((item) => ({ ...item, sourceTag: tag })),
+        actions: openActions.slice(0, CONTINUITY_ACTION_LIMIT).map((item) => ({ ...item, sourceTag: tag })),
+        artifacts: artifactsAll.slice(-CONTINUITY_ARTIFACT_LIMIT).map((item) => ({ ...item, sourceTag: tag })),
+        counts: {
+          knowledge: knowledgeAll.length,
+          decisions: decisionsAll.length,
+          openActions: openActions.length,
+          artifacts: artifactsAll.length,
+        },
+      }
+    } catch (error) {
+      // 受控降级：事项上下文拼装失败不影响基础记忆（§4/§6 的降级要求）。
+      log('continuity-compose-failed', { message: error?.message ?? String(error) })
+      return null
+    }
+  }
+
   /** Phase 3 公共知识（系统规则可读；不属于角色）。 */
   function publicKnowledgeStore() {
     if (handle === undefined) return null
@@ -1098,6 +1156,14 @@ export function createMemoryService({ ctx, config, log, dir }) {
       publicKnowledgeRegistry = createPublicKnowledgeStore({ db: handle.db, log })
     }
     return publicKnowledgeRegistry
+  }
+
+  /** Phase 4.3：领域注册表（纯内存，不落库）。 */
+  function domainRegistryStore() {
+    if (domainRegistry === null || domainRegistry === undefined) {
+      domainRegistry = createDomainRegistry({ log, includeMedical: config?.domains?.medical === true })
+    }
+    return domainRegistry
   }
 
   /**
@@ -4768,6 +4834,37 @@ export function createMemoryService({ ctx, config, log, dir }) {
           })
     },
     /**
+     * Phase 4.4（§5/§7）：事项识别。
+     *
+     * 角色只能来自可信 boundary / 会话绑定（与其它 continuity 方法同一套解析）；
+     * 缺角色或 store 不可用时一律 `unresolved`（fail-closed），不回退单角色猜测。
+     * 返回 `{ status, matches, reason }`，状态集合见 `RESOLVER_STATUSES`。
+     */
+    continuityResolve(input = {}, options = {}) {
+      const store = continuityStore()
+      if (!store) return { status: 'unresolved', matches: [], reason: 'resolver-unavailable' }
+      const characterId = entityCharacterOf(options)
+      if (characterId === null) return { status: 'unresolved', matches: [], reason: 'missing-character' }
+      try {
+        const resolver = createContinuityResolver({
+          continuity: store,
+          thresholds: options.thresholds,
+          includeInactive: options.includeInactive === true,
+        })
+        return resolver.resolve({
+          characterId,
+          text: input?.text,
+          entityIds: input?.entityIds,
+          episodeIds: input?.episodeIds,
+          explicitRecordId: input?.explicitRecordId,
+          limit: input?.limit,
+        })
+      } catch (error) {
+        log('continuity-resolve-failed', { message: error?.message ?? String(error) })
+        return { status: 'unresolved', matches: [], reason: 'resolve-failed' }
+      }
+    },
+    /**
      * Phase 3：公共知识（系统规则；不隶属角色，不复制观察/观点）。
      */
     publicKnowledgePut(input = {}) {
@@ -4791,6 +4888,21 @@ export function createMemoryService({ ctx, config, log, dir }) {
     publicKnowledgeDomains() {
       const store = publicKnowledgeStore()
       return store === null ? [] : store.listDomains()
+    },
+    /**
+     * Phase 4.3：领域注册与扩展数据校验（纯内存，不落库）。
+     */
+    domainRegistryList() {
+      return domainRegistryStore().list()
+    },
+    domainRegistryGet(domainKey) {
+      return domainRegistryStore().get(domainKey)
+    },
+    domainRegistryValidate(domainKey, schemaVersion, data) {
+      return domainRegistryStore().validateExtension(domainKey, schemaVersion, data)
+    },
+    domainRegistryRegisterMedical() {
+      return domainRegistryStore().registerMedical()
     },
     /**
      * v3.4.0（规范第三节 3.6 / 第七节）：Experience Integrator。
@@ -4912,6 +5024,9 @@ export function createMemoryService({ ctx, config, log, dir }) {
       if (typeof options.episodeId === 'string' && options.episodeId.length > 0) {
         episode = episodeStore()?.get(options.episodeId, { characterId }) ?? null
       }
+      // Phase 4.4（§7）：只有显式 recordId 才加载该事项；没给就不加载，也不猜最近事项。
+      const continuityRecordId = typeof options.recordId === 'string' ? options.recordId.trim() : ''
+      const continuity = continuityRecordId.length > 0 ? composeContinuity(characterId, continuityRecordId) : null
       const observations = cognition.listObservations(characterId, {
         entityId: options.entityId,
         episodeId: options.episodeId,
@@ -4960,6 +5075,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
         relationships: relationships.map((item) => ({ ...item, sourceTag: 'SELF_MEMORY' })),
         entity: entity === null ? null : { ...entity, sourceTag: 'SELF_MEMORY' },
         episode: episode === null ? null : { ...episode, sourceTag: 'SELF_EXPERIENCE' },
+        continuity,
         observations: observations.map((item) => ({ ...item, sourceTag: 'SELF_OBSERVATION' })),
         beliefs: beliefs.map((item) => ({
           ...item,

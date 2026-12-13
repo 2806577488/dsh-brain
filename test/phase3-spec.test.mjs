@@ -254,6 +254,16 @@ try {
     assert.ok(memory.observationBySource(obs.sourceTurnId, { sessionId: 's1' }) !== null)
   })
 
+  check('Phase 4.3 Domain Registry 已接入 memory service', () => {
+    const domains = memory.domainRegistryList().map((item) => item.domainKey)
+    assert.ok(domains.includes('software_project'))
+    assert.ok(domains.includes('general_task'))
+    assert.equal(memory.domainRegistryGet('unknown-domain').known, false)
+    const valid = memory.domainRegistryValidate('software_project', 1, { repo_path: 'https://example.com/x' })
+    assert.equal(valid.ok, true)
+    assert.equal(memory.domainRegistryValidate('software_project', 1, { repo_path: 3 }).ok, false)
+  })
+
   check('P3-07：认知段预算按优先级装箱，先丢 PUBLIC/SHARED/长期，保留观察与档案', () => {
     const composed = {
       profile: { summary: '认知档案'.repeat(40) },

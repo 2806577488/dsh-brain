@@ -429,3 +429,149 @@ Artifact 只引用不复制内容、未知枚举降级、审计事件与拒绝�
   Composer 也未加载这些对象（§7 的上下文顺序留给后续接线评审）；
 - Domain Registry / Domain Extension 属 Phase 4.3；Record Resolver 见 §11；
 - `memory.reset` 的清理列表尚未包含 4.2 的四张表（属 `memory.js` 范围，见 §10.8 注）。
+
+---
+
+## 13. 实现映射（Phase 4.3：`src/domain-registry.js`）
+
+本节是**当前代码事实**（v3.6.0）。Domain Registry 是独立新文件：不改 `continuity.js` /
+`memory.js` / `db.js`，不建表、不写 `db.js` 的 `SCHEMA_VERSION`，纯内存、无全局状态。
+§12.6 的「Domain Registry / Domain Extension 属 Phase 4.3」由本节交付。
+
+### 13.1 模块与边界
+
+`createDomainRegistry({ log?, now?, includeMedical? })` 返回冻结的注册表对象。
+
+边界（对应 §1/§4/§9 与 `ARCHITECTURE-unified.md` §6）：
+
+- 领域只增加「业务字段 / 校验 / 附加状态」，**不改核心权限、不改核心状态机、不建表**；
+- `domain_key` 不是权限：谁能读哪个角色的事项仍由 Phase 1 Boundary 决定；
+- 未知领域受控降级为 `general_event`（`unknown: true`），不阻塞核心记忆；
+- `extension_data` 必须先 `validateExtension` 再写入：非法数据返回 `{ ok: false, errors }`，
+  **不抛异常、不做隐式修正**（§1「不把领域字段塞进未校验 JSON 后当核心事实」）；
+- 注册定义失败整体拒绝，注册表里不出现半成品定义；
+- 对外返回值都是深拷贝 + 冻结视图：不暴露内部 `Map`、`Set`、校验闭包与 `RegExp` 对象。
+
+### 13.2 领域定义字段
+
+`register(def)` 接受的定义（全部规范化后再入库）：
+
+| 字段 | 必需 | 说明 |
+|---|---|---|
+| `domainKey` | 是 | 2–64 位小写字母/数字/下划线、字母开头；`general_task` 等 |
+| `version` | 否 | 定义修订号，正整数，缺省取 `schemaVersion` |
+| `schemaVersion` | 否 | `extension_data` 结构版本，正整数；缺省取 `version`，再缺省 `1` |
+| `supportedRecordTypes` | 否 | 允许的 `record_type` 白名单；空数组 = 不限制 |
+| `extensionSchema` | 否 | 轻量字段描述：`{ 字段名: '类型' }` 或 `{ 字段名: { type, required, enum, min, max, minLength, maxLength, pattern, description } }` |
+| `validationRules` | 否 | 函数 / `{ check, label }` / 字段规则对象数组（可混用） |
+| `optionalLifecycle` | 否 | 附加状态数组，或 `{ states, transitions, description }` |
+| `displayMetadata` | 否 | `{ label, description, icon, locale, sensitive, requiresOptIn }` |
+| `allowUnknownFields` | 否 | 是否允许未声明字段；仅 `general_event`（fallback）强制为 `true` |
+
+`extensionSchema` 支持 8 种轻量类型：`any`、`string`、`string[]`、`number`、`number[]`、
+`boolean`、`object`、`array`。约束：`enum` 只用于 `string`/`number`；`min`/`max` 只用于
+`number`；`minLength`/`maxLength` 只用于 `string` 或数组；`pattern` 只用于 `string`。
+`required` 的统一语义：`undefined` / `null` / 纯空白字符串都算缺失。
+
+字段规则（`validationRules` 的声明式部分）支持 9 种：`required`、`type`、`min`、`max`、
+`minLength`、`maxLength`、`enum`、`pattern`、`notEqual`。未知规则在**注册时**拒绝。
+
+### 13.3 API 与返回值
+
+| API | 说明 |
+|---|---|
+| `register(def, { replace? })` | 校验 + 规范化后注册；返回 `{ ok, domainKey, definition?, errors }`。同名默认拒绝（`already-registered`），升级必须显式 `{ replace: true }` |
+| `registerMedical()` | 幂等注册可选 `medical` 域；返回 `{ ok, domainKey, alreadyRegistered }` |
+| `get(domainKey)` | 领域视图（冻结）；未知域返回 `general_event` 视图并带 `known: false` / `unknown: true` / `fallbackDomainKey` |
+| `list()` | 全部领域视图（注册顺序），返回冻结新数组；不泄露内部定义对象 |
+| `has(domainKey)` | 是否已注册（未知/空/非字符串一律 `false`，不触发降级） |
+| `validateExtension(domainKey, schemaVersion, data)` | 校验 `extension_data`；返回 `{ ok, known, unknown, requestedDomainKey, domainKey, schemaVersion, receivedSchemaVersion, errors, warnings }` |
+| `getLifecycle(domainKey)` | 返回 `{ core, optional, statuses, transitions, description, known, unknown }` |
+| `validateStatus(domainKey, status)` | 返回 `{ ok, isCore, isOptional, errors }`；未知状态 `unknown-status` |
+| `canTransition(domainKey, from, to)` | 核心状态之间的迁移一律 `delegated: true`（交回 `continuity.js`）；只有附加状态之间按 domain 声明判断 |
+| `supportsRecordType(domainKey, recordType)` | 白名单校验；空 `supportedRecordTypes` 表示不限制 |
+
+`validateExtension` 的错误按 `{ code, field?, message }` 聚合，单次最多 50 条（超出截断为
+`errors-truncated`）。主要错误码：`invalid-data`、`schema-version-mismatch`、
+`invalid-schema-version`、`required`、`type-mismatch`、`enum-mismatch`、`below-min`、
+`above-max`、`min-length`、`max-length`、`pattern-mismatch`、`not-equal`、`unknown-field`、
+`rule-failed`、`rule-threw`、`rule-async-unsupported`。
+
+### 13.4 受控降级
+
+- 未知/空/非字符串 `domainKey`：`get` / `validateExtension` / `validateStatus` /
+  `canTransition` 一律按 `general_event` 处理，并写 `domain-registry-unknown` 日志；
+  `validateExtension` 额外在 `warnings` 里给 `unknown-domain`；
+- `schemaVersion` 缺省（`undefined`/`null`）= 使用该领域当前版本；数字字符串（`'1'`）等价于
+  数字；不匹配时**只报版本错误**，不再继续校验数据；
+- 校验函数的失败全部收敛为错误，不冒泡：抛错 → `rule-threw`；返回 Promise →
+  `rule-async-unsupported`（同步契约，显式报错而不是静默通过）；返回值归一化为
+  `true`/`undefined` 通过、`false`/字符串/数组/`{ ok, errors }` 转错误；
+- 类型不匹配时跳过同字段的其它约束，避免同一问题报多条互相矛盾的错误；
+- 注册失败写 `domain-registry-rejected`（只带错误码列表）；校验失败写
+  `domain-registry-invalid-extension`（最多 10 个错误码），不记录 extension 正文。
+
+### 13.5 内置领域
+
+| domainKey | recordTypes | 扩展字段（摘要） | 附加状态 |
+|---|---|---|---|
+| `software_project` | project / milestone / release / incident | `repo_path`(≤500) / `tech_stack` / `milestone` / `risk_level`(low,medium,high) / `mitigation`（high 时必填） | blocked / in_review / released |
+| `general_task` | task / checklist / routine | `due_hint` / `effort`(small,medium,large) / `dependencies`（large 时必须有 due_hint） | waiting / delegated |
+| `technical_issue` | bug / incident / regression / rca | `severity`(low..critical) / `repro_steps` / `affected_versions` / `root_cause`（critical 时必须提供 repro_steps） | triaged / fixing / verified |
+| `personal_goal` | goal / habit / review | `target_date`(YYYY-MM-DD) / `motivation` / `progress`(0–100) / `habits` | on_track / at_risk / achieved |
+| `general_event` | 空（不限制） | `when` / `location` / `participants`；`allowUnknownFields: true` | planned / occurred / cancelled |
+
+`general_event` 是 fallback：注册时强制 `allowUnknownFields: true`，覆盖成严格模式会被拒绝
+（`fallback-requires-unknown-fields`），否则「未知领域 → general_event」会因未知字段反而失败。
+
+### 13.6 可选医疗域
+
+`medical` **默认不注册**；两种显式开启方式：`registerMedical()`（幂等）或
+`createDomainRegistry({ includeMedical: true })`。定义含 `patient_ref`(required) /
+`chief_complaint` / `encounter_type`(outpatient,inpatient,emergency) / `diagnosis_codes` /
+`medications`，附加状态 `diagnosed / in_treatment / follow_up`，
+`displayMetadata.sensitive = true`、`requiresOptIn = true`。
+
+它只是 `extension_data` 的字段白名单与附加状态：**不新建 Patient/Case/Encounter 表**、不改核心
+schema、不影响其它领域（§4「医疗扩展作为第三方示例，不作为通用验收前置」）。
+
+### 13.7 领域生命周期
+
+- 核心 5 状态（`candidate/active/paused/completed/archived`）对**所有**领域可用；
+- 附加状态只属于声明它的领域：`validateStatus('general_task', 'blocked')` 拒绝，即使
+  `software_project` 声明了 `blocked`（领域隔离，互不影响）；
+- 未知状态拒绝（`unknown-status`），不影响其它领域；
+- 核心状态之间的迁移**不在本模块裁决**（`canTransition` 返回 `delegated: true`），避免造出
+  第二套状态机；只有「附加状态 ↔ 附加状态」按 `transitions` 判断，未声明迁移不凭空禁止
+  （`described: false`）；
+- `CORE_LIFECYCLE_STATUSES` 与 `continuity.js` 的 `CONTINUITY_STATUSES` 一致，测试 #1 断言两者
+  深相等，防止漂移。
+
+### 13.8 测试
+
+`test/phase4-3.test.mjs`（`node test/phase4-3.test.mjs`）覆盖 12 项：
+
+1. 内置 5 域默认注册 + 核心状态与 continuity 白名单一致；
+2. 自定义域注册 / 重复注册拒绝 / `replace` 升级版本；
+3. 未知域 `get`+`validateExtension` 降级 `general_event` 并标记 `unknown`；
+4. `schemaVersion` 不匹配 / 缺省 / 非法版本；
+5. 非法 `extension_data` 的聚合错误（类型、枚举、未知字段、长度、自定义规则）；
+6. `medical` 默认未注册、`registerMedical` 后可用且幂等、`includeMedical` 直接启用且与默认注册表互不影响；
+7. 生命周期隔离（附加状态只属于声明域、核心状态全域可用、未知状态拒绝、核心迁移委托）；
+8. `list`/`get` 不泄露内部对象（冻结、改动不回写、无 Map/Set/闭包暴露、JSON 可序列化）；
+9. 注册期校验与 fallback 保护（11 类非法定义整体拒绝且不污染注册表）；
+10. 校验函数受控降级（抛错/异步/异常返回不冒泡）；
+11. `extensionSchema` 边界（min/max、长度、pattern、数组元素类型、enum、required 语义）；
+12. 确定性与无副作用（同输入同输出、不改调用方数据、失败校验不改注册表）。
+
+### 13.9 尚未接线（残余）
+
+- `memory.js` 未暴露 `domainRegistry*` 服务方法，Composer 也未按领域加载；
+- 未落库：`extension_data` 仍由调用方自行保存（本轮不新增 `domain_extensions` 表，也不改
+  `continuity_records` 的 `domain_key` 字段——避免与 4.1/4.2 的表契约纠缠）；
+- `continuity.js` 的 `DOMAIN_KEYS` 白名单（6 个，含 `medical`）与 Registry 是两层：
+  前者只是「允许入库的标签」，后者才是「领域结构与校验」；4.3 未把两者联动——
+  `createRecord` 的未知 domain 仍直接降级 `general_event`，不会自动调用
+  `validateExtension`。接线需要单独评审（涉及 `continuity.js` 与 `memory.js`，属下一阶段）；
+- 校验契约为**同步**：自定义规则返回 Promise 会被明确报错，不支持异步规则；
+- 无版本迁移器：`schemaVersion` 升级只做拒绝，不做旧 `extension_data` 的数据迁移。
