@@ -279,13 +279,29 @@ export function createCognitionStore({ db, log, now = () => new Date().toISOStri
       const existing = rowToObservation(findObservationByTurn.get(scope, turnId, observationType, text))
       if (existing) return existing
     }
+    // v3.8.1（R-C1）：store 层也做归属校验——直接使用 store 的调用方不能把观察挂到
+    // 别人的实体 / Episode 上（与 linkObservation 的规则一致）。
+    // v3.8.2（S2）：校验失败只丢弃该关联，不丢整条观察。观察本身属于当前角色、
+    // 内容是调用方的原始材料；因一个不合法关联 id 把整条观察吞掉会静默丢数据。
+    const entityKey = typeof entityId === 'string' && entityId.trim().length > 0 ? entityId.trim() : null
+    const episodeKey = typeof episodeId === 'string' && episodeId.trim().length > 0 ? episodeId.trim() : null
+    const linkedEntityId =
+      entityKey !== null && selectEntityOwner.get(entityKey, scope) !== undefined ? entityKey : null
+    const linkedEpisodeId =
+      episodeKey !== null && selectEpisodeOwner.get(episodeKey, scope) !== undefined ? episodeKey : null
+    if (entityKey !== null && linkedEntityId === null) {
+      log?.('observation-link-rejected', { characterId: scope, entityId: entityKey, reason: 'foreign-entity' })
+    }
+    if (episodeKey !== null && linkedEpisodeId === null) {
+      log?.('observation-link-rejected', { characterId: scope, episodeId: episodeKey, reason: 'foreign-episode' })
+    }
     const at = now()
     const id = shortId('obs')
     insertObservation.run(
       id,
       scope,
-      typeof entityId === 'string' && entityId.length > 0 ? entityId : null,
-      typeof episodeId === 'string' && episodeId.length > 0 ? episodeId : null,
+      linkedEntityId,
+      linkedEpisodeId,
       observationType,
       text,
       source,

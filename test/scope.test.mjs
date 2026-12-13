@@ -18,6 +18,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { closeAllDatabases, normalizeForDb } from '../src/db.js'
 import { factVisibleInScope, normalizeFactText } from '../src/memory.js'
 import * as memoryPlugin from '../src/plugins/memory.js'
+import { seedCharacters } from './character-fixture.mjs'
 
 let passed = 0
 function check(name, fn) {
@@ -225,6 +226,7 @@ try {
     assert.equal(withoutEntity.some((text) => text.includes('青霉素')), false, withoutEntity.join('|'))
   })
   check('character 作用域按 characterId 过滤（手机端多角色）', () => {
+    seedCharacters(memory, ['char-9', 'char-other'])
     memory.setCharacter('scope-9', 'char-9')
     memory.setCharacter('scope-other', 'char-other')
     memory.upsertFact({

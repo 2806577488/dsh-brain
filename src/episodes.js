@@ -13,8 +13,9 @@ import { shortId } from './store.js'
 /**
  * v3.5.1（Phase 2 解耦）：核心默认 Episode 类型**不含医疗值**。
  *
- * `case`（病例）属于可选 medical domain extension：由扩展在加载时注册
- * （`registerEpisodeTypes(['case'])` 或 `createEpisodeStore({ domainTypes: ['case'] })`）。
+ * `case`（病例）属于可选 medical domain extension：由扩展在加载时通过
+ * `createEpisodeStore({ domainTypes: ['case'] })` 注册（v3.8.1 起注册表是实例级，
+ * 不再有进程级全局状态）。
  * 核心默认集合只保留通用经历/事件类型，避免医疗枚举反向污染通用层。
  */
 export const CORE_EPISODE_TYPES = Object.freeze(['conversation', 'task', 'event', 'other'])
@@ -54,40 +55,51 @@ export const CORE_PARTICIPANT_ROLES = Object.freeze(['owner', 'observer', 'other
 /** 兼容旧导出：核心默认角色（不再包含 `patient` / `doctor`）。 */
 export const PARTICIPANT_ROLES = CORE_PARTICIPANT_ROLES
 
-/** 扩展注册表（进程级；扩展/测试可在创建 store 前注册领域枚举值）。 */
-const REGISTERED_TYPES = new Set()
-const REGISTERED_ROLES = new Set()
-
 /**
- * 注册扩展 Episode 类型（如医疗扩展注册 `case`）。幂等；只增不减。
- * @param {string[]} values
+ * v3.8.1（Phase 2）：扩展注册改为**实例级**。
+ *
+ * 旧实现用进程级 `Set`：任一实例（或测试）注册一次 `case`/`patient` 后，
+ * 同进程所有 store（包括显式关域的实例）都会接受这些值，域隔离失效。
+ * 现在注册不再写任何全局状态，而是返回给 `createEpisodeStore` 的声明：
+ *
+ *   const domain = registerEpisodeTypes(['case'])
+ *   createEpisodeStore({ db, domainTypes: domain.types })
+ *
+ * @param {string[]} values 领域扩展的 Episode 类型。
+ * @returns {{types: string[], roles: string[]}}
  */
 export function registerEpisodeTypes(values = []) {
-  for (const value of Array.isArray(values) ? values : []) {
-    const clean = String(value ?? '').trim()
-    if (clean.length > 0) REGISTERED_TYPES.add(clean)
-  }
+  return { types: cleanRegistration(values), roles: [] }
 }
 
 /**
- * 注册扩展参与者角色（如医疗扩展注册 `patient` / `doctor`）。幂等；只增不减。
- * @param {string[]} values
+ * v3.8.1（Phase 2）：参与角色同样改为实例级声明（见 `registerEpisodeTypes`）。
+ *
+ * @param {string[]} values 领域扩展的参与者角色。
+ * @returns {{types: string[], roles: string[]}}
  */
 export function registerParticipantRoles(values = []) {
+  return { types: [], roles: cleanRegistration(values) }
+}
+
+/** 归一化注册值：去空白、去重、保留字符串。 */
+function cleanRegistration(values) {
+  const out = []
   for (const value of Array.isArray(values) ? values : []) {
     const clean = String(value ?? '').trim()
-    if (clean.length > 0) REGISTERED_ROLES.add(clean)
+    if (clean.length > 0 && !out.includes(clean)) out.push(clean)
   }
+  return out
 }
 
-/** 当前允许的 Episode 类型（核心默认 + 已注册扩展值）。 */
+/** 核心默认 Episode 类型（扩展值必须经实例级 `domainTypes` 传入，不在全局生效）。 */
 export function episodeTypes() {
-  return [...new Set([...CORE_EPISODE_TYPES, ...REGISTERED_TYPES])]
+  return [...CORE_EPISODE_TYPES]
 }
 
-/** 当前允许的参与者角色（核心默认 + 已注册扩展值）。 */
+/** 核心默认参与者角色（扩展值必须经实例级 `domainRoles` 传入，不在全局生效）。 */
 export function participantRoles() {
-  return [...new Set([...CORE_PARTICIPANT_ROLES, ...REGISTERED_ROLES])]
+  return [...CORE_PARTICIPANT_ROLES]
 }
 
 const clamp01 = (value, fallback = 0.5) => {
@@ -117,12 +129,10 @@ export function createEpisodeStore({
   // v3.5.1（Phase 2 解耦）：写入按「核心默认 + 扩展注册」白名单校验；读取不校验。
   const allowedTypes = new Set([
     ...CORE_EPISODE_TYPES,
-    ...REGISTERED_TYPES,
     ...(Array.isArray(domainTypes) ? domainTypes : []),
   ])
   const allowedRoles = new Set([
     ...CORE_PARTICIPANT_ROLES,
-    ...REGISTERED_ROLES,
     ...(Array.isArray(domainRoles) ? domainRoles : []),
   ])
   const normalizeType = (value) => (allowedTypes.has(value) ? value : 'event')

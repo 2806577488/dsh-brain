@@ -14,6 +14,7 @@ import { DatabaseSync } from 'node:sqlite'
 
 import { closeAllDatabases } from '../src/db.js'
 import * as memoryPlugin from '../src/plugins/memory.js'
+import { seedCharacters } from './character-fixture.mjs'
 import { rankEntityResolution } from '../src/resolver.js'
 
 let passed = 0
@@ -66,6 +67,7 @@ const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-brain-phase2-5-'))
 try {
   const ctx = boot(path.join(ROOT, 'live'))
   const memory = ctx.get('brainMemory')
+  seedCharacters(memory, ['c-A', 'c-B'])
   memory.setCharacter('s1', 'c-A')
   memory.setCharacter('s2', 'c-B')
   const store = memory.entities()
@@ -219,6 +221,7 @@ try {
   }
   const legacyCtx = boot(legacyDir)
   const legacyMemory = legacyCtx.get('brainMemory')
+  seedCharacters(legacyMemory, ['c-A'])
   legacyMemory.setCharacter('s-old', 'c-A')
   check('M5：迁移别名 confidence=0.85，可按别名 matched', () => {
     const aliases = legacyMemory.entities().aliases('e-old', { characterId: 'c-A' })

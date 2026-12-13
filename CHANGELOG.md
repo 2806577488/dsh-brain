@@ -1,5 +1,54 @@
 # 变更记录
 
+## v3.8.3 — Episode 关联补齐与全量同步
+
+- `cognitiveIngest` 在 consolidator 只给 summary episode 时，按首轮来源幂等创建/
+  复用结构化 Episode，观察真实挂接，不再静默跳过（S1 残余）。
+- 合并 v3.8.2 的审批密钥注入、角色存在性、公共知识票据、shared 唯一约束、
+  领域附加状态/扩展迁移器、Composer 扩展、shared continuity 等改动。
+- 全量 38 个入口通过。
+
+## v3.8.2 — Phase 3/4 残余收口（审查 v3 清单）
+
+Phase 2：
+- `memory.reset()` 不再硬编码医疗表名：表清单由扩展模块 `MEDICAL_MEMORY_TABLES` 声明；
+- `db.js` / `config.js` 的旧注释改指 `src/extensions/medical/cases.js`；
+- Episode 类型/角色注册改为实例级（删除进程级 Set），关域实例不再被其它实例污染。
+
+Phase 3：
+- 审批密钥注入：`config.approvalKey` > `DSH_BRAIN_APPROVAL_KEY` > `DSH_BRAIN_APPROVAL_KEY_FILE`；
+  未配置时启动日志 `approval-key-missing`（fail-closed），配置后 `approval-key-ready`；
+- `setCharacter` 校验 `characters` 表（不存在 → 拒绝；空表保留单角色兼容）；
+- `cognitiveIngest` 接线第 5 步：观察自动关联唯一命中的实体与同批 Episode；
+  `cognition.createObservation` 在 store 层补归属校验；
+- `persona.collect` 接入 `shouldUpdatePersona` 证据门槛（≥2 条证据且跨度 ≥1 天；
+  首次快照放行）；
+- `shared_knowledge` 增加 `(grant_id, resource_type, resource_id)` 部分唯一索引（旧库先去重）；
+- `publicKnowledgePut` 要求宿主签发的公共知识票据（`issuePublicKnowledgeTicket`）。
+
+Phase 4：
+- `updateStatus` 接受领域附加状态（`validateStatus` + `canTransition`）；
+- 未知域扩展强制 `status='unknown-domain'`，显式 `valid` 不能伪装；
+- 扩展域与记录域不一致时返回 `domainMismatch` 并在审计摘要标记；
+- `registry.replace` 拒绝 `schemaVersion` 回退；
+- `createRecord` 消费 `supportsRecordType` 白名单；
+- memory 暴露 `domainRegistryRegister/SupportsRecordType/ValidateStatus/GetLifecycle`；
+- Composer 加载 Domain Extension（`composeContinuity.extension` + 渲染短摘要）；
+- shared continuity：`continuity_record` 纳入授权资源类型与交付内容；
+- 新增 schema 迁移器 `migrateExtensions` / `memory.continuityExtensionMigrate`。
+
+测试：新增 `test/character-fixture.mjs`（角色预置）与 `test/followup-v382.test.mjs`；
+全量 41 个入口通过。
+
+审查代理复核后追加修复：
+- S1（高）：`consolidator` 的 `memory_episodes` id 与结构化 `episodes` id 空间错配，
+  曾导致观察/观点/关系整批静默丢失；新增 `structuredEpisodeId()` 只接受结构化 Episode id，
+  summary id 显式跳过并写 `cognitive-episode-id-skipped`，观察不再丢失；
+- S2：`createObservation` 归属校验失败时只丢关联、保留观察（`observation-link-rejected`）；
+- S3：`persona` 首次演化判定改用 `auto-collect` 历史条数（原「traits 行是否存在」分支不可达）；
+- S4：默认角色 `self` 始终允许绑定（characters 非空但无 self 行时不再误拒）。
+- 回归：`test/followup-v382.test.mjs` 增到 16 项（含 memory_episodes id 不丢观察的用例）。
+
 ## v3.8.1 — 审查 P0/中危收口
 
 - Phase 2：实体抽取解析传 domains；关域时注入段不再出现「患者/病例」标签；

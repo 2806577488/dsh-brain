@@ -25,6 +25,7 @@ import { buildContextText, renderCharacterLine, renderUserProfileSection } from 
 import { closeAllDatabases } from '../src/db.js'
 import * as memoryPlugin from '../src/plugins/memory.js'
 import * as contextPlugin from '../src/plugins/context.js'
+import { seedCharacters } from './character-fixture.mjs'
 
 let passed = 0
 function check(name, fn) {
@@ -146,6 +147,7 @@ try {
   // -------------------------------------------------------------------------
   const liveCtx = boot({ dir: path.join(ROOT, 'live') })
   const memory = liveCtx.get('brainMemory')
+  seedCharacters(memory, ['c-A', 'c-B', 'c-A2', 'c-C', 'c-N'])
   const handle = memory.handle()
   check('schema 14：版本号 + 四张表补列 + 两张新表 + 索引；narrative 已删', () => {
     assert.equal(handle.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()?.value, '14')
@@ -236,7 +238,7 @@ try {
   // 5. 实体（含匿名病例）按角色隔离；焦点不跨角色
   // -------------------------------------------------------------------------
   memory.entityIngest([
-    { id: 'turn-A1', at: new Date().toISOString(), user: '患者张三今天咳嗽', assistant: '好', sessionId: 'sess-A' },
+    { id: 'turn-A1', at: new Date().toISOString(), user: '客户张三今天反馈进度', assistant: '好', sessionId: 'sess-A' },
   ])
   memory.entityIngest([
     { id: 'turn-A2', at: new Date().toISOString(), user: '这个病人头晕三天', assistant: '好', sessionId: 'sess-A' },

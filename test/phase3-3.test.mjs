@@ -10,6 +10,7 @@ import path from 'node:path'
 
 import { acquireDatabase, closeAllDatabases } from '../src/db.js'
 import * as memoryPlugin from '../src/plugins/memory.js'
+import { seedCharacters } from './character-fixture.mjs'
 import { createSharingStore, issueApprovalTicket } from '../src/sharing.js'
 
 process.env.DSH_BRAIN_APPROVAL_KEY = 'phase3-3-test-approval-key'
@@ -63,6 +64,7 @@ try {
   const liveDir = path.join(ROOT, 'live')
   const ctx = boot(liveDir)
   const memory = ctx.get('brainMemory')
+  seedCharacters(memory, ['c-A', 'c-B', 'c-C'])
   // Phase 3 审批主体：直接持有同一数据库连接上的 sharing store，
   // 用来模拟「用户/系统批准」——模型侧没有这条路径。
   const sharingLogs = []

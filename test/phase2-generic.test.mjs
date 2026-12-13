@@ -21,6 +21,7 @@ import { closeAllDatabases } from '../src/db.js'
 import { normalizeMemoryConfig } from '../src/config.js'
 import { extractEntityCandidates } from '../src/entities.js'
 import * as memoryPlugin from '../src/plugins/memory.js'
+import { seedCharacters } from './character-fixture.mjs'
 
 let passed = 0
 function check(name, fn) {
@@ -71,6 +72,7 @@ const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-brain-phase2-generic-'))
 try {
   const ctx = boot(path.join(ROOT, 'live'))
   const memory = ctx.get('brainMemory')
+  seedCharacters(memory, ['c-A', 'c-B'])
   memory.setCharacter('s1', 'c-A')
   memory.setCharacter('s2', 'c-B')
   memory.setCharacter('s3', 'c-A')

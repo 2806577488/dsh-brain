@@ -31,6 +31,14 @@ export const DOMAIN_KEY = 'medical'
 /** 是否可选领域：true 表示不启用域扩展时核心不得依赖本模块及其数据表。 */
 export const OPTIONAL = true
 
+/**
+ * v3.8.1（Phase 2 去硬编码）：本扩展属于记忆域的表清单。
+ *
+ * 核心 `memory.reset()` 不再点名 `cases` / `encounters` / `case_notes`，而是在需要
+ * 清空时读取本常量；任何后续领域扩展用同样方式声明自己的记忆表即可。
+ */
+export const MEDICAL_MEMORY_TABLES = Object.freeze(['cases', 'encounters', 'case_notes'])
+
 /** v3.7.2：扩展在仓库中的物理位置（文档/诊断用；核心不得据此静态 import）。 */
 export const EXTENSION_PATH = 'src/extensions/medical/cases.js'
 

@@ -13,6 +13,7 @@ import path from 'node:path'
 
 import { closeAllDatabases } from '../src/db.js'
 import * as memoryPlugin from '../src/plugins/memory.js'
+import { seedCharacters } from './character-fixture.mjs'
 
 let passed = 0
 function check(name, fn) {
@@ -62,6 +63,7 @@ const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-brain-phase2-3-'))
 try {
   const ctx = boot(path.join(ROOT, 'live'))
   const memory = ctx.get('brainMemory')
+  seedCharacters(memory, ['c-A', 'c-B', 'c-C'])
   memory.setCharacter('s1', 'c-A')
   memory.setCharacter('s2', 'c-B')
   const store = memory.entities()

@@ -28,6 +28,7 @@ import {
   renderFeltLine,
 } from '../src/felt.js'
 import * as memoryPlugin from '../src/plugins/memory.js'
+import { seedCharacters } from './character-fixture.mjs'
 import * as contextPlugin from '../src/plugins/context.js'
 
 let passed = 0
@@ -212,6 +213,7 @@ try {
   // -------------------------------------------------------------------------
   const liveCtx = boot({ dir: path.join(ROOT, 'live') })
   const memory = liveCtx.get('brainMemory')
+  seedCharacters(memory, ['c-felt'])
   const handle = memory.handle()
   check('schema 14：experience 表 + memory_episodes.felt 列 + 索引', () => {
     assert.equal(handle.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()?.value, '14')

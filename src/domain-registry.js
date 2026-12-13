@@ -969,6 +969,22 @@ export function createDomainRegistry(options = {}) {
       return { ok: false, domainKey: definition.domainKey, errors: [error] }
     }
     const replaced = definitions.has(definition.domainKey)
+    // v3.8.1（P4V-10）：`replace` 只用于升级，不允许把 schemaVersion 回退。
+    // 已落库的 extension_data 是按当前版本写入的，降版本会让存量数据永久无法校验。
+    if (replaced) {
+      const current = definitions.get(definition.domainKey)
+      if (definition.schemaVersion < current.schemaVersion) {
+        const error = {
+          code: 'schema-version-regression',
+          domainKey: definition.domainKey,
+          expected: current.schemaVersion,
+          received: definition.schemaVersion,
+          message: `领域 ${definition.domainKey} 的 schemaVersion 不能从 ${current.schemaVersion} 回退到 ${definition.schemaVersion}`,
+        }
+        log?.('domain-registry-rejected', { domainKey: definition.domainKey, errors: [error.code] })
+        return { ok: false, domainKey: definition.domainKey, errors: [error] }
+      }
+    }
     definitions.set(definition.domainKey, deepFreeze(definition))
     log?.('domain-registry-registered', {
       domainKey: definition.domainKey,

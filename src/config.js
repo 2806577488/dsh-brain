@@ -37,7 +37,7 @@ export const COLLECT_DEFAULTS = Object.freeze({
  * v3.5.1（Phase 2 解耦）：可选领域扩展的默认开关。
  *
  * `medical` = Patient / Case / Encounter / CaseNote 医疗扩展。默认关闭：
- * 核心不建 `cases` / `encounters` / `case_notes`，不加载 `src/cases.js`，
+ * 核心不建 `cases` / `encounters` / `case_notes`，不加载 `src/extensions/medical/cases.js`，
  * 不写中医结构化字段，匿名病例分支也不启用。显式 `domains: { medical: true }`
  * 才按 v3.5.1 之前的行为工作。
  */
@@ -50,12 +50,17 @@ export const DEFAULT_MEMORY_CONFIG = Object.freeze({
   dataDir: '',
   /** SQLite 数据库文件；空字符串表示 `<dataDir>/brain.db`。 */
   dbFile: '',
+  /**
+   * v3.8.2（R-A2）：审批票据密钥的宿主注入入口（优先级高于
+   * `DSH_BRAIN_APPROVAL_KEY` 与 `DSH_BRAIN_APPROVAL_KEY_FILE`）。空字符串表示未注入。
+   */
+  approvalKey: '',
   /** 是否启用本层（与行 enable/disable 互为补充，便于在 patch 里单独关掉采集）。 */
   enabled: true,
   /**
    * v3.5.1（Phase 2 解耦）：可选领域扩展的开关。默认全关——核心只依赖通用
    * Entity / Alias / Episode / Reference，不建医疗表、不加载医疗模块、不写医疗字段。
-   * 启用 `medical: true` 时才会 `ensureMedicalSchema` 建表并加载 `cases.js`。
+   * 启用 `medical: true` 时才会 `ensureMedicalSchema` 建表并加载 `src/extensions/medical/cases.js`。
    */
   domains: DOMAIN_DEFAULTS,
   /** 记忆里保留的最近对话轮数。 */
@@ -315,6 +320,7 @@ export function normalizeMemoryConfig(raw) {
     config: Object.freeze({
       dataDir: typeof input.dataDir === 'string' ? input.dataDir.trim() : DEFAULT_MEMORY_CONFIG.dataDir,
       dbFile: typeof input.dbFile === 'string' ? input.dbFile.trim() : DEFAULT_MEMORY_CONFIG.dbFile,
+      approvalKey: typeof input.approvalKey === 'string' ? input.approvalKey.trim() : DEFAULT_MEMORY_CONFIG.approvalKey,
       enabled: booleanOr(input.enabled, DEFAULT_MEMORY_CONFIG.enabled),
       domains: domains.domains,
       maxTurns: integerOr(input.maxTurns, DEFAULT_MEMORY_CONFIG.maxTurns, 2, 500),

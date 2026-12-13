@@ -170,7 +170,7 @@ try {
 
   check('M2 reset 忘掉实体档案 / 归档记录 / 角色定义', () => {
     memory.entityIngest([
-      { id: 't-ent-1', at: new Date().toISOString(), user: '患者张三主诉咳嗽', assistant: '好', sessionId: 's1' },
+      { id: 't-ent-1', at: new Date().toISOString(), user: '客户张三反馈进度', assistant: '好', sessionId: 's1' },
     ])
     assert.ok(memory.entityList(10).length >= 1, '实体没建出来')
     memory.recordArchive({ sessionId: 's1', startSeq: 1, endSeq: 2, turnCount: 2, turnIds: ['x', 'y'] })
@@ -196,7 +196,7 @@ try {
   // -------------------------------------------------------------------------
   check('M4 零重叠的病例事实不再硬塞进别的对象', () => {
     const facts = [
-      { id: 'f1', side: 'user', text: '患者张三青霉素过敏', kind: 'other', weight: 0.5, lastSeenAt: new Date().toISOString() },
+      { id: 'f1', side: 'user', text: '客户张三对花生过敏', kind: 'other', weight: 0.5, lastSeenAt: new Date().toISOString() },
       { id: 'f2', side: 'user', text: '用户喜欢直接、少绕弯', kind: 'preference', weight: 0.72, lastSeenAt: new Date().toISOString() },
     ]
     const picked = selectFacts(facts, '李四的降压药怎么调', 6)
@@ -261,7 +261,7 @@ try {
       type: 'user/message',
       seq: 1,
       time: Date.now(),
-      data: { role: 'user', content: [{ type: 'text', text: '第一句：患者张三咳嗽' }], source: { kind: 'user' } },
+      data: { role: 'user', content: [{ type: 'text', text: '第一句：客户张三反馈' }], source: { kind: 'user' } },
     })
     collector.handleEvent(session, {
       type: 'user/message',
@@ -289,10 +289,10 @@ try {
         {
           id: 'ent-1',
           name: '张三',
-          kind: 'patient',
-          kindLabel: '患者',
+          kind: 'person',
+          kindLabel: '客户',
           facts: [{ kind: '主诉', text: '咳嗽三天，夜间加重', at: new Date().toISOString() }],
-          turns: [{ user: '患者张三，咳嗽三天', at: new Date().toISOString() }],
+          turns: [{ user: '客户张三，反馈三天前的问题', at: new Date().toISOString() }],
         },
       ],
       related: [],

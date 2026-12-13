@@ -409,7 +409,7 @@ const SCHEMA_SQL = [
      at TEXT NOT NULL
    )`,
   // v3.5.1（Phase 2 解耦）：医疗表（cases / encounters / case_notes）**不在核心 schema 里**。
-  // 它们是可选 medical domain extension 的结构，由 `src/cases.js` 的
+  // 它们是可选 medical domain extension 的结构，由 `src/extensions/medical/cases.js` 的
   // `ensureMedicalSchema(db)` 在扩展首次加载时 `CREATE TABLE IF NOT EXISTS` 自建
   // （与核心共用同一连接）。旧库残留的医疗表不会被删除，也不影响核心读写。
   // v3.0.0（Phase 3.1）：认知主体——档案 / 观察 / 观点 / 变化历史。
@@ -679,7 +679,7 @@ const INDEX_SQL = [
   'CREATE INDEX IF NOT EXISTS idx_episode_entities_entity ON episode_entities(entity_id, character_id)',
   'CREATE INDEX IF NOT EXISTS idx_episode_events_episode ON episode_events(episode_id, at DESC)',
   // v3.5.1（Phase 2 解耦）：病例/就诊/要点的索引随医疗表一起移出核心，
-  // 由 `src/cases.js` 的 `ensureMedicalSchema(db)` 自建。
+  // 由 `src/extensions/medical/cases.js` 的 `ensureMedicalSchema(db)` 自建。
   // v3.0.0（Phase 3.1）：认知按角色/实体/时间检索；观点按对象与状态。
   'CREATE INDEX IF NOT EXISTS idx_observations_character ON observations(character_id, observed_at DESC)',
   'CREATE INDEX IF NOT EXISTS idx_observations_entity ON observations(character_id, entity_id)',
@@ -712,6 +712,34 @@ const LEGACY_FILES = ['memory.json', 'mood.json', 'persona.json', 'state.json']
 /** 执行一组 DDL。 */
 function applySql(db, statements) {
   for (const sql of statements) db.exec(sql)
+}
+
+/**
+ * v3.8.1（R-S1）：`shared_knowledge` 的 (grant_id, 资源类型, 资源 id) 唯一约束。
+ *
+ * 同进程靠「先查后插」保证幂等，但两个进程并发交付同一 grant 会各插一条。
+ * 加约束前先按同样键去重（保留最早一行），否则旧库建索引会失败；
+ * 去重与建索引都失败时只记日志，不阻塞打开（读取侧仍按 active 过滤）。
+ *
+ * @param {import('node:sqlite').DatabaseSync} db 核心连接。
+ * @param {(event: string, data?: object) => void} [log] 日志回调。
+ */
+function ensureSharedKnowledgeUnique(db, log) {
+  try {
+    db.exec(`DELETE FROM shared_knowledge
+              WHERE source_resource_id IS NOT NULL
+                AND shared_knowledge_id NOT IN (
+                  SELECT MIN(shared_knowledge_id) FROM shared_knowledge
+                   WHERE source_resource_id IS NOT NULL
+                   GROUP BY grant_id, source_resource_type, source_resource_id
+                )`)
+    // 部分索引：`source_resource_id` 为 NULL 的 curated 交付不参与唯一性（SQLite 语义）。
+    db.exec(
+      'CREATE UNIQUE INDEX IF NOT EXISTS idx_shared_knowledge_grant_resource ON shared_knowledge(grant_id, source_resource_type, source_resource_id) WHERE source_resource_id IS NOT NULL',
+    )
+  } catch (error) {
+    log?.('shared-knowledge-unique-failed', { message: error?.message ?? String(error) })
+  }
 }
 
 /**
@@ -834,6 +862,8 @@ function ensureSchema(db, meta) {
   ensureColumn(db, 'mood_history', 'character_id', "character_id TEXT NOT NULL DEFAULT 'self'")
   // 索引在补列之后创建：v2.3.5 的角色索引引用了上面才补出来的 `character_id`。
   applySql(db, INDEX_SQL)
+  // v3.8.1（R-S1）：共享知识 (grant_id, 资源类型, 资源 id) 唯一；旧库先去重再建索引。
+  ensureSharedKnowledgeUnique(db, meta.log)
   // v2.1.0：召回特征权重初始化（幂等；只补缺的行）。
   seedRecallFeatures(db)
   // 注意：历史 origin 清洗（migrateTurnOrigins）已挪到 `acquireDatabase` 里、旧 JSON 导入之后执行——

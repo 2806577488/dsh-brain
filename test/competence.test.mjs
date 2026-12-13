@@ -40,6 +40,7 @@ import {
   tierOf,
 } from '../src/guardrail.js'
 import * as memoryPlugin from '../src/plugins/memory.js'
+import { seedCharacters } from './character-fixture.mjs'
 import * as contextPlugin from '../src/plugins/context.js'
 
 let passed = 0
@@ -175,6 +176,7 @@ try {
   // -------------------------------------------------------------------------
   const liveCtx = boot({ dir: path.join(ROOT, 'live') })
   const memory = liveCtx.get('brainMemory')
+  seedCharacters(memory, ['c-other', 'self'])
   const handle = memory.handle()
   check('schema 14：两表 + 索引 + 版本号', () => {
     assert.equal(handle.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()?.value, '14')

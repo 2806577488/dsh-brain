@@ -382,6 +382,26 @@ export function renderCognitiveContext(composed, options = {}) {
         push('continuity', `[SELF_MEMORY] 事项关联：${oneLine(item.relationType ?? 'related_to', 24)} → ${target}`)
       }
     }
+    // v3.8.1（U1）：领域扩展（已校验的业务字段）按短摘要注入，不再缺位。
+    if (continuity.extension !== null && typeof continuity.extension === 'object') {
+      const extended = continuity.extension
+      const domain = oneLine(extended.domainKey ?? '', 40)
+      const version = Number(extended.schemaVersion) || 0
+      const data = extended.data
+      const summary =
+        data !== null && typeof data === 'object' && !Array.isArray(data)
+          ? Object.keys(data)
+              .slice(0, 4)
+              .map((key) => `${key}=${oneLine(JSON.stringify(data[key]), 30)}`)
+              .join('，')
+          : ''
+      if (domain.length > 0) {
+        push(
+          'continuity',
+          `[${tag}] 领域扩展：${domain}@v${version}${extended.unknown ? '（未注册领域）' : ''}${summary.length > 0 ? ` ${summary}` : ''}`,
+        )
+      }
+    }
   }
   // 4) 实体 / Episode —— 本轮相关的对象与经历。
   const entityName = oneLine(composed.entity?.name ?? composed.entity?.title ?? '', 40)

@@ -32,6 +32,7 @@ import * as memoryPlugin from '../src/plugins/memory.js'
 import * as moodPlugin from '../src/plugins/mood.js'
 import * as personaPlugin from '../src/plugins/persona.js'
 import * as contextPlugin from '../src/plugins/context.js'
+import { seedCharacters } from './character-fixture.mjs'
 
 let passed = 0
 function check(name, fn) {
@@ -213,6 +214,7 @@ try {
   const evictDir = path.join(ROOT, 'evict')
   const evictCtx = boot({ dir: evictDir, withContext: false, memory: { maxFactsPerSide: 10, maxFactsTotal: 0 } })
   const evictMemory = evictCtx.get('brainMemory')
+  seedCharacters(evictMemory, ['c-A', 'c-B'])
   evictMemory.setCharacter('evict-A', 'c-A')
   evictMemory.setCharacter('evict-B', 'c-B')
   check('事实淘汰：A 写满只淘汰 A，B 的事实原样保留', () => {
@@ -238,6 +240,7 @@ try {
   const capDir = path.join(ROOT, 'cap')
   const capCtx = boot({ dir: capDir, withContext: false, memory: { maxFactsPerSide: 100, maxFactsTotal: 5 } })
   const capMemory = capCtx.get('brainMemory')
+  seedCharacters(capMemory, ['c-A', 'c-B'])
   capMemory.setCharacter('cap-A', 'c-A')
   capMemory.setCharacter('cap-B', 'c-B')
   check('全局硬上限：只拒绝当前角色写入，不跨角色淘汰', () => {
@@ -257,6 +260,7 @@ try {
   const ctxDir = path.join(ROOT, 'context')
   const ctxCtx = boot({ dir: ctxDir })
   const memory = ctxCtx.get('brainMemory')
+  seedCharacters(memory, ['c-A', 'c-B'])
   const brainContext = ctxCtx.get('brainContext')
   memory.setCharacter('sess-A', 'c-A')
   memory.setCharacter('sess-B', 'c-B')
@@ -440,6 +444,7 @@ try {
   const strictDir = path.join(ROOT, 'strict')
   const strictCtx = boot({ dir: strictDir })
   const strictMemory = strictCtx.get('brainMemory')
+  seedCharacters(strictMemory, ['c-A', 'c-B'])
   const strictContext = strictCtx.get('brainContext')
   strictMemory.setCharacter('sess-A', 'c-A')
   strictMemory.setCharacter('sess-B', 'c-B')
@@ -521,6 +526,7 @@ try {
     const replayDir = path.join(ROOT, 'replay')
     const replayCtx = boot({ dir: replayDir, withContext: false })
     const replayMemory = replayCtx.get('brainMemory')
+    seedCharacters(replayMemory, ['c-R'])
     replayMemory.setCharacter('sess-R', 'c-R')
     const first = replayMemory.rememberTurn({ user: '重放内容', assistant: '好', sessionId: 'sess-R', seq: 7 })
     const second = replayMemory.rememberTurn({ user: '重放内容', assistant: '好', sessionId: 'sess-R', seq: 7 })
@@ -536,6 +542,7 @@ try {
   const acceptDir = path.join(ROOT, 'acceptance')
   const acceptCtx = boot({ dir: acceptDir })
   const acceptMemory = acceptCtx.get('brainMemory')
+  seedCharacters(acceptMemory, ['c-P', 'c-Q', 'c-M'])
   const acceptContext = acceptCtx.get('brainContext')
   const acceptBrain = acceptCtx.commandDefinitions.find((item) => item.name === 'brain')
   acceptMemory.setCharacter('sess-p', 'c-P')
@@ -630,6 +637,7 @@ try {
     const relDir = path.join(ROOT, 'relation')
     const relCtx = boot({ dir: relDir, withContext: false })
     const relMemory = relCtx.get('brainMemory')
+    seedCharacters(relMemory, ['c-R1', 'c-R2'])
     relMemory.setCharacter('sess-r1', 'c-R1')
     relMemory.setCharacter('sess-r2', 'c-R2')
     for (let i = 1; i <= 2; i += 1) {

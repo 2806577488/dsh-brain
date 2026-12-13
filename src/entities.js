@@ -57,9 +57,8 @@ export const CORE_ENTITY_KINDS = Object.freeze({
 /**
  * 归一化领域开关。
  *
- * 缺省（未传）= 医疗**开启**：低层函数/`createEntityStore` 被测试或旧调用方直接
- * 使用时保持 v3.5.1 之前的行为。只有显式 `domains: { medical: false }` 才关闭，
- * 这是 core 服务（`memory.js`）的默认路径。
+ * 缺省（未传）= 医疗开启（低层兼容）；core 服务始终显式传 domains，
+ * 生产入口默认 `domains.medical=false`。
  */
 function domainsOf(domains) {
   const value = domains !== null && typeof domains === 'object' ? domains : {}

@@ -19,6 +19,7 @@ import os from 'node:os'
 import path from 'node:path'
 
 import * as memoryPlugin from '../src/plugins/memory.js'
+import { seedCharacters } from './character-fixture.mjs'
 import * as contextPlugin from '../src/plugins/context.js'
 import { renderCognitiveContext } from '../src/context.js'
 
@@ -54,6 +55,7 @@ const ctx = createCtx()
 memoryPlugin.apply(ctx, { dataDir: dir })
 contextPlugin.apply(ctx, { dataDir: dir })
 const memory = ctx.get('brainMemory')
+seedCharacters(memory, ['c-A', 'c-B'])
 const context = ctx.get('brainContext')
 
 // s1 → c-A，s2 → c-B：两个会话绑定到不同角色 → 多角色部署，缺会话一律 deny。

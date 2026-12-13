@@ -30,7 +30,7 @@ function check(name, ok, detail) {
 // ---------------------------------------------------------------------------
 // 假模型：按 system prompt 判断这次是谁在调
 // ---------------------------------------------------------------------------
-const CHARACTER_TEXT = '我是用户的长期助手，说话直接，会留意患者的具体细节。'
+const CHARACTER_TEXT = '我是用户的长期助手，说话直接，会留意客户的具体细节。'
 const calls = []
 const fakeLlm = {
   async prepareCall(config) {
@@ -58,12 +58,12 @@ const fakeLlm = {
             })
           } else if (system.includes('长期记忆摘要')) {
             calls.push('summary')
-            text = '{"user":"用户在看一位咳嗽的患者。","self":"我在帮他辨证。"}'
+            text = '{"user":"用户在看一个客户的需求。","self":"我在帮他梳理。"}'
           } else if (system.includes('后台整理')) {
             calls.push('episode')
             text = JSON.stringify({
               facts: { user: [], self: [] },
-              episode: { summary: '用户与助手讨论患者张三的咳嗽。', salience: 0.7, terms: ['患者', '咳嗽', '张三'] },
+              episode: { summary: '用户与助手讨论客户张三的问题。', salience: 0.7, terms: ['客户', '问题', '张三'] },
             })
           }
           for (const char of text) yield { type: 'text-delta', index: 0, text: char }
@@ -196,12 +196,12 @@ contextPlugin.apply(ctx, {
 const memory = ctx.get('brainMemory')
 const context = ctx.get('brainContext')
 
-emitTurn(ctx, { seq: 1000, user: '患者张三，咳嗽三天，夜间加重', assistant: '先辨寒热，别急着止咳' })
+emitTurn(ctx, { seq: 1000, user: '客户张三，反馈三天前的问题，夜间加重', assistant: '先梳理需求，别急着下结论' })
 emitTurn(ctx, { seq: 1002, user: '张三复诊，咳嗽好转，痰少了', assistant: '原方去桔梗，加陈皮' })
 emitTurnEnd(ctx, { seq: 1004, turn: 2 })
 await wait(500)
 
-emitTurn(ctx, { seq: 1010, user: '患者李四，和上次那个张三一样咳嗽', assistant: '同法加减' })
+emitTurn(ctx, { seq: 1010, user: '客户李四，和上次那个张三一样的问题', assistant: '同法跟进' })
 emitTurnEnd(ctx, { seq: 1012, turn: 3 })
 await wait(500)
 
@@ -213,11 +213,11 @@ check('角色有版本历史', memory.characterVersions(5).length >= 1)
 
 // ---- 2. 实体 + 结构化字段 ---------------------------------------------------
 const zhang = memory.entityProfile('张三', { factLimit: 8, turnLimit: 3 })
-check('识别出患者张三', Boolean(zhang), zhang?.name)
+check('识别出客户张三', Boolean(zhang), zhang?.name)
 check('张三关联了 2 轮对话', zhang?.turnCount >= 2, zhang?.turnCount)
 const kinds = (zhang?.facts ?? []).map((item) => item.kind)
 check('结构化抽取写入主诉/处方', kinds.includes('主诉') && kinds.includes('处方'), kinds)
-check('识别出患者李四', Boolean(memory.entityProfile('李四')))
+check('识别出客户李四', Boolean(memory.entityProfile('李四')))
 
 // ---- 3. 激活扩散 -----------------------------------------------------------
 const related = memory.entityResolveForTurn({ sessionId: 'sess-tcm', text: '张三今天怎么样' })

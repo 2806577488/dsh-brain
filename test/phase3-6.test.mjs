@@ -10,6 +10,7 @@ import path from 'node:path'
 
 import { closeAllDatabases } from '../src/db.js'
 import * as memoryPlugin from '../src/plugins/memory.js'
+import { seedCharacters } from './character-fixture.mjs'
 import { approveGrant as approveWithTicket, ticketFor } from './grant-ticket.mjs'
 
 let passed = 0
@@ -60,6 +61,7 @@ const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-brain-phase3-6-'))
 try {
   const ctx = boot(path.join(ROOT, 'live'))
   const memory = ctx.get('brainMemory')
+  seedCharacters(memory, ['c-A', 'c-B'])
   function activeGrant(input, options = {}) {
     const grant = memory.accessGrantCreate(input, options)
     if (grant === null) return null

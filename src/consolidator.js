@@ -640,7 +640,8 @@ export function createConsolidator({ ctx, config, log }) {
       // v3.4.0（规范第七节/3.6）：睡眠期把本轮转成观察/观点/关系，再更新认知档案。
       try {
         if (typeof memory.cognitiveIngest === 'function') {
-          memory.cognitiveIngest({ turns }, { sessionId })
+          // v3.8.1（R-E1）：把本批整理出的 Episode 一并传给认知整合，观察自动挂到 Episode 上。
+          memory.cognitiveIngest({ turns, episodeId }, { sessionId })
         }
       } catch (error) {
         log('cognitive-ingest-failed', { sessionId, message: error?.message ?? String(error) })

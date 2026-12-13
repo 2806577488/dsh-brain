@@ -9,11 +9,13 @@ import os from 'node:os'
 import path from 'node:path'
 
 import * as memoryPlugin from '../src/plugins/memory.js'
+import { seedCharacters } from './character-fixture.mjs'
 import * as personaPlugin from '../src/plugins/persona.js'
 import * as contextPlugin from '../src/plugins/context.js'
 import { approveGrant as approveWithTicket } from './grant-ticket.mjs'
 import { createCognitionStore, shouldUpdatePersona } from '../src/cognition.js'
 import { renderCognitiveContext } from '../src/context.js'
+import { issuePublicKnowledgeTicket } from '../src/sharing.js'
 
 function createCtx() {
   const services = new Map()
@@ -47,6 +49,7 @@ memoryPlugin.apply(ctx, { dataDir: dir })
 personaPlugin.apply(ctx, { dataDir: dir })
 contextPlugin.apply(ctx, { dataDir: dir })
 const memory = ctx.get('brainMemory')
+seedCharacters(memory, ['c-A', 'c-B'])
 function activeGrant(input, options = {}) {
   const grant = memory.accessGrantCreate(input, options)
   if (grant === null) return null
@@ -166,12 +169,23 @@ try {
     assert.equal(memory.continuityGet(record.recordId, { sessionId: 's1' }).title, '接入测试事项')
     assert.ok(memory.continuityList({ sessionId: 's1' }).some((item) => item.recordId === record.recordId))
     memory.continuityUpdateStatus(record.recordId, 'active', { sessionId: 's1' })
-    const knowledge = memory.publicKnowledgePut({
-      domainKey: 'general',
-      title: '公共知识',
-      content: '公开内容',
-      provenance: { source: 'test' },
-    })
+    // v3.8.1（R-P1）：公共知识写入需要宿主签发的审批票据（测试模拟宿主）。
+    const knowledge = memory.publicKnowledgePut(
+      {
+        domainKey: 'general',
+        title: '公共知识',
+        content: '公开内容',
+        provenance: { source: 'test' },
+      },
+      {
+        approval: issuePublicKnowledgeTicket({
+          domainKey: 'general',
+          title: '公共知识',
+          approverKind: 'user',
+          approver: 'user:test',
+        }),
+      },
+    )
     assert.ok(knowledge !== null)
     assert.ok(memory.publicKnowledgeList({ domainKey: 'general' }).some((item) => item.id === knowledge.id))
   })
@@ -209,12 +223,22 @@ try {
   })
 
   check('R01：公共知识进入 Context Composer（PUBLIC_KNOWLEDGE）', () => {
-    memory.publicKnowledgePut({
-      domainKey: 'general',
-      title: '公开规则',
-      content: '公共知识内容',
-      provenance: { source: 'spec' },
-    })
+    memory.publicKnowledgePut(
+      {
+        domainKey: 'general',
+        title: '公开规则',
+        content: '公共知识内容',
+        provenance: { source: 'spec' },
+      },
+      {
+        approval: issuePublicKnowledgeTicket({
+          domainKey: 'general',
+          title: '公开规则',
+          approverKind: 'user',
+          approver: 'user:test',
+        }),
+      },
+    )
     const out = context.assemble({ sessionId: 's1', userText: '公开规则是什么' })
     assert.ok(out.text.includes('[PUBLIC_KNOWLEDGE]'))
   })

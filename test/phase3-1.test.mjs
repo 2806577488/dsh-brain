@@ -10,6 +10,7 @@ import path from 'node:path'
 
 import { closeAllDatabases } from '../src/db.js'
 import * as memoryPlugin from '../src/plugins/memory.js'
+import { seedCharacters } from './character-fixture.mjs'
 
 let passed = 0
 function check(name, fn) {
@@ -59,10 +60,12 @@ const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-brain-phase3-1-'))
 try {
   const ctx = boot(path.join(ROOT, 'live'))
   const memory = ctx.get('brainMemory')
+  seedCharacters(memory, ['c-A', 'c-B'])
   memory.setCharacter('s1', 'c-A')
   memory.setCharacter('s2', 'c-B')
   const store = memory.entities()
-  const patient = store.upsert({ kind: 'patient', name: '患者甲', characterId: 'c-A' })
+  // v3.8.2（Phase 2 去医疗化）：通用认知测试用通用实体类型，不借用医疗语义。
+  const patient = store.upsert({ kind: 'person', name: '客户甲', characterId: 'c-A' })
   const episode = memory.episodeCreate(
     { type: 'conversation', title: '第一次咨询', sourceTurnId: 'ep-3-1' },
     { sessionId: 's1' },
@@ -135,7 +138,7 @@ try {
       {
         subjectType: 'entity',
         subjectId: patient.id,
-        proposition: '患者甲可能是偏头痛',
+        proposition: '客户甲可能是偏头痛',
         confidence: 0.6,
         evidenceRefs: ['obs-1'],
       },
@@ -144,7 +147,7 @@ try {
     assert.equal(belief.status, 'active')
     assert.deepEqual(belief.evidenceRefs, ['obs-1'])
     const again = memory.beliefCreate(
-      { subjectType: 'entity', subjectId: patient.id, proposition: '患者甲可能是偏头痛' },
+      { subjectType: 'entity', subjectId: patient.id, proposition: '客户甲可能是偏头痛' },
       { sessionId: 's1' },
     )
     assert.equal(again.id, belief.id)
@@ -181,7 +184,7 @@ try {
       {
         subjectType: 'entity',
         subjectId: patient.id,
-        proposition: '患者甲更可能是紧张性头痛',
+        proposition: '客户甲更可能是紧张性头痛',
         confidence: 0.55,
       },
       { sessionId: 's1' },
@@ -205,11 +208,11 @@ try {
 
   check('A/B 隔离：同一实体各自观点，互不覆盖', () => {
     const aBelief = memory.beliefCreate(
-      { subjectType: 'entity', subjectId: patient.id, proposition: 'A 认为患者甲需要复诊', confidence: 0.7 },
+      { subjectType: 'entity', subjectId: patient.id, proposition: 'A 认为客户甲需要复诊', confidence: 0.7 },
       { sessionId: 's1' },
     )
     const bBelief = memory.beliefCreate(
-      { subjectType: 'entity', subjectId: patient.id, proposition: 'B 认为患者甲需要观察', confidence: 0.7 },
+      { subjectType: 'entity', subjectId: patient.id, proposition: 'B 认为客户甲需要观察', confidence: 0.7 },
       { sessionId: 's2' },
     )
     assert.notEqual(aBelief.id, bBelief.id)

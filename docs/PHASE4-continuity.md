@@ -117,7 +117,7 @@ Composer 按需加载：角色身份 → 相关认知 → 匹配 Record → 摘�
 - `src/continuity.js` 已实现 5 张基础表与 Record/关联/时间线 API。
 - 已通过 `memory` service 暴露：`continuityCreate/Get/List/UpdateStatus/LinkEntity/LinkEpisode/Timeline`。
 - 尚未实现：Decision/Action/Artifact/Structured Knowledge/Domain Registry/Record Resolver（Phase 4.2–4.4）。
-- `test/phase4-1.test.mjs` 覆盖 10 个场景；全量测试 32 个入口通过。
+- `test/phase4-1.test.mjs` 覆盖 10 个场景；全量测试 41 个入口通过（v3.8.2）。
 
 ---
 
@@ -210,7 +210,7 @@ candidate ──→ active ──→ paused ──→ active (恢复)
 ### 10.8 v3.5.2 契约修订（Phase 4.1 回归修复）
 
 以下修订已落在代码与测试里，**与上文 10.1–10.7 冲突时以本节为准**（§10 的「尚未实现
-Decision/Action/Artifact/Structured Knowledge」与「全量 32 个入口」表述已过期，4.2 见 §12）：
+Decision/Action/Artifact/Structured Knowledge」与「全量入口数」表述已过期，4.2 见 §12）：
 
 | 项 | 修订前 | 修订后 | 回归用例 |
 |---|---|---|---|
@@ -549,7 +549,7 @@ schema、不影响其它领域（§4「医疗扩展作为第三方示例，不�
 
 ### 13.8 测试
 
-`test/phase4-3.test.mjs`（`node test/phase4-3.test.mjs`）覆盖 12 项：
+`test/phase4-3.test.mjs`（`node test/phase4-3.test.mjs`）覆盖 18 项（1–12 为注册表，13–18 见 §14.6）：
 
 1. 内置 5 域默认注册 + 核心状态与 continuity 白名单一致；
 2. 自定义域注册 / 重复注册拒绝 / `replace` 升级版本；
@@ -564,17 +564,23 @@ schema、不影响其它领域（§4「医疗扩展作为第三方示例，不�
 11. `extensionSchema` 边界（min/max、长度、pattern、数组元素类型、enum、required 语义）；
 12. 确定性与无副作用（同输入同输出、不改调用方数据、失败校验不改注册表）。
 
-### 13.9 尚未接线（残余）
+### 13.9 接线状态（v3.8.1）
 
-- `memory.js` 未暴露 `domainRegistry*` 服务方法，Composer 也未按领域加载；
+- **已接线**：`memory.js` 暴露完整的 `domainRegistry*` 服务方法
+  （`List` / `Get` / `Validate` / `Register` / `SupportsRecordType` /
+  `ValidateStatus` / `GetLifecycle` / `RegisterMedical`）；Composer 按领域加载扩展数据（§14.7）；
 - **`extension_data` 已落库**（v3.7.1，见 §14）：表名 `continuity_extension_data`，
   **懒建**（首次调用扩展 API 时才创建），因此旧库的 `continuity*` 表清单不变；
   注册表本身仍不建表（纯内存），存储与校验的分工见 §14.1；
 - `createRecord` 的领域标签已与注册表联动（§14.5）：标签有效 = `DOMAIN_KEYS` 白名单
   或注册表已注册；未知域仍降级 `general_event` 并保留 `raw_domain_key`；
+  `createRecord` 同时消费 `supportsRecordType` 白名单（显式非法 `recordType` 拒绝，
+  默认 `topic` 不在白名单时退到白名单首项）；
+- `updateStatus` 接受领域附加状态（`validateStatus` 通过且 `canTransition` 不拒绝时才落地，
+  §14.7）；
 - 校验契约为**同步**：自定义规则返回 Promise 会被明确报错，不支持异步规则；
-- 无版本迁移器：`schemaVersion` 升级只接受更高版本、拒绝回退，不做旧 `extension_data`
-  的数据迁移（§14.3 / §14.7）。
+- **版本迁移器已提供**（§14.2 `migrateExtensions`）：`schemaVersion` 升级仍拒绝回退，
+  存量旧版本数据可由调用方显式迁移到目标版本（迁移后仍须通过领域校验才落库）。
 
 ---
 
@@ -616,6 +622,7 @@ schema、不影响其它领域（§4「医疗扩展作为第三方示例，不�
 | `upsertExtension(recordId, { domainKey?, schemaVersion?, data?, status?, actor?, sourceTurnId? }, { characterId })` | 写入/更新扩展；返回 `{ ok, changed, extension, validatorMissing, reason?, errors? }` |
 | `getExtension(recordId, { characterId })` | 取回；缺失 / 跨角色 / 缺角色 → `null` |
 | `listExtensions({ characterId, recordId?, domainKey?, status?, unknown?, limit? })` | 列表（`updated_at DESC`）；过滤「非空即生效」 |
+| `migrateExtensions({ characterId, domainKey?, toVersion, migrate, actor?, sourceTurnId? })` | v3.8.1：把旧版本存量扩展升级到目标版本；返回 `{ ok, scanned, migrated, skipped, errors }`，逐行校验通过才落库并写 `extension_migrated` 审计 |
 
 `validateAndStoreExtension` 是 `upsertExtension` 的等价别名（强调「先 `validateExtension` 再落库」），
 两者指向同一实现，返回值与副作用完全一致。
@@ -679,11 +686,21 @@ schema、不影响其它领域（§4「医疗扩展作为第三方示例，不�
 17. 未知域：保留原始 `domain_key`、标记 `unknown`、仍按 fallback 域校验；
 18. validator 缺失降级：接受并标记 `unvalidated`；`createRecord` 领域标签随注册表校验。
 
-### 14.7 残余
+### 14.7 残余（v3.8.1 已关闭）
 
-- `memory.js` 尚未暴露 `continuity*Extension` 服务方法，Composer 也未按领域加载扩展数据；
-- `memory.reset` 的清理列表尚未包含 `continuity_extension_data`（属 `memory.js` 范围）；
-- 无 `schemaVersion` 迁移器：只接受更高版本，不搬运旧 `data_json`；
-- 懒建表的已知限制：`getExtension` 本身会触发建表（即使没有数据）；多进程并发首建由
-  `IF NOT EXISTS` 兜底，但建表失败只在日志体现；
-- `test/README.md` 的「phase4-3: 12 项」已过期（本轮写入范围不含该文件）。
+- **Composer 加载扩展**：`composeContinuity` 增加 `extension` 字段，渲染层按短摘要输出
+  `领域扩展：<domainKey>@v<n> <key=value …>`（不输出正文，预算与其它行一致）；
+  无扩展事项不输出该行；
+- **`memory.reset`** 的清理列表已包含 `continuity_extension_data`，且核心不再硬编码医疗表名
+  （表清单由扩展模块的 `MEDICAL_MEMORY_TABLES` 声明）；
+- **schema 迁移器**：`migrateExtensions` / `memory.continuityExtensionMigrate` 已提供
+  （见 §14.2）；
+- **附加状态落地**：`updateStatus` 经注入注册表的 `validateStatus` + `canTransition` 接受
+  领域附加状态（`blocked` / `released` / `triaged` …），核心 5 态仍由本模块状态机裁决；
+- **未知域不伪装**：`unknown === true` 时扩展 `status` 强制 `unknown-domain`，显式
+  `status:'valid'` 会被拒绝覆盖并写 `continuity-extension-status-coerced` 日志；
+- **扩展域与记录域**：显式 `domainKey` 与记录领域不同时不再静默——返回值带
+  `domainMismatch: true`，审计摘要标 `(domain-mismatch)`（记录是通用容器，允许挂领域切片）；
+- **`registry.replace` 不允许 schemaVersion 回退**（`schema-version-regression`）；
+- 仍存在的已知限制：`getExtension` 本身会触发懒建表（即使没有数据）；多进程并发首建由
+  `IF NOT EXISTS` 兜底，但建表失败只在日志体现。

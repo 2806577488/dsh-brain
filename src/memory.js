@@ -52,7 +52,12 @@ import { createEntityStore } from './entities.js'
 import { createEpisodeStore } from './episodes.js'
 import { createCognitionStore } from './cognition.js'
 import { createEvolutionStore } from './evolution.js'
-import { createSharingStore } from './sharing.js'
+import {
+  approvalKeyStatus,
+  configureApprovalKey,
+  createSharingStore,
+  verifyPublicKnowledgeTicket,
+} from './sharing.js'
 import { createContinuityStore } from './continuity.js'
 import { createContinuityResolver } from './continuity-resolver.js'
 import { createPublicKnowledgeStore } from './public-knowledge.js'
@@ -784,6 +789,12 @@ export function stripNoisePieces(text) {
  * @param {string} options.dir 数据目录。
  */
 export function createMemoryService({ ctx, config, log, dir }) {
+  // v3.8.1（R-A2）：审批票据密钥的生产注入入口。
+  // 优先级：`config.approvalKey` > `DSH_BRAIN_APPROVAL_KEY` > `DSH_BRAIN_APPROVAL_KEY_FILE`。
+  // 只在宿主显式给了 config 时才覆盖，避免空值把环境变量注入清掉。
+  if (typeof config?.approvalKey === 'string' && config.approvalKey.trim().length > 0) {
+    configureApprovalKey(config.approvalKey)
+  }
   // v3.5.1（Phase 2 解耦）：领域扩展开关。默认 false（config.js 已归一化）；
   // 只有显式 `domains: { medical: true }` 才加载医疗扩展、建医疗表、启用医疗分支。
   const domains = Object.freeze({ medical: config?.domains?.medical === true })
@@ -898,6 +909,27 @@ export function createMemoryService({ ctx, config, log, dir }) {
     return handle.prepare('SELECT * FROM session_character WHERE session_id = ?').get(key)
   }
 
+  /**
+   * v3.8.1（R-R1）：角色是否真实存在。
+   *
+   * `characters` 表为空时（还没有任何角色卡）返回 true，保留单角色初始部署的兼容性；
+   * 一旦有角色卡，任何未注册 id 都拒绝，避免认知数据落到「幽灵角色」。
+   */
+  function characterExists(characterId) {
+    if (handle === undefined) return false
+    const id = String(characterId ?? '').trim()
+    if (id.length === 0) return false
+    // v3.8.2（S4）：默认角色始终允许（单角色部署/初始状态），不因角色卡缺失而误拒。
+    if (id === DEFAULT_CHARACTER_ID) return true
+    try {
+      const total = Number(handle.prepare('SELECT COUNT(*) AS c FROM characters').get()?.c) || 0
+      if (total === 0) return true
+      return handle.prepare('SELECT 1 AS ok FROM characters WHERE id = ?').get(id) !== undefined
+    } catch {
+      return false
+    }
+  }
+
   /** 这个会话在和哪个角色说话（默认单角色 `'self'`）。 */
   function characterOf(sessionId) {
     const row = sessionCharacterRow(sessionId)
@@ -919,6 +951,11 @@ export function createMemoryService({ ctx, config, log, dir }) {
     const existing = sessionCharacterRow(key)
     const next =
       typeof characterId === 'string' && characterId.trim().length > 0 ? characterId.trim() : DEFAULT_CHARACTER_ID
+    // v3.8.1（R-R1）：不存在于 `characters` 表的角色 id 一律拒绝（fail-closed）。
+    if (!characterExists(next)) {
+      log('session-character-rejected', { sessionId: key, characterId: next, reason: 'unknown-character' })
+      return null
+    }
     const ownerId =
       typeof options?.ownerId === 'string' && options.ownerId.length > 0
         ? options.ownerId
@@ -1012,6 +1049,25 @@ export function createMemoryService({ ctx, config, log, dir }) {
     // v3.3.1（H1）：不再信任调用方直接传入的 characterId。
     // 需要显式角色时只能通过可信 boundary 或会话绑定；单角色部署仍允许 self 回退。
     return identityPolicyNow() === 'self-fallback' ? DEFAULT_CHARACTER_ID : null
+  }
+
+  /**
+   * v3.8.1（Phase 2 去硬编码）：医疗扩展声明的记忆表清单。
+   *
+   * 核心 `reset()` 不再点名 `cases` / `encounters` / `case_notes`；表清单由扩展模块
+   * 自己声明（`MEDICAL_MEMORY_TABLES`）。模块不可用/加载失败时返回空数组，不影响核心清理。
+   */
+  function medicalMemoryTables() {
+    try {
+      const module = requireFromHere(MEDICAL_CASES_MODULE)
+      const tables = module?.MEDICAL_MEMORY_TABLES
+      return Array.isArray(tables)
+        ? tables.filter((name) => typeof name === 'string' && /^[a-z_]+$/u.test(name))
+        : []
+    } catch (error) {
+      log('medical-tables-unavailable', { message: error?.message ?? String(error) })
+      return []
+    }
   }
 
   /** v3.3.2（审查 M3）：主状态 + 历史写入使用同一事务（嵌套安全）。 */
@@ -1131,6 +1187,16 @@ export function createMemoryService({ ctx, config, log, dir }) {
       const artifactsAll = store.listArtifacts(recordId, { characterId })
       const episodeLinks = store.listEpisodes(recordId, { characterId })
       const relationsAll = store.listRelations(recordId, { characterId })
+      // v3.8.1（U1）：Domain Extension 进 Composer——只带已校验的领域字段，不复制正文。
+      let extension = null
+      try {
+        extension = store.getExtension(recordId, { characterId })
+      } catch (error) {
+        log('continuity-extension-load-failed', {
+          recordId,
+          message: error?.message ?? String(error),
+        })
+      }
       const episodeRegistry = episodeStore()
       const episodes = episodeLinks
         .map((link) => episodeRegistry?.get?.(link.episodeId, { characterId }))
@@ -1152,6 +1218,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
         artifacts: artifactsAll.slice(-CONTINUITY_ARTIFACT_LIMIT).map((item) => ({ ...item, sourceTag: tag })),
         episodes: episodes.map((item) => ({ ...item, sourceTag: tag })),
         relations: relationsAll.map((item) => ({ ...item, sourceTag: tag })),
+        extension: extension === null ? null : { ...extension, sourceTag: tag },
         counts: {
           knowledge: knowledgeAll.length,
           decisions: decisionsAll.length,
@@ -1242,6 +1309,24 @@ export function createMemoryService({ ctx, config, log, dir }) {
       return {
         text: `[实体] ${row.name}（${row.kind}）${facts.length > 0 ? `；要点：${facts.join('；')}` : ''}`,
         confidence: 0.5,
+      }
+    }
+    // v3.8.1（U2）：持续事项也走同一套授权交付（只交付引用与短文本，不复制扩展正文）。
+    if (grant.resourceType === 'continuity_record') {
+      const store = continuityStore()
+      if (store === null) return null
+      const record = store.getRecord(String(grant.resourceId ?? ''), { characterId: owner })
+      if (record === null) return null
+      const parts = [`[事项] ${record.title}（${record.status}）`]
+      if (typeof record.summary === 'string' && record.summary.length > 0) parts.push(`摘要：${record.summary}`)
+      for (const item of store.listKnowledge(record.recordId, { characterId: owner }).slice(-3)) {
+        parts.push(`${item.knowledgeType}：${item.content}`)
+      }
+      return {
+        text: parts.join('；'),
+        confidence: 0.5,
+        originalType: 'continuity_record',
+        occurredAt: null,
       }
     }
     // v3.4.0（规范 6.2/5.9）：curated_summary 使用授权时固化下来的有限摘要。
@@ -1765,6 +1850,15 @@ export function createMemoryService({ ctx, config, log, dir }) {
     // v2.3.0：实体层（患者/客户/项目…）。
     entities = null
     loaded = true
+    // v3.8.1（R-A2）：没有审批密钥时共享授权永久 pending；启动日志必须显式告警，不能静默。
+    const approval = approvalKeyStatus()
+    if (approval.configured) {
+      log('approval-key-ready', { source: approval.source })
+    } else {
+      log('approval-key-missing', {
+        hint: '未配置审批密钥（config.approvalKey / DSH_BRAIN_APPROVAL_KEY / DSH_BRAIN_APPROVAL_KEY_FILE）；跨角色共享授权将永久 pending（fail-closed）',
+      })
+    }
     // 一次性清洗历史摘要/情节里混入的模板化噪声（幂等）。
     scrubSummaryNoise()
     scrubEpisodeNoise()
@@ -3596,8 +3690,8 @@ export function createMemoryService({ ctx, config, log, dir }) {
       handle.db.exec('DELETE FROM episode_entities')
       handle.db.exec('DELETE FROM episode_events')
       // v2.9.0：病例 / 就诊 / 病例要点同属记忆域（只在医疗扩展启用或旧库残留时存在）。
-      // v3.5.1（Phase 2 解耦）：先探测表存在再删；核心流程不依赖医疗表，也不吞掉真实 SQL 错误。
-      for (const table of ['cases', 'encounters', 'case_notes']) {
+      // v3.8.1（Phase 2 去硬编码）：核心不再点名医疗表，表清单由扩展模块自己声明。
+      for (const table of medicalMemoryTables()) {
         if (tableExists(handle.db, table)) handle.db.exec(`DELETE FROM ${table}`)
       }
       // v3.0.0（Phase 3.1）：认知档案/观察/观点/变化历史同属记忆域。
@@ -3680,6 +3774,48 @@ export function createMemoryService({ ctx, config, log, dir }) {
     writeMarkdown(true)
     log('memory-reset', { backups: backups.length })
     return { backups }
+  }
+
+  /**
+   * v3.8.1（R-E1）：本轮文本唯一命中的实体 id（用于把观察自动挂到实体上）。
+   *
+   * 只在唯一强命中时返回（宁缺毋滥）；实体层不可用/解析失败返回 null，不影响整理主链路。
+   */
+  function firstEntityIdForText(text, characterId) {
+    const store = service.entities()
+    if (store === null || store === undefined) return null
+    try {
+      const matches = store.resolveMentions(String(text ?? ''), 1, { characterId })
+      const first = Array.isArray(matches) ? matches[0] : null
+      return typeof first?.id === 'string' && first.id.length > 0 ? first.id : null
+    } catch (error) {
+      log('cognitive-entity-link-failed', { message: error?.message ?? String(error) })
+      return null
+    }
+  }
+
+  /**
+   * v3.8.2（S1）：只接受属于该角色的**结构化** Episode id（`episodes` 表）。
+   *
+   * consolidator 传入的是 `memory_episodes`（对话摘要）的 id，与结构化 Episode 是两套
+   * id 空间；混用会让归属校验失败，观察被整批丢弃。这里显式过滤，宁可少挂一条关联，
+   * 也不能丢观察。
+   */
+  function structuredEpisodeId(value, characterId) {
+    if (typeof value !== 'string' || value.trim().length === 0) return undefined
+    const id = value.trim()
+    try {
+      if (!tableExists(handle.db, 'episodes')) return undefined
+      const row = handle.db.prepare('SELECT id FROM episodes WHERE id = ? AND character_id = ?').get(id, characterId)
+      if (row === undefined) {
+        log('cognitive-episode-id-skipped', { episodeId: id, characterId, reason: 'not-a-structured-episode' })
+        return undefined
+      }
+      return id
+    } catch (error) {
+      log('cognitive-episode-lookup-failed', { message: error?.message ?? String(error) })
+      return undefined
+    }
   }
 
   const service = {
@@ -4499,15 +4635,19 @@ export function createMemoryService({ ctx, config, log, dir }) {
         typeof input.resourceId === 'string' && input.resourceId.trim().length > 0 ? input.resourceId.trim() : null
       if (resourceType !== 'curated') {
         if (resourceId === null) return null
-        const table = {
-          memory_fact: 'memory_facts',
-          episode: 'episodes',
-          observation: 'observations',
-          entity: 'entities',
+        // v3.8.2（U2）：持续事项也可以作为授权资源；`continuity_records` 的主键是 record_id。
+        const lookup = {
+          memory_fact: ['memory_facts', 'id'],
+          episode: ['episodes', 'id'],
+          observation: ['observations', 'id'],
+          entity: ['entities', 'id'],
+          continuity_record: ['continuity_records', 'record_id'],
         }[resourceType]
-        if (table === undefined) return null
+        if (lookup === undefined) return null
+        const [table, keyColumn] = lookup
+        if (!tableExists(handle.db, table)) return null
         const row = handle.db
-          .prepare(`SELECT id FROM ${table} WHERE id = ? AND character_id = ?`)
+          .prepare(`SELECT ${keyColumn} AS id FROM ${table} WHERE ${keyColumn} = ? AND character_id = ?`)
           .get(resourceId, owner)
         if (row === undefined) return null
       }
@@ -4899,6 +5039,28 @@ export function createMemoryService({ ctx, config, log, dir }) {
       const characterId = entityCharacterOf(options)
       return characterId === null ? null : store.getExtension(String(recordId), { characterId })
     },
+    /**
+     * v3.8.1（U3）：领域扩展 schema 迁移器（旧版本存量数据升级到目标版本）。
+     * 角色边界与其它 continuity 方法一致；缺角色时 fail-closed。
+     */
+    continuityExtensionMigrate(input = {}, options = {}) {
+      const store = continuityStore()
+      if (!store) {
+        return { ok: false, scanned: 0, migrated: 0, skipped: 0, reason: 'storage-unavailable', errors: [] }
+      }
+      const characterId = entityCharacterOf(options)
+      if (characterId === null) {
+        return { ok: false, scanned: 0, migrated: 0, skipped: 0, reason: 'missing-character', errors: [] }
+      }
+      return store.migrateExtensions({
+        characterId,
+        domainKey: input.domainKey,
+        toVersion: input.toVersion,
+        migrate: input.migrate,
+        actor: input.actor,
+        sourceTurnId: input.sourceTurnId,
+      })
+    },
     continuityExtensionList(options = {}) {
       const store = continuityStore()
       if (!store) return []
@@ -4948,9 +5110,23 @@ export function createMemoryService({ ctx, config, log, dir }) {
     /**
      * Phase 3：公共知识（系统规则；不隶属角色，不复制观察/观点）。
      */
-    publicKnowledgePut(input = {}) {
+    publicKnowledgePut(input = {}, options = {}) {
       const store = publicKnowledgeStore()
-      return store === null ? null : store.upsert(input)
+      if (store === null) return null
+      // v3.8.1（R-P1）：公共知识对所有角色可见，写入必须有宿主签发的审批票据；
+      // 模型只能提出请求（无票据时 fail-closed 拒绝，不再静默注入全局知识）。
+      const approved = verifyPublicKnowledgeTicket(options?.approval, {
+        domainKey: input?.domainKey,
+        title: input?.title,
+      })
+      if (!approved) {
+        log('public-knowledge-write-rejected', {
+          domainKey: input?.domainKey ?? null,
+          reason: 'missing-or-invalid-approval',
+        })
+        return null
+      }
+      return store.upsert(input)
     },
     publicKnowledgeGet(id, options = {}) {
       const store = publicKnowledgeStore()
@@ -4982,6 +5158,22 @@ export function createMemoryService({ ctx, config, log, dir }) {
     domainRegistryValidate(domainKey, schemaVersion, data) {
       return domainRegistryStore().validateExtension(domainKey, schemaVersion, data)
     },
+    /**
+     * v3.8.1（P4V-11）：自定义领域注册入口。
+     * 使用方无需直接构造 store；注册后的领域参与 createRecord 标签、扩展校验与生命周期。
+     */
+    domainRegistryRegister(definition, options = {}) {
+      return domainRegistryStore().register(definition, { replace: options?.replace === true })
+    },
+    domainRegistrySupportsRecordType(domainKey, recordType) {
+      return domainRegistryStore().supportsRecordType(domainKey, recordType)
+    },
+    domainRegistryValidateStatus(domainKey, status) {
+      return domainRegistryStore().validateStatus(domainKey, status)
+    },
+    domainRegistryGetLifecycle(domainKey) {
+      return domainRegistryStore().getLifecycle(domainKey)
+    },
     domainRegistryRegisterMedical() {
       if (config?.domains?.medical !== true) return null
       return domainRegistryStore().registerMedical()
@@ -4997,6 +5189,31 @@ export function createMemoryService({ ctx, config, log, dir }) {
       if (cognition === null) return { observations: 0, beliefs: 0, relationships: 0 }
       const evolution = evolutionStore()
       const turns = Array.isArray(input.turns) ? input.turns : []
+      // v3.8.3（S1 残余）：consolidator 的 summary episode 与结构化 episodes 是两套 id。
+      // 本批有轮次但没有结构化 episode 时，按首轮来源幂等创建一个，观察才能真实挂接。
+      let batchEpisodeId = structuredEpisodeId(input.episodeId, characterId)
+      if (batchEpisodeId === null && turns.length > 0) {
+        const first = turns[0]
+        const last = turns[turns.length - 1]
+        const sourceTurnId =
+          typeof first?.id === 'string' && first.id.length > 0
+            ? first.id
+            : typeof first?.seq === 'number' && Number.isFinite(first.seq) && (options.sessionId ?? '').length > 0
+              ? `turn-${options.sessionId}-${first.seq}`
+              : fingerprintOf(`${options.sessionId ?? ''}|${first?.at ?? ''}|${first?.user ?? ''}`)
+        const registry = episodeStore()
+        const episode = registry?.create?.({
+          characterId,
+          type: 'conversation',
+          title: oneLine(first?.user ?? '', 60) || '对话事件',
+          summary: oneLine(first?.user ?? '', 200),
+          sourceSessionId: typeof options.sessionId === 'string' ? options.sessionId : undefined,
+          sourceTurnId,
+          startedAt: typeof first?.at === 'string' ? first.at : undefined,
+          endedAt: typeof last?.at === 'string' ? last.at : undefined,
+        })
+        batchEpisodeId = episode?.id ?? null
+      }
       let observations = 0
       let beliefs = 0
       let relationships = 0
@@ -5018,6 +5235,11 @@ export function createMemoryService({ ctx, config, log, dir }) {
           type: 'fact',
           sourceType: 'user_said',
           sourceTurnId,
+          // v3.8.1（R-E1）：第 5 步「关联 Entity/Episode」在生产链路真正接线。
+          // Episode 由 consolidator 传入（同一整理批次）；实体只取唯一强命中。
+          entityId: firstEntityIdForText(text, characterId) ?? undefined,
+          // v3.8.2（S1）：只接受结构化 Episode id，`memory_episodes` 的 id 直接忽略。
+          episodeId: batchEpisodeId ?? undefined,
           observedAt: typeof turn.at === 'string' ? turn.at : undefined,
           confidence: 0.6,
         })

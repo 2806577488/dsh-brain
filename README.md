@@ -20,6 +20,12 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v3.8.3：Episode 关联补齐与 v3.8.2 同步
+
+- consolidation 的 summary episode 映射到结构化 Episode，观察不再丢关联；
+- 合并审批密钥注入、角色存在性、公共知识票据、扩展迁移器、shared continuity 等；
+- 全量 38 个入口通过。
+
 ## v3.8.1：审查 P0/中危收口
 
 - 关域注入段去医疗标签；continuity 核心域白名单移除 medical；completed_at、列表过滤、

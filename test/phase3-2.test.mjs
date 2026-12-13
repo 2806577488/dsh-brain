@@ -10,6 +10,7 @@ import path from 'node:path'
 
 import { closeAllDatabases } from '../src/db.js'
 import * as memoryPlugin from '../src/plugins/memory.js'
+import { seedCharacters } from './character-fixture.mjs'
 import * as personaPlugin from '../src/plugins/persona.js'
 import * as moodPlugin from '../src/plugins/mood.js'
 
@@ -63,6 +64,7 @@ const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-brain-phase3-2-'))
 try {
   const ctx = boot(path.join(ROOT, 'live'))
   const memory = ctx.get('brainMemory')
+  seedCharacters(memory, ['c-A', 'c-B'])
   const persona = ctx.get('brainPersona')
   const mood = ctx.get('brainMood')
   memory.setCharacter('s1', 'c-A')

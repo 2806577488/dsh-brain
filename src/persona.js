@@ -15,6 +15,7 @@
 import path from 'node:path'
 
 import { acquireDatabase, getMetaValue, setMeta } from './db.js'
+import { shouldUpdatePersona } from './cognition.js'
 import { analyzeUserText } from './signals.js'
 import { clamp01 } from './store.js'
 
@@ -380,6 +381,65 @@ export function createPersonaService({ config, log, dir }) {
     return service
   }
 
+  /** v3.8.1（R-E2）：人格自动演化的证据累计键（每条证据一条，跨轮保留）。 */
+  const EVIDENCE_META_PREFIX = 'persona.evidence.'
+
+  function readEvidencePending(characterId) {
+    const raw = getMetaValue(handle, `${EVIDENCE_META_PREFIX}${characterId}`)
+    if (typeof raw !== 'string' || raw.length === 0) return null
+    try {
+      const parsed = JSON.parse(raw)
+      const count = Number(parsed?.count)
+      const firstAt = Number(parsed?.firstAt)
+      if (!Number.isFinite(count) || count <= 0 || !Number.isFinite(firstAt)) return null
+      return { count: Math.trunc(count), firstAt }
+    } catch {
+      return null
+    }
+  }
+
+  function writeEvidencePending(characterId, value) {
+    setMeta(handle, `${EVIDENCE_META_PREFIX}${characterId}`, JSON.stringify(value))
+  }
+
+  /**
+   * v3.8.1（R-E2）：把 `shouldUpdatePersona` 接进自动演化链路。
+   *
+   * - 该角色还没有任何 `auto-collect` 历史（首次演化）→ 放行：建立初始人格不是「演化」；
+   * - 之后累计证据条数与首见时间，满足「至少 2 条证据且跨度 ≥1 天」才放行；
+   * - 未满足时只累计、不改写人格（一次反馈不能改写人格）。
+   *
+   * @param {string} characterId 角色 id。
+   * @param {number} nowMs 当前毫秒时间戳。
+   * @returns {{allowed: boolean, reason: string, count?: number, spanDays?: number}}
+   */
+  function personaEvidenceGate(characterId, nowMs) {
+    if (handle === undefined) return { allowed: false, reason: 'unavailable' }
+    // v3.8.2（S3）：init 会为默认角色预置 persona_traits 行，用「行是否存在」判定首次快照
+    // 永远不可达；改为看该角色是否已有 auto-collect 历史。
+    let historyCount = 0
+    try {
+      historyCount =
+        Number(
+          handle
+            .prepare("SELECT COUNT(*) AS c FROM persona_changes WHERE character_id = ? AND reason = 'auto-collect'")
+            .get(String(characterId ?? 'self'))?.c,
+        ) || 0
+    } catch {
+      historyCount = 0
+    }
+    if (historyCount === 0) return { allowed: true, reason: 'first-snapshot' }
+    const pending = readEvidencePending(characterId) ?? { count: 0, firstAt: nowMs }
+    const count = pending.count + 1
+    const spanDays = (nowMs - pending.firstAt) / 86400000
+    if (shouldUpdatePersona({ evidenceCount: count, spanDays })) {
+      writeEvidencePending(characterId, { count: 0, firstAt: nowMs })
+      return { allowed: true, reason: 'threshold-met', count, spanDays }
+    }
+    writeEvidencePending(characterId, { count, firstAt: pending.firstAt })
+    return { allowed: false, reason: 'insufficient-evidence', count, spanDays }
+  }
+
   /** 一轮收集（由采集器回调）。 */
   function collect(input) {
     const characterId =
@@ -412,6 +472,21 @@ export function createPersonaService({ config, log, dir }) {
     const changedUser = USER_TRAIT_KEYS.some((key) => Math.abs(result.traits.user[key] - current.user[key]) > 1e-6)
     const changedSelf = SELF_TRAIT_KEYS.some((key) => Math.abs(result.traits.self[key] - current.self[key]) > 1e-6)
     if (changedUser || changedSelf) {
+      // v3.8.1（R-E2）：自动演化必须先过证据门槛（条数 + 时间跨度），不能每轮都改写人格。
+      const gate = personaEvidenceGate(characterId, now)
+      if (!gate.allowed) {
+        log('persona-collect-gated', {
+          characterId,
+          reason: gate.reason,
+          evidenceCount: gate.count ?? null,
+          spanDays: gate.spanDays === undefined ? null : Number(gate.spanDays.toFixed(3)),
+        })
+        return {
+          traits: { user: readTraits('user', characterId), self: readTraits('self', characterId) },
+          reasons: [...result.reasons, gate.reason],
+          regression: result.regression,
+        }
+      }
       const updatedAt = new Date(now).toISOString()
       handle.transaction(() => {
         if (changedUser) {

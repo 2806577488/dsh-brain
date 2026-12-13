@@ -408,6 +408,14 @@ export function createContinuityStore({
   const extensionValidator =
     typeof domainRegistry?.validateExtension === 'function' ? domainRegistry.validateExtension : null
   const registryHasDomain = typeof domainRegistry?.has === 'function' ? domainRegistry.has : null
+  // v3.8.1（P4V-02/P4V-12）：领域生命周期与 recordType 白名单同样是可选依赖。
+  const registryValidateStatus =
+    typeof domainRegistry?.validateStatus === 'function' ? domainRegistry.validateStatus : null
+  const registryCanTransition =
+    typeof domainRegistry?.canTransition === 'function' ? domainRegistry.canTransition : null
+  const registrySupportsRecordType =
+    typeof domainRegistry?.supportsRecordType === 'function' ? domainRegistry.supportsRecordType : null
+  const registryGetDomain = typeof domainRegistry?.get === 'function' ? domainRegistry.get : null
   if (domainRegistry !== undefined && domainRegistry !== null && extensionValidator === null) {
     log?.('continuity-extension-registry-incomplete', { hasValidateExtension: false })
   }
@@ -944,7 +952,7 @@ export function createContinuityStore({
     characterId,
     recordId,
     domainKey = 'general_event',
-    recordType = 'topic',
+    recordType,
     title,
     description = '',
     summary = '',
@@ -995,7 +1003,40 @@ export function createContinuityStore({
     const at = now()
     const initialStatus = normalizeStatus(status)
     const numericPriority = Number.isFinite(Number(priority)) ? Math.trunc(Number(priority)) : 0
-    const cleanType = oneLine(recordType, 40) || 'topic'
+    const requestedType = oneLine(recordType, 40)
+    let cleanType = requestedType || 'topic'
+    // v3.8.1（P4V-02）：领域的 recordType 白名单必须被消费，否则 declared 白名单是死配置。
+    // - 显式传了不受支持的 recordType → 拒绝（返回 null），由调用方按受控降级处理；
+    // - 未显式传（默认 topic）→ 退到该领域白名单的第一项，避免默认值把写入挡死。
+    if (registrySupportsRecordType !== null) {
+      let support = null
+      try {
+        support = registrySupportsRecordType(domain, cleanType)
+      } catch (error) {
+        log?.('continuity-record-type-check-failed', {
+          domainKey: domain,
+          recordType: cleanType,
+          message: error?.message ?? String(error),
+        })
+      }
+      if (support !== null && support.supported === false) {
+        if (requestedType.length > 0) {
+          log?.('continuity-record-type-rejected', { domainKey: domain, recordType: cleanType })
+          return null
+        }
+        const allowed = (() => {
+          if (registryGetDomain === null) return []
+          try {
+            const view = registryGetDomain(domain)
+            return Array.isArray(view?.supportedRecordTypes) ? view.supportedRecordTypes : []
+          } catch {
+            return []
+          }
+        })()
+        cleanType = typeof allowed[0] === 'string' && allowed[0].length > 0 ? allowed[0] : 'topic'
+        log?.('continuity-record-type-fallback', { domainKey: domain, recordType: cleanType })
+      }
+    }
 
     const wrote = withTx(() => {
       const result = insertRecord.run(
@@ -1055,13 +1096,52 @@ export function createContinuityStore({
     const record = getRecord(recordId, { characterId: scope })
     if (!record) return { ok: false, reason: 'not-found' }
     const target = cleanId(nextStatus)
-    if (!CONTINUITY_STATUSES.includes(target)) return { ok: false, reason: 'invalid-status' }
+    if (target.length === 0) return { ok: false, reason: 'invalid-status' }
+    const targetIsCore = CONTINUITY_STATUSES.includes(target)
+    // v3.8.1（P4V-12）：领域的附加状态（blocked / released / triaged …）必须能真正落到 Record。
+    // 只有注入的注册表声明该状态属于该领域时才接受；否则仍是 invalid-status（fail-closed）。
+    if (!targetIsCore) {
+      if (registryValidateStatus === null) return { ok: false, reason: 'invalid-status' }
+      let check = null
+      try {
+        check = registryValidateStatus(record.domainKey, target)
+      } catch (error) {
+        log?.('continuity-status-validate-failed', {
+          recordId: record.recordId,
+          status: target,
+          message: error?.message ?? String(error),
+        })
+      }
+      if (check === null || check.ok !== true) {
+        return { ok: false, reason: 'invalid-status', errors: check?.errors ?? [] }
+      }
+    }
     if (record.status === target) {
       return { ok: true, record, changed: false }
     }
-    const allowed = STATUS_TRANSITIONS[record.status] ?? []
-    if (!allowed.includes(target)) {
-      return { ok: false, reason: 'invalid-transition', from: record.status, to: target }
+    const sourceIsCore = CONTINUITY_STATUSES.includes(record.status)
+    if (sourceIsCore && targetIsCore) {
+      const allowed = STATUS_TRANSITIONS[record.status] ?? []
+      if (!allowed.includes(target)) {
+        return { ok: false, reason: 'invalid-transition', from: record.status, to: target }
+      }
+    } else if (registryCanTransition !== null) {
+      // 至少一侧是附加状态：核心 5 态之间的迁移仍以本模块为准（注册表返回 delegated），
+      // 附加状态的迁移按领域声明判断；未声明时注册表不凭空禁止。
+      let verdict = null
+      try {
+        verdict = registryCanTransition(record.domainKey, record.status, target)
+      } catch (error) {
+        log?.('continuity-status-transition-check-failed', {
+          recordId: record.recordId,
+          from: record.status,
+          to: target,
+          message: error?.message ?? String(error),
+        })
+      }
+      if (verdict !== null && verdict.ok !== true) {
+        return { ok: false, reason: 'invalid-transition', from: record.status, to: target, errors: verdict.errors ?? [] }
+      }
     }
     const at = now()
     const turnId = cleanId(sourceTurnId) || null
@@ -1938,7 +2018,22 @@ export function createContinuityStore({
     }
 
     // 未显式给 domainKey 时跟随记录自身领域（记录领域已经过 createRecord 的白名单/降级处理）。
-    const requestedDomainKey = cleanId(domainKey) || record.domainKey || 'general_event'
+    const explicitDomainKey = cleanId(domainKey)
+    // v3.8.1（P4V-09）：Record 是通用容器，扩展可以显式声明另一个领域的切片
+    // （例如 `general_event` 记录先建、随后补一个 `software_project` 扩展）。
+    // 不一致不再静默：返回值/审计摘要/日志都显式标记 `domainMismatch`，由调用方决定是否接受。
+    const domainMismatch =
+      explicitDomainKey.length > 0 &&
+      explicitDomainKey !== record.domainKey &&
+      explicitDomainKey !== (record.rawDomainKey ?? record.domainKey)
+    const requestedDomainKey = explicitDomainKey || record.domainKey || 'general_event'
+    if (domainMismatch) {
+      log?.('continuity-extension-domain-mismatch', {
+        recordId: id,
+        recordDomainKey: record.domainKey,
+        extensionDomainKey: requestedDomainKey,
+      })
+    }
     const version = toSchemaVersion(schemaVersion === undefined || schemaVersion === null ? 1 : schemaVersion)
     if (version === null) {
       return {
@@ -2016,7 +2111,18 @@ export function createContinuityStore({
     if (status !== undefined && status !== null && requestedStatus === null) {
       log?.('continuity-extension-status-unknown', { status, recordId: id })
     }
-    const finalStatus = extensionValidator === null ? 'unvalidated' : requestedStatus ?? validationStatus
+    // v3.8.1（P4V-08）：未知领域的 fallback 数据永远是 unknown-domain，
+    // 显式 status:'valid' 不能把它伪装成「已按领域 schema 校验通过」。
+    const finalStatus =
+      extensionValidator === null ? 'unvalidated' : unknown ? 'unknown-domain' : requestedStatus ?? validationStatus
+    if (unknown && requestedStatus !== null && requestedStatus !== finalStatus) {
+      log?.('continuity-extension-status-coerced', {
+        recordId: id,
+        domainKey: requestedDomainKey,
+        requested: requestedStatus,
+        applied: finalStatus,
+      })
+    }
 
     if (existing) {
       const sameVersion = existing.schemaVersion === version
@@ -2029,7 +2135,13 @@ export function createContinuityStore({
         existing.status === finalStatus &&
         existing.unknown === unknown
       ) {
-        return { ok: true, changed: false, extension: existing, validatorMissing: extensionValidator === null }
+        return {
+          ok: true,
+          changed: false,
+          extension: existing,
+          validatorMissing: extensionValidator === null,
+          domainMismatch,
+        }
       }
     }
 
@@ -2079,7 +2191,7 @@ export function createContinuityStore({
         recordId: id,
         eventType: existing ? 'extension_updated' : 'extension_added',
         summary: oneLine(
-          `${requestedDomainKey}@v${version}${unknown ? ' (unknown-domain)' : ''}${finalStatus === 'unvalidated' ? ' (unvalidated)' : ''}`,
+          `${requestedDomainKey}@v${version}${unknown ? ' (unknown-domain)' : ''}${finalStatus === 'unvalidated' ? ' (unvalidated)' : ''}${domainMismatch ? ' (domain-mismatch)' : ''}`,
           200,
         ),
         refType: 'extension',
@@ -2108,7 +2220,152 @@ export function createContinuityStore({
       changed: true,
       extension: getExtension(id, { characterId: scope }),
       validatorMissing: extensionValidator === null,
+      domainMismatch,
     }
+  }
+
+  /**
+   * v3.8.1（U3）：领域扩展数据的 schema 迁移器。
+   *
+   * 注册表把 `schemaVersion` 单调升级（`replace` 不允许回退）后，存量 extension_data
+   * 仍是旧版本；读取方按新 schema 解析会失败。本入口把指定领域的旧版本存量数据
+   * 一次性升级到目标版本：调用方提供纯函数 `migrate(data, fromVersion) -> object`，
+   * 逐行校验通过后写回，并写 timeline 审计（`extension_migrated`）。
+   *
+   * - 幂等：已经是目标版本（或更高）的行直接跳过，重复调用不产生额外写入；
+   * - fail-closed：迁移函数抛错 / 返回值非对象 / 迁移后不通过当前领域校验 → 该行不落库；
+   * - 只改 `continuity_extension_data` 与 timeline，不触碰记录正文与权限。
+   *
+   * @param {{characterId?: string, domainKey?: string, toVersion?: number,
+   *          migrate?: (data: object, fromVersion: number) => object,
+   *          actor?: string, sourceTurnId?: string}} [input]
+   * @returns {{ok: boolean, scanned: number, migrated: number, skipped: number, reason?: string, errors: object[]}}
+   */
+  function migrateExtensions({ characterId, domainKey, toVersion, migrate, actor, sourceTurnId } = {}) {
+    const scope = cleanId(characterId)
+    if (scope.length === 0) {
+      return { ok: false, scanned: 0, migrated: 0, skipped: 0, reason: 'missing-character', errors: [] }
+    }
+    if (typeof migrate !== 'function') {
+      return { ok: false, scanned: 0, migrated: 0, skipped: 0, reason: 'missing-migrator', errors: [] }
+    }
+    const version = toSchemaVersion(toVersion)
+    if (version === null) {
+      return { ok: false, scanned: 0, migrated: 0, skipped: 0, reason: 'invalid-schema-version', errors: [] }
+    }
+    const statements = getExtensionStatements()
+    if (statements === null) {
+      return { ok: false, scanned: 0, migrated: 0, skipped: 0, reason: 'storage-unavailable', errors: [] }
+    }
+    const where = ['character_id = ?', 'schema_version < ?']
+    const params = [scope, version]
+    const targetDomain = cleanId(domainKey)
+    if (targetDomain.length > 0) {
+      where.push('domain_key = ?')
+      params.push(targetDomain)
+    }
+    const rows = db
+      .prepare(
+        `SELECT * FROM continuity_extension_data WHERE ${where.join(' AND ')}
+          ORDER BY record_id ASC, rowid ASC`,
+      )
+      .all(...params)
+    const errors = []
+    const at = now()
+    const turnId = cleanId(sourceTurnId) || null
+    let migrated = 0
+    let skipped = 0
+    for (const row of rows) {
+      const existing = rowToExtension(row)
+      if (existing === null || existing.dataBroken || existing.data === null) {
+        skipped += 1
+        continue
+      }
+      let nextData
+      try {
+        nextData = migrate(existing.data, existing.schemaVersion)
+      } catch (error) {
+        errors.push({
+          recordId: existing.recordId,
+          code: 'migrator-threw',
+          message: error?.message ?? String(error),
+        })
+        continue
+      }
+      if (nextData === null || typeof nextData !== 'object' || Array.isArray(nextData)) {
+        errors.push({ recordId: existing.recordId, code: 'invalid-migrated-data', message: 'migrate() 必须返回普通对象' })
+        continue
+      }
+      const dataJson = stableJson(nextData)
+      if (dataJson === null) {
+        errors.push({ recordId: existing.recordId, code: 'invalid-migrated-data', message: '迁移结果不可序列化' })
+        continue
+      }
+      let nextStatus = existing.status
+      let nextUnknown = existing.unknown
+      if (extensionValidator !== null) {
+        let validation = null
+        try {
+          validation = extensionValidator(existing.domainKey, version, nextData)
+        } catch (error) {
+          errors.push({
+            recordId: existing.recordId,
+            code: 'validator-threw',
+            message: error?.message ?? String(error),
+          })
+          continue
+        }
+        if (!validation || validation.ok !== true) {
+          errors.push({
+            recordId: existing.recordId,
+            code: 'migration-validation-failed',
+            errors: Array.isArray(validation?.errors) ? validation.errors : [],
+          })
+          continue
+        }
+        nextUnknown = validation.unknown === true || validation.known === false
+        nextStatus = nextUnknown ? 'unknown-domain' : 'valid'
+      }
+      const wrote = withTx(() => {
+        statements.update.run(
+          existing.domainKey,
+          version,
+          dataJson,
+          nextStatus,
+          nextUnknown ? 1 : 0,
+          at,
+          scope,
+          existing.recordId,
+        )
+        touchRecord.run(at, existing.recordId, scope)
+        appendTimeline({
+          characterId: scope,
+          recordId: existing.recordId,
+          eventType: 'extension_migrated',
+          summary: oneLine(`${existing.domainKey}@v${existing.schemaVersion} → v${version}`, 200),
+          refType: 'extension',
+          refId: `${existing.domainKey}@v${version}`,
+          actor: cleanId(actor) || 'system',
+          sourceTurnId: turnId,
+          at,
+        })
+        return true
+      })
+      if (!wrote.ok) {
+        errors.push({ recordId: existing.recordId, code: 'write-failed' })
+        continue
+      }
+      migrated += 1
+    }
+    log?.('continuity-extension-migrated', {
+      characterId: scope,
+      domainKey: targetDomain || null,
+      toVersion: version,
+      scanned: rows.length,
+      migrated,
+      skipped,
+    })
+    return { ok: errors.length === 0, scanned: rows.length, migrated, skipped, errors }
   }
 
   /**
@@ -2178,6 +2435,8 @@ export function createContinuityStore({
     upsertExtension,
     // 语义化别名（任务口径）：先校验再落库 —— 与 upsertExtension 完全等价。
     validateAndStoreExtension: upsertExtension,
+    // v3.8.1（U3）：领域扩展 schema 迁移器（旧版本存量数据升级到目标版本）。
+    migrateExtensions,
     getExtension,
     listExtensions,
   }

@@ -35,7 +35,7 @@ $node = 'C:\Users\Administrator\.dsh\dsh-runtimes\dsh-next-primary-runtime\depen
 & $node test\phase3-6.test.mjs     # 14 项：v3.3.2 M1–M7 / 部分 L 修复回归
 & $node test\phase2-5.test.mjs     # 10 项：v3.3.3 Phase 2 审查修复回归
 & $node test\review-followup.test.mjs # 24 项：v3.3.4–3.3.9 复核跟进回归
-& $node test\phase3-spec.test.mjs # 7 项：Phase 3 规范（自动认知/Composer/人格历史/curated）
+& $node test\phase3-spec.test.mjs # 18 项：Phase 3 规范（自动认知/Composer/人格历史/curated）
 & $node test\phase4-1.test.mjs # 10 项：Phase 4.1 Continuity Record
 & $node test\phase3-public.test.mjs # 10 项：公共知识域隔离/软删除
 & $node test\phase4-2.test.mjs # 13 项：Structured Knowledge/Decision/Action/Artifact
@@ -43,6 +43,7 @@ $node = 'C:\Users\Administrator\.dsh\dsh-runtimes\dsh-next-primary-runtime\depen
 & $node test\phase2-generic.test.mjs # 15 项：无医疗的通用 Entity/Episode 验收
 & $node test\phase4-3.test.mjs # 18 项：Domain Registry / extension 校验与落库
 & $node test\phase4-context.test.mjs # 10 项：Resolver/事项上下文接线
+& $node test\followup-v382.test.mjs # 14 项：v3.8.2 Phase 2/3/4 残余收口（密钥/角色/门槛/唯一约束/领域状态/迁移器/Composer/shared continuity）
 & $node test\mood-fix-check.mjs   # 情绪回归探针
 & $node tools\verify-learning.mjs # 召回自学习端到端
 ```

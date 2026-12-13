@@ -30,11 +30,11 @@ shared_knowledge(
 
 | scope | 资源类型 | 说明 |
 |---|---|---|
-| `single_resource` | memory_fact / episode / observation / entity | 单条资源 |
+| `single_resource` | memory_fact / episode / observation / entity / continuity_record | 单条资源 |
 | `episode_summary` | episode | 指定 Episode 的摘要 |
 | `entity_facts` | entity | 指定实体的部分事实 |
 | `selected_observations` | observation | 指定观察 |
-| `curated_summary` | curated | 经整理摘要（交付暂不支持，创建时保留） |
+| `curated_summary` | curated | 经整理摘要（v3.4.0 起可交付，内容在授权时固化到 `metadata.content`） |
 
 **禁止**：`all_memory / all_episodes / full_cognitive_profile / all_relationships / unrestricted_future_memory`。
 
@@ -49,7 +49,8 @@ pending → active → revoked
               ↘ expired（到期后校验时懒更新）
 ```
 
-- 创建默认 `active`；可显式 `pending`，需 owner `activate`；
+- 创建一律 `pending`；`active` 只能由宿主签发的短期票据经 `approveGrant` 产生
+  （owner 不能自批，模型不能批准）；
 - `validateGrant` 校验：存在、active、接收者匹配、资源类型/ID 匹配、未过期；
 - 未生效/已撤销/已过期 → 交付立即拒绝。
 
@@ -119,9 +120,50 @@ sharedKnowledgeDeliver / List / Get / Revoke
 
 ---
 
-## 8. 为 3.4 预留
+## 8. 审批密钥与公共知识写入（v3.8.1）
+
+### 8.1 密钥注入
+
+审批票据（`issueApprovalTicket`）与公共知识写入票据（`issuePublicKnowledgeTicket`）共用同一密钥，
+解析顺序（高 → 低）：
+
+1. 插件 config `approvalKey`（宿主注入，`memory.js` 在创建服务时转发 `configureApprovalKey`）；
+2. 环境变量 `DSH_BRAIN_APPROVAL_KEY`；
+3. 环境变量 `DSH_BRAIN_APPROVAL_KEY_FILE` 指向的密钥文件内容。
+
+三者都没有时：票据签不出、授权永久 `pending`（fail-closed），启动日志写
+`approval-key-missing` 并给出配置提示；配置成功时写 `approval-key-ready`（只报来源，不报密钥）。
+生产部署必须显式配置，否则跨角色共享不可用。
+
+### 8.2 公共知识写入
+
+`memory.publicKnowledgePut(input, { approval })` 要求宿主签发的公共知识票据（域 + 标题绑定、
+5 分钟 TTL、HMAC）；无票据写入被拒绝（`public-knowledge-write-rejected` 日志），
+模型只能提出请求，不能直接向所有角色注入全局知识。
+
+### 8.3 唯一约束
+
+`shared_knowledge` 增加 `(grant_id, source_resource_type, source_resource_id)` 部分唯一索引
+（`source_resource_id IS NOT NULL`），旧库在打开时先去重再建索引；并发交付同一 grant
+由唯一索引兜底，冲突时读回既有行保持幂等。
+
+---
+
+## 9. 为 3.4 预留（已完成）
 
 - Knowledge Exchange 在 shared_knowledge 之上做独立评估：接收角色生成自己的 belief；
 - 共享内容不能写成接收角色的 experience/observation；
 - Context Composer 读取 shared_knowledge 时必须再次校验 grant 状态（撤销/过期）；
 - 共享知识过期或被纠错 → 标记并进入重新评估流程。
+
+---
+
+## 10. 角色存在性与认知接线（v3.8.1）
+
+- `setCharacter` 校验 `characters` 表：角色不存在 → 返回 `null` 并写
+  `session-character-rejected` 日志；`characters` 表为空（还没有任何角色卡）时保留
+  单角色初始部署的兼容性；
+- `cognitiveIngest` 第 5 步接线：观察自动关联唯一命中的实体与同批整理的 Episode；
+- `persona.collect` 接入 `shouldUpdatePersona` 证据门槛：首次快照直接放行，之后需
+  「至少 2 条证据且时间跨度 ≥1 天」，未满足只累计证据、不改写人格；
+- `cognition.createObservation` 在 store 层校验实体/Episode 归属，杜绝越权挂接。

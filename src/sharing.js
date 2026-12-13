@@ -8,6 +8,7 @@
  */
 import { shortId } from './store.js'
 import { createHmac, timingSafeEqual } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 
 export const GRANT_SCOPES = Object.freeze([
   'single_resource',
@@ -20,7 +21,15 @@ export const GRANT_PERMISSIONS = Object.freeze(['read', 'receive', 'reference'])
 export const GRANT_STATUSES = Object.freeze(['pending', 'active', 'revoked', 'expired'])
 /** v3.4.1（架构 §5）：只有用户/系统/管理员可以批准共享授权；模型只能提出请求。 */
 export const GRANT_APPROVER_KINDS = Object.freeze(['user', 'system', 'admin'])
-export const GRANT_RESOURCE_TYPES = Object.freeze(['memory_fact', 'episode', 'observation', 'entity', 'curated'])
+export const GRANT_RESOURCE_TYPES = Object.freeze([
+  'memory_fact',
+  'episode',
+  'observation',
+  'entity',
+  'curated',
+  // v3.8.1（U2）：Phase 4 持续事项也可以按授权共享（共享≠继承：只交付引用与短文本）。
+  'continuity_record',
+])
 export const SHARED_ASSESSMENTS = Object.freeze(['accepted', 'questioned', 'rejected'])
 export const FORBIDDEN_SCOPES = Object.freeze([
   'all_memory',
@@ -35,10 +44,54 @@ export const FORBIDDEN_SCOPES = Object.freeze([
  * 不能由调用方传 `approverKind` 字符串自称 user/system/admin。
  */
 const APPROVAL_KEY_ENV = 'DSH_BRAIN_APPROVAL_KEY'
+// v3.8.1（R-A2）：生产部署允许用密钥文件注入，避免只能靠 process.env。
+const APPROVAL_KEY_FILE_ENV = 'DSH_BRAIN_APPROVAL_KEY_FILE'
 const TICKET_TTL_MS = 5 * 60 * 1000
 
+/** 进程内注入的密钥（宿主插件 config 转发；优先级高于环境变量）。 */
+let injectedApprovalKey = ''
+
+/**
+ * v3.8.1（R-A2）：生产部署的审批密钥注入入口。
+ *
+ * 解析顺序（高 → 低）：本函数注入 > `DSH_BRAIN_APPROVAL_KEY` > `DSH_BRAIN_APPROVAL_KEY_FILE` 文件内容。
+ * 三者都没有时票据签不出、授权永久 pending（fail-closed），宿主应显式告警。
+ *
+ * @param {string} secret 密钥（空串/非字符串表示清除注入）。
+ * @returns {boolean} 是否已配置。
+ */
+export function configureApprovalKey(secret) {
+  injectedApprovalKey = typeof secret === 'string' ? secret.trim() : ''
+  return injectedApprovalKey.length > 0
+}
+
+function readApprovalKeyFile() {
+  const file = process.env[APPROVAL_KEY_FILE_ENV]
+  if (typeof file !== 'string' || file.trim().length === 0) return ''
+  try {
+    const text = readFileSync(file.trim(), 'utf8').trim()
+    return text.length > 0 ? text : ''
+  } catch {
+    // 文件不可读等同未配置；状态查询会如实返回 configured:false。
+    return ''
+  }
+}
+
+/** v3.8.1（R-A2）：审批密钥配置状态（给宿主启动日志/健康检查用，不返回密钥本身）。 */
+export function approvalKeyStatus() {
+  if (injectedApprovalKey.length > 0) return { configured: true, source: 'config' }
+  if (typeof process.env[APPROVAL_KEY_ENV] === 'string' && process.env[APPROVAL_KEY_ENV].trim().length > 0) {
+    return { configured: true, source: 'env' }
+  }
+  if (readApprovalKeyFile().length > 0) return { configured: true, source: 'file' }
+  return { configured: false, source: 'none' }
+}
+
 function approvalSecret() {
-  return typeof process.env[APPROVAL_KEY_ENV] === 'string' ? process.env[APPROVAL_KEY_ENV] : ''
+  if (injectedApprovalKey.length > 0) return injectedApprovalKey
+  const env = process.env[APPROVAL_KEY_ENV]
+  if (typeof env === 'string' && env.trim().length > 0) return env.trim()
+  return readApprovalKeyFile()
 }
 
 function signTicket(secret, grantId, approverKind, approver, expiresAt) {
@@ -64,6 +117,64 @@ export function issueApprovalTicket({ grantId, approverKind, approver, ttlMs = T
   }
 }
 
+/**
+ * v3.8.1（R-P1）：公共知识写入票据。
+ *
+ * 公共知识对所有角色可见，写入等于「向所有角色的上下文注入内容」。因此写入同样
+ * 要求宿主签发的短期票据（与授权审批共用同一密钥），模型只能提出请求、不能自签。
+ *
+ * @param {{domainKey?: string, title?: string, approverKind?: string, approver?: string,
+ *          ttlMs?: number, key?: string}} [input]
+ * @returns {object|null} 票据；未配置密钥或参数非法返回 null。
+ */
+export function issuePublicKnowledgeTicket({
+  domainKey,
+  title,
+  approverKind,
+  approver,
+  ttlMs = TICKET_TTL_MS,
+  key,
+} = {}) {
+  const secret = typeof key === 'string' && key.length > 0 ? key : approvalSecret()
+  if (secret.length === 0) return null
+  if (!GRANT_APPROVER_KINDS.includes(approverKind)) return null
+  const domain = String(domainKey ?? '').trim()
+  const name = String(title ?? '').trim()
+  const actor = String(approver ?? '').trim()
+  if (domain.length === 0 || name.length === 0) return null
+  if (approverKind !== 'system' && actor.length === 0) return null
+  const subject = approverKind === 'system' ? actor || 'system' : actor
+  const expiresAt = Date.now() + Math.max(1000, Math.min(Number(ttlMs) || TICKET_TTL_MS, TICKET_TTL_MS))
+  return {
+    domainKey: domain,
+    title: name,
+    approverKind,
+    approver: subject,
+    expiresAt,
+    signature: createHmac('sha256', secret)
+      .update(`public_knowledge|${domain}|${name}|${approverKind}|${subject}|${expiresAt}`)
+      .digest('hex'),
+  }
+}
+
+/** v3.8.1（R-P1）：校验公共知识写入票据（域 + 标题 + 主体 + 有效期 + HMAC）。 */
+export function verifyPublicKnowledgeTicket(ticket, { domainKey, title } = {}) {
+  if (ticket === null || typeof ticket !== 'object') return false
+  const secret = approvalSecret()
+  if (secret.length === 0) return false
+  const domain = String(ticket.domainKey ?? '').trim()
+  const name = String(ticket.title ?? '').trim()
+  if (domain !== String(domainKey ?? '').trim() || name !== String(title ?? '').trim()) return false
+  if (!GRANT_APPROVER_KINDS.includes(ticket.approverKind)) return false
+  if (!Number.isFinite(Number(ticket.expiresAt)) || Number(ticket.expiresAt) <= Date.now()) return false
+  const expected = createHmac('sha256', secret)
+    .update(`public_knowledge|${domain}|${name}|${ticket.approverKind}|${String(ticket.approver ?? '')}|${Number(ticket.expiresAt)}`)
+    .digest('hex')
+  const actual = String(ticket.signature ?? '')
+  if (actual.length !== expected.length) return false
+  return timingSafeEqual(Buffer.from(actual), Buffer.from(expected))
+}
+
 function verifyApprovalTicket(ticket, grant) {
   if (ticket === null || typeof ticket !== 'object') return false
   const secret = approvalSecret()
@@ -84,7 +195,7 @@ function verifyApprovalTicket(ticket, grant) {
 }
 
 const SCOPE_RESOURCE = Object.freeze({
-  single_resource: ['memory_fact', 'episode', 'observation', 'entity'],
+  single_resource: ['memory_fact', 'episode', 'observation', 'entity', 'continuity_record'],
   episode_summary: ['episode'],
   entity_facts: ['entity'],
   selected_observations: ['observation'],
@@ -552,6 +663,12 @@ export function createSharingStore({ db, log, now = () => new Date().toISOString
         grant.expiresAt,
       )
     } catch (error) {
+      // v3.8.1（R-S1）：并发下唯一索引会拒绝第二条同 grant 同资源的交付，
+      // 读回既有行保持幂等语义（不是失败，只是另一个进程先写成了）。
+      if (grant.resourceId !== null) {
+        const raced = rowToShared(findSharedByResource.get(grant.id, grant.resourceType, grant.resourceId))
+        if (raced) return raced.status === 'active' ? raced : null
+      }
       log?.('shared-knowledge-create-failed', { message: error?.message ?? String(error) })
       return null
     }
