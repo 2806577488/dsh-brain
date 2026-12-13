@@ -32,6 +32,7 @@ import {
   boundaryResult,
   describeBoundary,
   isDenied,
+  isTrustedBoundary,
   resolveIdentityPolicy,
   spaceIdOf,
 } from './boundary.js'
@@ -924,13 +925,17 @@ export function createMemoryService({ ctx, config, log, dir }) {
    */
   function entityCharacterOf(options = {}) {
     if (options.boundary !== undefined && options.boundary !== null) {
+      // v3.3.1（H1）：只接受由 createAccessContext() 生成、不可伪造的上下文。
+      // 手工构造 { mode:'bound', characterId:'...' } 不能成为身份来源。
+      if (!isTrustedBoundary(options.boundary)) return null
       const result = boundaryResult(options.boundary)
       return result.allowed ? result.characterId : null
     }
     if (typeof options.sessionId === 'string' && options.sessionId.length > 0) {
       return characterForSession(options.sessionId)
     }
-    if (typeof options.characterId === 'string' && options.characterId.length > 0) return options.characterId
+    // v3.3.1（H1）：不再信任调用方直接传入的 characterId。
+    // 需要显式角色时只能通过可信 boundary 或会话绑定；单角色部署仍允许 self 回退。
     return identityPolicyNow() === 'self-fallback' ? DEFAULT_CHARACTER_ID : null
   }
 
@@ -4204,7 +4209,16 @@ export function createMemoryService({ ctx, config, log, dir }) {
       const recipient = entityCharacterOf(options)
       if (recipient === null) return null
       const shared = store.getSharedKnowledge(sharedKnowledgeId)
-      return shared !== null && shared.recipientCharacterId === recipient ? shared : null
+      if (shared === null || shared.recipientCharacterId !== recipient) return null
+      // v3.3.1（H2）：撤销/过期后不得再返回内容；审计请用 sharedKnowledgeList。
+      if (shared.status !== 'active') return null
+      const check = store.validateGrant({
+        grantId: shared.grantId,
+        recipientCharacterId: recipient,
+        resourceType: shared.sourceResourceType,
+        resourceId: shared.sourceResourceId ?? undefined,
+      })
+      return check.active ? shared : null
     },
     sharedKnowledgeRevoke(sharedKnowledgeId, options = {}) {
       const store = sharingStore()
@@ -4314,6 +4328,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
       const sharedKnowledge = []
       if (sharing !== null) {
         for (const shared of sharing.listSharedKnowledge(characterId, { status: 'active', limit })) {
+          if (shared.status !== 'active') continue
           const check = sharing.validateGrant({
             grantId: shared.grantId,
             recipientCharacterId: characterId,

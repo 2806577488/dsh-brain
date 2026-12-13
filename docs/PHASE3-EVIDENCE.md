@@ -1,9 +1,10 @@
 # Phase 3 交付证据
 
-**当前阶段：** Phase 3 完成（3.1 认知 / 3.2 人格关系 / 3.3 授权共享 / 3.4 知识交流）
-**代码版本：** v3.3.0（schema 14 增量）
+**当前阶段：** Phase 3 完成（3.1 认知 / 3.2 人格关系 / 3.3 授权共享 / 3.4 知识交流）+ 3.3.1 安全修复
+**代码版本：** v3.3.1（schema 14 增量）
 **设计：** [DESIGN-phase3-cognition.md](DESIGN-phase3-cognition.md) / [DESIGN-phase3-evolution.md](DESIGN-phase3-evolution.md) / [DESIGN-phase3-sharing.md](DESIGN-phase3-sharing.md) / [DESIGN-phase3-exchange.md](DESIGN-phase3-exchange.md)
 **迁移：** [MIGRATION-phase3-1.md](MIGRATION-phase3-1.md) / [MIGRATION-phase3-2.md](MIGRATION-phase3-2.md) / [MIGRATION-phase3-3.md](MIGRATION-phase3-3.md) / [MIGRATION-phase3-4.md](MIGRATION-phase3-4.md)
+**安全修复：** [SECURITY-phase3-hardening.md](SECURITY-phase3-hardening.md)
 
 ---
 
@@ -69,9 +70,23 @@
 
 ---
 
+## 1.8 安全修复（v3.3.1，H1/H2）
+
+来自独立审查 `_review/phase3-review.md`：
+
+| 问题 | 修复 | 验证 |
+|---|---|---|
+| H1 Boundary 可伪造 | `createAccessContext` 生成的对象登记到模块内 `WeakSet`，`isTrustedBoundary` 校验；`entityCharacterOf` 删除显式 `characterId` 回退 | `phase3-5` #1–#4 |
+| H2 撤销后仍可读 shared | `sharedKnowledgeGet` 校验 `status==='active'` + grant；Composer 过滤非 active | `phase3-5` #5–#8 |
+
+说明：[SECURITY-phase3-hardening.md](SECURITY-phase3-hardening.md)。
+测试：`test/phase3-5.test.mjs` 9 项；输出 [evidence/phase3-5.txt](evidence/phase3-5.txt)。
+
+---
+
 ## 2. 测试
 
-### 全量（25 个入口，串行）
+### 全量（26 个入口，串行）
 
 ```text
 PASS test\access-auto.test.mjs
@@ -81,14 +96,15 @@ PASS test\phase3-1.test.mjs
 PASS test\phase3-2.test.mjs
 PASS test\phase3-3.test.mjs
 PASS test\phase3-4.test.mjs
+PASS test\phase3-5.test.mjs
 PASS test\role.test.mjs
 PASS test\scope.test.mjs
 PASS test\smoke.mjs
 PASS test\e2e.mjs
-TOTAL=25 FAIL=0
+TOTAL=26 FAIL=0
 ```
 
-完整列表：[evidence/full-suite-phase3-4.txt](evidence/full-suite-phase3-4.txt)。
+完整列表：[evidence/full-suite-phase3-5.txt](evidence/full-suite-phase3-5.txt)。
 
 ### Phase 3.1（11 项）
 
@@ -166,6 +182,23 @@ ok 10 - 未绑定会话：评估/转化/重新评估/Composer 全部拒绝
 ```
 
 完整输出：[evidence/phase3-4.txt](evidence/phase3-4.txt)。
+
+### Phase 3.5 安全回归（9 项）
+
+```text
+ok 1  - H1：显式 characterId 不再成为身份来源
+ok 2  - H1：手工构造的 boundary 对象被拒绝
+ok 3  - H1：由 boundaryFor 生成的可信上下文仍可用
+ok 4  - H1：正常 sessionId 路径不受影响
+ok 5  - H2：active 时 sharedKnowledgeGet 正常返回
+ok 6  - H2：撤销 grant 后 get 返回 null，审计列表仍可见
+ok 7  - H2：接收角色撤销 shared 后 get 返回 null
+ok 8  - H2：共享知识过期后 get 返回 null
+ok 9  - H1/H2 不回归：未绑定会话仍拒绝，跨角色不可见
+全部通过：9 项
+```
+
+完整输出：[evidence/phase3-5.txt](evidence/phase3-5.txt)。
 
 ---
 
@@ -260,3 +293,13 @@ Phase 3 的四个子阶段已全部交付：
 
 未实现（按文档明确排除）：多智能体自主协作、无限制自动共享、人格完全自主重写、
 无限制后台认知循环、外部知识图谱。
+
+### 3.3.1 安全修复范围
+
+已修复审查报告 H1/H2；尚未修复（另行排期）：
+
+- Phase 3 M1–M7（重复撤销、Composer 懒过期、事务覆盖、证据覆盖、来源伪造、
+  非法 expiresAt、reset 漏表）；
+- Phase 2 S1/S2 与 M1/M4（见 `_review/phase2-review.md`）。
+
+在 P0 修复完成前，不建议把 Phase 2/3 的“边界与授权”宣称当作最终安全结论。

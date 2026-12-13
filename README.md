@@ -15,6 +15,19 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v3.3.1：Phase 3 安全修复 H1/H2
+
+> 来源：独立审查 `_review/phase3-review.md`；说明：
+> [docs/SECURITY-phase3-hardening.md](docs/SECURITY-phase3-hardening.md)。
+
+- **H1 Boundary 伪造修复**：`createAccessContext` 生成的对象登记到模块内
+  `WeakSet`，`isTrustedBoundary()` 校验；`entityCharacterOf` 删除显式
+  `characterId` 回退，只信任可信 boundary / 会话绑定 / 单角色 self 回退。
+- **H2 撤销后读取修复**：`sharedKnowledgeGet` 校验 `status==='active'` 与
+  grant；Composer 过滤非 active shared；审计仍用 `sharedKnowledgeList`。
+- **测试**：`test/phase3-5.test.mjs`（9 项）；全量入口增至 26 个。
+- **未修**：Phase 3 M1–M7、Phase 2 S1/S2 等，按审查优先级另行处理。
+
 ## v3.3.0：Phase 3.4 知识交流与 Context Composer（schema 14 增量）
 
 > 设计：[docs/DESIGN-phase3-exchange.md](docs/DESIGN-phase3-exchange.md)；

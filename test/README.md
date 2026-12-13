@@ -31,11 +31,20 @@ $node = 'C:\Users\Administrator\.dsh\dsh-runtimes\dsh-next-primary-runtime\depen
 & $node test\phase3-2.test.mjs     # 11 项：v3.1.0 Phase 3.2 人格演化/关系
 & $node test\phase3-3.test.mjs     # 13 项：v3.2.0 Phase 3.3 跨角色授权/共享
 & $node test\phase3-4.test.mjs     # 10 项：v3.3.0 Phase 3.4 知识交流/Composer
+& $node test\phase3-5.test.mjs     # 9 项：v3.3.1 H1/H2 安全回归
 & $node test\mood-fix-check.mjs   # 情绪回归探针
 & $node tools\verify-learning.mjs # 召回自学习端到端
 ```
 
 全部跑完都是退出码 0（`e2e.mjs` 在 v2.3.1 修好了收尾的 EPERM）。
+
+## v3.3.1 安全回归（`test/phase3-5.test.mjs`）
+
+- **H1**：显式 `characterId` 不再成为身份来源；手工 boundary 对象被拒绝；
+  `boundaryFor()` 生成的可信上下文可用；正常 sessionId 路径不变。
+- **H2**：active shared 可读；撤销 grant / 撤销 shared / 过期后 get 返回 null；
+  审计列表仍可见；Composer 不注入失效 shared。
+- **不回归**：未绑定会话、跨角色仍拒绝。
 
 ## v3.3.0 回归（`test/phase3-4.test.mjs`；schema 14 增量）
 

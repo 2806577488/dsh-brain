@@ -1,5 +1,17 @@
 # 变更记录
 
+## v3.3.1 — 安全修复：H1 Boundary 伪造 / H2 撤销后读取
+
+> 来源：`_review/phase3-review.md`；说明：`docs/SECURITY-phase3-hardening.md`。
+
+- H1：`createAccessContext()` 返回对象登记到模块内 `WeakSet`，
+  新增 `isTrustedBoundary()`；`entityCharacterOf()` 拒绝手工 boundary、
+  删除显式 `characterId` 回退。
+- H2：`sharedKnowledgeGet()` 校验 `shared.status==='active'` 与 grant；
+  `composeCognitiveContext()` 过滤非 active shared。
+- 测试：`test/phase3-5.test.mjs` 9 项；全量入口 25 → 26，全部通过。
+- 未修：Phase 3 M1–M7、Phase 2 S1/S2 等，另行排期。
+
 ## v3.3.0 — Phase 3.4：知识交流与 Context Composer（schema 14 增量）
 
 > 设计见 `docs/DESIGN-phase3-exchange.md`，迁移见 `docs/MIGRATION-phase3-4.md`。

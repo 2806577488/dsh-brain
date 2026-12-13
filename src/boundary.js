@@ -28,6 +28,22 @@ export const BOUNDARY_MODES = Object.freeze(['bound', 'degraded', 'denied'])
 /** 身份策略。 */
 export const IDENTITY_POLICIES = Object.freeze(['auto', 'self-fallback', 'deny'])
 
+/**
+ * v3.3.1（安全修复）：只有 `createAccessContext()` 生成的上下文才可信。
+ * 调用方不能通过手工构造 `{ mode:'bound', characterId:'...' }` 绕过 Boundary。
+ */
+const trustedContexts = new WeakSet()
+
+function trust(context) {
+  trustedContexts.add(context)
+  return context
+}
+
+/** 该访问上下文是否由本模块生成（不可伪造）。 */
+export function isTrustedBoundary(context) {
+  return context !== null && typeof context === 'object' && trustedContexts.has(context)
+}
+
 /** 规范化角色 id（空值回落默认角色）。 */
 export function normalizeCharacterId(value) {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : DEFAULT_CHARACTER_ID
@@ -63,7 +79,7 @@ export function resolveIdentityPolicy({ configured = 'auto', characterCount = 0,
 
 /** 构造一个拒绝上下文（fail-closed）。 */
 function deniedContext(sessionId, reason, policy) {
-  return Object.freeze({
+  return trust(Object.freeze({
     mode: 'denied',
     sessionId,
     characterId: null,
@@ -72,7 +88,7 @@ function deniedContext(sessionId, reason, policy) {
     reason,
     permissions: Object.freeze({ privateRead: false, sharedRead: true, grants: Object.freeze([]) }),
     degraded: false,
-  })
+  }))
 }
 
 /**
@@ -91,7 +107,7 @@ export function createAccessContext({ sessionId, boundCharacterId, policy = 'sel
 
   if (typeof boundCharacterId === 'string' && boundCharacterId.trim().length > 0) {
     const characterId = boundCharacterId.trim()
-    return Object.freeze({
+    return trust(Object.freeze({
       mode: 'bound',
       sessionId: key,
       characterId,
@@ -100,11 +116,11 @@ export function createAccessContext({ sessionId, boundCharacterId, policy = 'sel
       reason: null,
       permissions: Object.freeze({ privateRead: true, sharedRead: true, grants: Object.freeze([]) }),
       degraded: false,
-    })
+    }))
   }
 
   if (policy === 'self-fallback') {
-    return Object.freeze({
+    return trust(Object.freeze({
       mode: 'degraded',
       sessionId: key,
       characterId: DEFAULT_CHARACTER_ID,
@@ -113,7 +129,7 @@ export function createAccessContext({ sessionId, boundCharacterId, policy = 'sel
       reason: reason ?? 'no-binding-self-fallback',
       permissions: Object.freeze({ privateRead: true, sharedRead: true, grants: Object.freeze([]) }),
       degraded: true,
-    })
+    }))
   }
 
   return deniedContext(key, reason ?? 'no-binding-denied', policy)

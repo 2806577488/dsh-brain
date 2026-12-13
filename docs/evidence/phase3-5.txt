@@ -1,0 +1,10 @@
+﻿ok 1 - H1：显式 characterId 不再成为身份来源
+ok 2 - H1：手工构造的 boundary 对象被拒绝
+ok 3 - H1：由 boundaryFor 生成的可信上下文仍可用
+ok 4 - H1：正常 sessionId 路径不受影响
+ok 5 - H2：active 时 sharedKnowledgeGet 正常返回
+ok 6 - H2：撤销 grant 后 get 返回 null，审计列表仍可见
+ok 7 - H2：接收角色撤销 shared 后 get 返回 null
+ok 8 - H2：共享知识过期后 get 返回 null
+ok 9 - H1/H2 不回归：未绑定会话仍拒绝，跨角色不可见
+全部通过：9 项
