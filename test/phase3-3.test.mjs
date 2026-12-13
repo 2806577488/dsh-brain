@@ -8,8 +8,11 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { closeAllDatabases } from '../src/db.js'
+import { acquireDatabase, closeAllDatabases } from '../src/db.js'
 import * as memoryPlugin from '../src/plugins/memory.js'
+import { createSharingStore, issueApprovalTicket } from '../src/sharing.js'
+
+process.env.DSH_BRAIN_APPROVAL_KEY = 'phase3-3-test-approval-key'
 
 let passed = 0
 function check(name, fn) {
@@ -57,8 +60,24 @@ function boot(dir) {
 const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-brain-phase3-3-'))
 
 try {
-  const ctx = boot(path.join(ROOT, 'live'))
+  const liveDir = path.join(ROOT, 'live')
+  const ctx = boot(liveDir)
   const memory = ctx.get('brainMemory')
+  // Phase 3 审批主体：直接持有同一数据库连接上的 sharing store，
+  // 用来模拟「用户/系统批准」——模型侧没有这条路径。
+  const sharingLogs = []
+  const sharing = createSharingStore({
+    db: acquireDatabase({ dbFile: path.join(liveDir, 'brain.db'), dataDir: liveDir }).db,
+    log: (event, data) => sharingLogs.push({ event, data }),
+  })
+  // 用户批准的直接生效授权（架构 §5：owner/模型只能提出请求）。
+  const ticketFor = (grantId, approverKind = 'user', approver = 'user:local') =>
+    issueApprovalTicket({ grantId, approverKind, approver })
+  const grantActive = (input = {}, options = {}) => {
+    const grant = memory.accessGrantCreate(input, options)
+    if (grant === null) return null
+    return memory.accessGrantApprove(grant.id, { ...options, ticket: ticketFor(grant.id) }) ?? grant
+  }
   memory.setCharacter('s1', 'c-A')
   memory.setCharacter('s2', 'c-B')
   memory.setCharacter('s3', 'c-C')
@@ -91,7 +110,7 @@ try {
     assert.deepEqual(grants, [])
   })
 
-  const factGrant = memory.accessGrantCreate(
+  const factGrant = grantActive(
     {
       recipientCharacterId: 'c-B',
       resourceType: 'memory_fact',
@@ -124,7 +143,7 @@ try {
   })
 
   check('Episode 摘要授权：只交付该 Episode，保留时间与来源', () => {
-    const episodeGrant = memory.accessGrantCreate(
+    const episodeGrant = grantActive(
       {
         recipientCharacterId: 'c-B',
         resourceType: 'episode',
@@ -143,7 +162,7 @@ try {
   })
 
   check('观察授权：selected_observations 只能取指定观察', () => {
-    const observationGrant = memory.accessGrantCreate(
+    const observationGrant = grantActive(
       {
         recipientCharacterId: 'c-B',
         resourceType: 'observation',
@@ -169,7 +188,7 @@ try {
   })
 
   check('过期授权：立即拒绝并标记 expired', () => {
-    const expiredGrant = memory.accessGrantCreate(
+    const expiredGrant = grantActive(
       {
         recipientCharacterId: 'c-B',
         resourceType: 'memory_fact',
@@ -185,10 +204,93 @@ try {
     assert.equal(listed.status, 'expired')
   })
 
-  check('Pending → Active：未生效授权不能交付', () => {
+  check('审批主体：owner 创建默认 pending，自批激活被拒绝', () => {
     const pending = memory.accessGrantCreate(
       {
         recipientCharacterId: 'c-B',
+        resourceType: 'memory_fact',
+        resourceId: factA2.id,
+        scope: 'single_resource',
+        permission: 'read',
+        // 旧调用方可能传 active：模型/owner 不能自批，必须降级为 pending。
+        status: 'active',
+      },
+      { sessionId: 's1' },
+    )
+    assert.equal(pending.status, 'pending')
+    assert.equal(pending.grantedBy, 'c-A', 'pending 的 granted_by 记录请求者')
+    assert.equal(pending.metadata.approvalRequired, true)
+    assert.equal(memory.sharedKnowledgeDeliver(pending.id, { sessionId: 's2' }), null)
+    // owner 自批：旧 activate 入口（无 approverKind）与显式 user+owner 都被拒绝。
+    assert.equal(memory.accessGrantActivate(pending.id, { sessionId: 's1' }), null)
+    assert.equal(sharing.approveGrant(pending.id, { ticket: ticketFor(pending.id, 'user', 'c-A') }), null)
+    assert.ok(
+      sharingLogs.some(
+        (entry) => entry.event === 'access-grant-approval-rejected' && entry.data.id === pending.id && entry.data.reason === 'owner-self-approval',
+      ),
+      'owner 自批要写拒绝审计',
+    )
+    const stillPending = memory.accessGrantList({ sessionId: 's1' }).find((item) => item.id === pending.id)
+    assert.equal(stillPending.status, 'pending')
+    // 用户批准后才生效，并记录真实批准主体。
+    const approved = sharing.approveGrant(pending.id, { ticket: ticketFor(pending.id) })
+    assert.equal(approved.status, 'active')
+    assert.equal(approved.grantedBy, 'user:local')
+    assert.equal(approved.metadata.approvalRequired, false)
+    assert.equal(approved.metadata.approverKind, 'user')
+    assert.ok(
+      sharingLogs.some(
+        (entry) => entry.event === 'access-grant-approved' && entry.data.id === pending.id && entry.data.approver === 'user:local',
+      ),
+      '批准要写审计日志',
+    )
+    assert.ok(memory.sharedKnowledgeDeliver(pending.id, { sessionId: 's2' }) !== null)
+  })
+
+  check('审批主体：模型/未知主体不能批准，system/admin 可以', () => {
+    const request = memory.accessGrantCreate(
+      {
+        recipientCharacterId: 'c-B',
+        resourceType: 'memory_fact',
+        resourceId: factA1.id,
+        scope: 'single_resource',
+        permission: 'read',
+        status: 'active',
+        approvedBy: 'model:assistant',
+        approverKind: 'model',
+      },
+      { sessionId: 's1' },
+    )
+    assert.equal(request.status, 'pending', '模型请求不能直接生效')
+    assert.equal(
+      sharing.approveGrant(request.id, { ticket: ticketFor(request.id, 'model', 'model:assistant') }),
+      null,
+    )
+    assert.ok(
+      sharingLogs.some(
+        (entry) => entry.event === 'access-grant-approval-rejected' && entry.data.id === request.id && entry.data.reason === 'untrusted-approver-kind',
+      ),
+      'model 批准要写拒绝审计',
+    )
+    assert.equal(sharing.approveGrant(request.id, { ticket: null }), null, '缺少票据不能批准')
+    assert.equal(
+      sharing.approveGrant(request.id, { ticket: ticketFor(request.id, 'guest', 'guest') }),
+      null,
+      '未知主体类型不能批准',
+    )
+    assert.equal(memory.sharedKnowledgeDeliver(request.id, { sessionId: 's2' }), null)
+    const bySystem = sharing.approveGrant(request.id, { ticket: ticketFor(request.id, 'system', 'system') })
+    assert.equal(bySystem.status, 'active')
+    assert.equal(bySystem.grantedBy, 'system')
+    // 撤销后立即阻断交付，已撤销的授权不能被再次批准。
+    const revoked = sharing.revokeGrant(bySystem.id, { actorCharacterId: 'c-A', reason: 'approval-revoked' })
+    assert.equal(revoked.status, 'revoked')
+    assert.equal(memory.sharedKnowledgeDeliver(request.id, { sessionId: 's2' }), null)
+    assert.equal(sharing.approveGrant(request.id, { ticket: ticketFor(request.id) }), null)
+    // admin 同样可以批准另一份 pending 请求。
+    const adminRequest = memory.accessGrantCreate(
+      {
+        recipientCharacterId: 'c-C',
         resourceType: 'memory_fact',
         resourceId: factA2.id,
         scope: 'single_resource',
@@ -197,15 +299,34 @@ try {
       },
       { sessionId: 's1' },
     )
-    assert.equal(pending.status, 'pending')
-    assert.equal(memory.sharedKnowledgeDeliver(pending.id, { sessionId: 's2' }), null)
-    const activated = memory.accessGrantActivate(pending.id, { sessionId: 's1' })
-    assert.equal(activated.status, 'active')
-    assert.ok(memory.sharedKnowledgeDeliver(pending.id, { sessionId: 's2' }) !== null)
+    const byAdmin = sharing.approveGrant(adminRequest.id, {
+      ticket: ticketFor(adminRequest.id, 'admin', 'admin:ops'),
+    })
+    assert.equal(byAdmin.status, 'active')
+    assert.equal(byAdmin.grantedBy, 'admin:ops')
+  })
+
+  check('审批主体：过期 pending 不能被批准', () => {
+    const stale = memory.accessGrantCreate(
+      {
+        recipientCharacterId: 'c-B',
+        resourceType: 'memory_fact',
+        resourceId: factA2.id,
+        scope: 'single_resource',
+        permission: 'read',
+        status: 'pending',
+        expiresAt: '2020-01-01T00:00:00.000Z',
+      },
+      { sessionId: 's1' },
+    )
+    assert.equal(stale.status, 'pending')
+    assert.equal(sharing.approveGrant(stale.id, { ticket: ticketFor(stale.id) }), null)
+    const listed = memory.accessGrantList({ sessionId: 's1' }).find((item) => item.id === stale.id)
+    assert.equal(listed.status, 'expired')
   })
 
   check('接收者校验：B 不能冒用 C 的授权，C 可以', () => {
-    const grantC = memory.accessGrantCreate(
+    const grantC = grantActive(
       {
         recipientCharacterId: 'c-C',
         resourceType: 'memory_fact',
@@ -220,7 +341,7 @@ try {
   })
 
   check('越权：B 不能撤销 A 的授权，也不能为 A 创建授权', () => {
-    const grant = memory.accessGrantCreate(
+    const grant = grantActive(
       {
         recipientCharacterId: 'c-B',
         resourceType: 'memory_fact',
@@ -242,7 +363,7 @@ try {
   })
 
   check('未来记忆不自动共享：旧授权只覆盖旧资源', () => {
-    const grant = memory.accessGrantCreate(
+    const grant = grantActive(
       {
         recipientCharacterId: 'c-B',
         resourceType: 'memory_fact',
@@ -265,7 +386,7 @@ try {
   })
 
   check('共享知识可撤销：B 撤销后列表标记 revoked，源授权仍 active', () => {
-    const grant = memory.accessGrantCreate(
+    const grant = grantActive(
       {
         recipientCharacterId: 'c-B',
         resourceType: 'memory_fact',

@@ -20,6 +20,12 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v3.5.1：授权票据与 Phase 4 阻塞项修复
+
+- 授权审批改为宿主 HMAC 票据；字符串自称 user/system/admin 不能自批。
+- Phase 4：修跨角色覆盖、reset 残留、同一轮多事项丢失；公共知识进入 Composer。
+- 测试：`phase3-spec` 11 项；全量 32 个入口通过。
+
 ## v3.5.0：子代理团队落地（审批/Phase 4/公共知识/Phase 2 范围）
 
 - 共享授权：owner 创建默认 pending，用户/系统/管理员批准，模型不能自批。

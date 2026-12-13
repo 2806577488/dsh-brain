@@ -115,8 +115,10 @@ const CONTINUITY_SCHEMA_SQL = [
    )`,
   'CREATE INDEX IF NOT EXISTS idx_continuity_records_status ON continuity_records(character_id, status, updated_at DESC)',
   'CREATE INDEX IF NOT EXISTS idx_continuity_records_domain ON continuity_records(character_id, domain_key, updated_at DESC)',
-  // 按来源轮次幂等：(character_id, source_turn_id) 唯一；NULL 不参与（无来源的纪录可多条）。
-  'CREATE UNIQUE INDEX IF NOT EXISTS idx_continuity_records_source ON continuity_records(character_id, source_turn_id) WHERE source_turn_id IS NOT NULL',
+  // v3.5.1（P4-03）：一条消息可涉及多个事项，幂等键必须是
+  // (character_id, source_turn_id, title)；旧索引先删除。
+  'DROP INDEX IF EXISTS idx_continuity_records_source',
+  'CREATE UNIQUE INDEX IF NOT EXISTS idx_continuity_records_source_title ON continuity_records(character_id, source_turn_id, title) WHERE source_turn_id IS NOT NULL',
   'CREATE INDEX IF NOT EXISTS idx_continuity_record_entities_entity ON continuity_record_entities(character_id, entity_id)',
   'CREATE INDEX IF NOT EXISTS idx_continuity_record_episodes_episode ON continuity_record_episodes(character_id, episode_id)',
   'CREATE INDEX IF NOT EXISTS idx_continuity_relations_from ON continuity_relations(character_id, from_record_id)',
@@ -155,7 +157,7 @@ export function createContinuityStore({ db, log, now = () => new Date().toISOStr
 
   const selectRecord = db.prepare('SELECT * FROM continuity_records WHERE record_id = ? AND character_id = ?')
   const selectRecordBySource = db.prepare(
-    'SELECT * FROM continuity_records WHERE character_id = ? AND source_turn_id = ? LIMIT 1',
+    'SELECT * FROM continuity_records WHERE character_id = ? AND source_turn_id = ? AND title = ? LIMIT 1',
   )
   const insertRecord = db.prepare(
     `INSERT OR IGNORE INTO continuity_records(
@@ -454,15 +456,14 @@ export function createContinuityStore({ db, log, now = () => new Date().toISOStr
     const scope = cleanId(characterId)
     if (scope.length === 0) return null
     const turnId = cleanId(sourceTurnId) || null
-
-    // 1) 按来源轮次幂等：已存在直接返回，不写、不改。
-    if (turnId !== null) {
-      const existing = rowToRecord(selectRecordBySource.get(scope, turnId))
-      if (existing) return existing
-    }
-
     const cleanTitle = oneLine(title ?? description ?? summary, 200)
     if (cleanTitle.length === 0) return null
+
+    // 1) 按来源轮次 + 标题幂等：同一轮同一事项重复写返回既有，不同事项可并存。
+    if (turnId !== null) {
+      const existing = rowToRecord(selectRecordBySource.get(scope, turnId, cleanTitle))
+      if (existing) return existing
+    }
 
     const requestedId = cleanId(recordId)
     const id = requestedId.length > 0 ? requestedId : shortId('cr')

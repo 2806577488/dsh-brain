@@ -11,6 +11,7 @@ import path from 'node:path'
 import * as memoryPlugin from '../src/plugins/memory.js'
 import * as personaPlugin from '../src/plugins/persona.js'
 import * as contextPlugin from '../src/plugins/context.js'
+import { approveGrant as approveWithTicket } from './grant-ticket.mjs'
 
 function createCtx() {
   const services = new Map()
@@ -47,7 +48,7 @@ const memory = ctx.get('brainMemory')
 function activeGrant(input, options = {}) {
   const grant = memory.accessGrantCreate(input, options)
   if (grant === null) return null
-  return memory.accessGrantApprove(grant.id, { ...options, approver: 'user', approverKind: 'user' }) ?? grant
+  return approveWithTicket(memory, grant.id, options) ?? grant
 }
 
 const persona = ctx.get('brainPersona')
@@ -171,6 +172,49 @@ try {
     })
     assert.ok(knowledge !== null)
     assert.ok(memory.publicKnowledgeList({ domainKey: 'general' }).some((item) => item.id === knowledge.id))
+  })
+
+  check('P4-03：同一轮次可创建多个不同事项，不静默丢弃', () => {
+    const first = memory.continuityCreate(
+      { title: '双事项-甲', domainKey: 'general_task', sourceTurnId: 'turn-multi' },
+      { sessionId: 's1' },
+    )
+    const second = memory.continuityCreate(
+      { title: '双事项-乙', domainKey: 'general_task', sourceTurnId: 'turn-multi' },
+      { sessionId: 's1' },
+    )
+    assert.notEqual(first.recordId, second.recordId)
+    const replay = memory.continuityCreate(
+      { title: '双事项-甲', domainKey: 'general_task', sourceTurnId: 'turn-multi' },
+      { sessionId: 's1' },
+    )
+    assert.equal(replay.recordId, first.recordId)
+  })
+
+  check('P4-01：options.characterId 不能覆盖 Boundary 解析出的角色', () => {
+    const recordB = memory.continuityCreate({ title: 'B 的事项' }, { sessionId: 's2' })
+    const entityB = memory.entities().upsert({ kind: 'person', name: 'B 的实体', characterId: 'c-B' })
+    const linked = memory.continuityLinkEntity(recordB.recordId, entityB.id, {
+      sessionId: 's1',
+      characterId: 'c-B',
+    })
+    assert.ok(linked === null || linked === false || linked === 0)
+    const rows = memory
+      .handle()
+      .prepare('SELECT COUNT(*) AS c FROM continuity_record_entities WHERE character_id = ? AND record_id = ?')
+      .get('c-B', recordB.recordId)
+    assert.equal(Number(rows.c), 0)
+  })
+
+  check('R01：公共知识进入 Context Composer（PUBLIC_KNOWLEDGE）', () => {
+    memory.publicKnowledgePut({
+      domainKey: 'general',
+      title: '公开规则',
+      content: '公共知识内容',
+      provenance: { source: 'spec' },
+    })
+    const out = context.assemble({ sessionId: 's1', userText: '公开规则是什么' })
+    assert.ok(out.text.includes('[PUBLIC_KNOWLEDGE]'))
   })
 } finally {
   ctx.disposeAll()

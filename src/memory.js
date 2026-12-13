@@ -3468,9 +3468,14 @@ export function createMemoryService({ ctx, config, log, dir }) {
       handle.db.exec('DELETE FROM episode_entities')
       handle.db.exec('DELETE FROM episode_events')
       // v2.9.0：病例 / 就诊 / 病例要点同属记忆域。
-      handle.db.exec('DELETE FROM cases')
-      handle.db.exec('DELETE FROM encounters')
-      handle.db.exec('DELETE FROM case_notes')
+      // v3.5.1（Phase 2 解耦）：医疗是可选扩展；表不存在不能让 reset 失败。
+      for (const table of ['cases', 'encounters', 'case_notes']) {
+        try {
+          handle.db.exec(`DELETE FROM ${table}`)
+        } catch {
+          /* 可选医疗表不存在 */
+        }
+      }
       // v3.0.0（Phase 3.1）：认知档案/观察/观点/变化历史同属记忆域。
       handle.db.exec('DELETE FROM cognitive_profiles')
       handle.db.exec('DELETE FROM observations')
@@ -3489,6 +3494,21 @@ export function createMemoryService({ ctx, config, log, dir }) {
       handle.db.exec('DELETE FROM memory_access_grants')
       handle.db.exec('DELETE FROM shared_knowledge')
       handle.db.exec('DELETE FROM shared_knowledge_assessments')
+      // v3.5.1（P4-02）：Phase 4 持续事项与公共知识也属于记忆域；表可能未建，逐个守卫。
+      for (const table of [
+        'continuity_timeline',
+        'continuity_relations',
+        'continuity_record_episodes',
+        'continuity_record_entities',
+        'continuity_records',
+        'public_knowledge',
+      ]) {
+        try {
+          handle.db.exec(`DELETE FROM ${table}`)
+        } catch {
+          /* 可选表不存在 */
+        }
+      }
       handle.db.exec('DELETE FROM characters')
       handle.db.exec('DELETE FROM character_versions')
       handle.db.exec('DELETE FROM memory_archives')
@@ -3521,6 +3541,8 @@ export function createMemoryService({ ctx, config, log, dir }) {
     cognitionRegistry = null
     evolutionRegistry = null
     sharingRegistry = null
+    continuityRegistry = null
+    publicKnowledgeRegistry = null
     characters = null
     // v2.3.4：置信度计数随事实一起删了；待反馈的注入列表也一并清空。
     lastInjectedBySession.clear()
@@ -4338,8 +4360,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
       const characterId = entityCharacterOf(options)
       if (characterId === null) return null
       return store.approveGrant(grantId, {
-        approver: options.approver ?? characterId,
-        approverKind: options.approverKind,
+        ticket: options.ticket ?? options.approvalTicket,
         reason: options.reason,
       })
     },
@@ -4349,8 +4370,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
       const characterId = entityCharacterOf(options)
       if (characterId === null) return null
       return store.approveGrant(grantId, {
-        approver: options.approver ?? characterId,
-        approverKind: options.approverKind,
+        ticket: options.ticket ?? options.approvalTicket,
         reason: options.reason,
       })
     },
@@ -4545,7 +4565,12 @@ export function createMemoryService({ ctx, config, log, dir }) {
       const characterId = entityCharacterOf(options)
       return characterId === null
         ? null
-        : store.linkEntity(String(recordId), String(entityId), { characterId, ...options })
+        : store.linkEntity(String(recordId), String(entityId), {
+            role: options.role,
+            confidence: options.confidence,
+            source: options.source,
+            characterId,
+          })
     },
     continuityLinkEpisode(recordId, episodeId, options = {}) {
       const store = continuityStore()
@@ -4553,7 +4578,10 @@ export function createMemoryService({ ctx, config, log, dir }) {
       const characterId = entityCharacterOf(options)
       return characterId === null
         ? null
-        : store.linkEpisode(String(recordId), String(episodeId), { characterId, ...options })
+        : store.linkEpisode(String(recordId), String(episodeId), {
+            linkType: options.linkType,
+            characterId,
+          })
     },
     continuityTimeline(recordId, options = {}) {
       const store = continuityStore()
@@ -4699,7 +4727,8 @@ export function createMemoryService({ ctx, config, log, dir }) {
       const relationships = evolution ? evolution.listRelationships({ characterId, limit }) : []
       let entity = null
       if (typeof options.entityId === 'string' && options.entityId.length > 0) {
-        entity = service.entities()?.get(options.entityId, { characterId }) ?? null
+        // v3.5.1（R01）：包含角色对该实体的私有认知（knowledge），而不只是实体行。
+        entity = service.entities()?.profile(options.entityId, { characterId }) ?? null
       }
       let episode = null
       if (typeof options.episodeId === 'string' && options.episodeId.length > 0) {
@@ -4733,6 +4762,17 @@ export function createMemoryService({ ctx, config, log, dir }) {
           })
         }
       }
+      const publicKnowledge = []
+      const publicStore = publicKnowledgeStore()
+      const publicDomain =
+        typeof options.publicDomainKey === 'string' && options.publicDomainKey.length > 0
+          ? options.publicDomainKey
+          : 'general'
+      if (publicStore !== null) {
+        for (const item of publicStore.list({ domainKey: publicDomain, limit })) {
+          publicKnowledge.push({ ...item, sourceTag: 'PUBLIC_KNOWLEDGE' })
+        }
+      }
       return {
         characterId,
         // v3.4.0（规范第九节）：统一为规范定义的来源标签。
@@ -4753,6 +4793,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
                 : 'SELF_BELIEF',
         })),
         sharedKnowledge,
+        publicKnowledge,
       }
     },
     /**

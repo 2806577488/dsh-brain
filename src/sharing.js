@@ -7,6 +7,7 @@
  * 本模块不做业务资源读取（由 memory 层筛选内容），只负责授权/共享记录与生命周期。
  */
 import { shortId } from './store.js'
+import { createHmac, timingSafeEqual } from 'node:crypto'
 
 export const GRANT_SCOPES = Object.freeze([
   'single_resource',
@@ -28,6 +29,59 @@ export const FORBIDDEN_SCOPES = Object.freeze([
   'all_relationships',
   'unrestricted_future_memory',
 ])
+
+/**
+ * v3.5.1（安全审查 D-01/D-02）：批准必须是宿主签发的短期票据，
+ * 不能由调用方传 `approverKind` 字符串自称 user/system/admin。
+ */
+const APPROVAL_KEY_ENV = 'DSH_BRAIN_APPROVAL_KEY'
+const TICKET_TTL_MS = 5 * 60 * 1000
+
+function approvalSecret() {
+  return typeof process.env[APPROVAL_KEY_ENV] === 'string' ? process.env[APPROVAL_KEY_ENV] : ''
+}
+
+function signTicket(secret, grantId, approverKind, approver, expiresAt) {
+  return createHmac('sha256', secret).update(`${grantId}|${approverKind}|${approver}|${expiresAt}`).digest('hex')
+}
+
+/** 宿主/测试可签发；模型进程不知道 APPROVAL_KEY_ENV。 */
+export function issueApprovalTicket({ grantId, approverKind, approver, ttlMs = TICKET_TTL_MS, key } = {}) {
+  const secret = typeof key === 'string' && key.length > 0 ? key : approvalSecret()
+  if (secret.length === 0) return null
+  if (!GRANT_APPROVER_KINDS.includes(approverKind)) return null
+  const subject = String(grantId ?? '').trim()
+  const actor = String(approver ?? '').trim()
+  if (subject.length === 0 || (approverKind !== 'system' && actor.length === 0)) return null
+  const nowMs = Date.now()
+  const expiresAt = nowMs + Math.max(1000, Math.min(Number(ttlMs) || TICKET_TTL_MS, TICKET_TTL_MS))
+  return {
+    grantId: subject,
+    approverKind,
+    approver: approverKind === 'system' ? actor || 'system' : actor,
+    expiresAt,
+    signature: signTicket(secret, subject, approverKind, approverKind === 'system' ? actor || 'system' : actor, expiresAt),
+  }
+}
+
+function verifyApprovalTicket(ticket, grant) {
+  if (ticket === null || typeof ticket !== 'object') return false
+  const secret = approvalSecret()
+  if (secret.length === 0) return false
+  if (String(ticket.grantId ?? '') !== String(grant.id)) return false
+  if (!GRANT_APPROVER_KINDS.includes(ticket.approverKind)) return false
+  if (!Number.isFinite(Number(ticket.expiresAt)) || Number(ticket.expiresAt) <= Date.now()) return false
+  const expected = signTicket(
+    secret,
+    ticket.grantId,
+    ticket.approverKind,
+    String(ticket.approver ?? ''),
+    Number(ticket.expiresAt),
+  )
+  const actual = String(ticket.signature ?? '')
+  if (actual.length !== expected.length) return false
+  return timingSafeEqual(Buffer.from(actual), Buffer.from(expected))
+}
 
 const SCOPE_RESOURCE = Object.freeze({
   single_resource: ['memory_fact', 'episode', 'observation', 'entity'],
@@ -250,33 +304,10 @@ export function createSharingStore({ db, log, now = () => new Date().toISOString
     const requestedStatus =
       status === 'pending' ? 'pending' : status === 'active' || status === undefined ? 'active' : null
     if (requestedStatus === null) return null
-    // v3.4.1（架构 §5）：批准主体只能是用户/系统/管理员，且不能是 owner 自己。
-    const approverKindClean = normalizeApproverKind(approverKind)
-    const approverClean = normalizeActor(approvedBy)
-    const approvalTrusted =
-      approverKindClean !== null &&
-      GRANT_APPROVER_KINDS.includes(approverKindClean) &&
-      (approverKindClean === 'system' || approverClean !== null) &&
-      approverClean !== owner
-    let initialStatus = requestedStatus
+    // v3.5.1（安全审查）：创建一律 pending；active 只能由宿主票据 approveGrant 产生。
+    let initialStatus = 'pending'
     let initialGrantedBy = normalizeActor(grantedBy) ?? owner
-    let refusalReason = null
-    if (requestedStatus === 'active') {
-      if (approvalTrusted) {
-        initialGrantedBy = approverKindClean === 'system' ? (approverClean ?? 'system') : approverClean
-      } else {
-        // 请求本身保留（等待 user/system/admin 审批），但绝不直接生效。
-        initialStatus = 'pending'
-        refusalReason =
-          approverKindClean === 'model'
-            ? 'model-cannot-approve'
-            : approverClean !== null && approverClean === owner
-              ? 'owner-self-approval'
-              : approverKindClean === null && approverClean === null
-                ? 'awaiting-approval'
-                : 'untrusted-approver-kind'
-      }
-    }
+    const refusalReason = requestedStatus === 'active' ? 'awaiting-approval' : null
     // v3.3.2（审查 M6）：非法 expiresAt 不得创建“永不过期”的授权。
     let cleanExpiresAt = null
     if (typeof expiresAt === 'string' && expiresAt.trim().length > 0) {
@@ -294,10 +325,7 @@ export function createSharingStore({ db, log, now = () => new Date().toISOString
       initialStatus = 'expired'
     }
     const grantMetadata = { ...metadata, approvalRequired: initialStatus === 'pending' }
-    if (approverKindClean !== null) grantMetadata.approverKind = approverKindClean
-    if (approverClean !== null) grantMetadata.approvedBy = approverClean
     const createdAt = now()
-    if (initialStatus === 'active') grantMetadata.approvedAt = createdAt
     const id = shortId('grant')
     try {
       insertGrant.run(
@@ -328,14 +356,14 @@ export function createSharingStore({ db, log, now = () => new Date().toISOString
       scope,
       status: initialStatus,
       grantedBy: initialGrantedBy,
-      approverKind: grantMetadata.approverKind ?? null,
+      approverKind: null,
     })
     if (refusalReason !== null) {
       log?.('access-grant-approval-refused', {
         id,
         reason: refusalReason,
         requestedStatus,
-        approverKind: approverKindClean,
+        approverKind: null,
       })
     }
     return getGrant(id)
@@ -353,11 +381,11 @@ export function createSharingStore({ db, log, now = () => new Date().toISOString
    *
    * 成功时写审计日志 `access-grant-approved`，并把 `granted_by` 更新为真实批准主体。
    */
-  function approveGrant(grantId, { approver, approverKind, approvedBy, reason } = {}) {
+  function approveGrant(grantId, { ticket, reason } = {}) {
     const grant = getGrant(grantId)
     if (!grant) return null
-    const kind = normalizeApproverKind(approverKind)
-    const actor = normalizeActor(approver) ?? normalizeActor(approvedBy) ?? (kind === 'system' ? 'system' : null)
+    const kind = ticket?.approverKind
+    const actor = normalizeActor(ticket?.approver)
     const refused = (refusal) => {
       log?.('access-grant-approval-rejected', {
         id: grant.id,
@@ -367,7 +395,8 @@ export function createSharingStore({ db, log, now = () => new Date().toISOString
       })
       return null
     }
-    if (kind === null || !GRANT_APPROVER_KINDS.includes(kind)) return refused('untrusted-approver-kind')
+    if (!GRANT_APPROVER_KINDS.includes(kind)) return refused('untrusted-approver-kind')
+    if (!verifyApprovalTicket(ticket, grant)) return refused('invalid-or-expired-ticket')
     if (actor === null) return refused('missing-approver')
     if (actor === grant.ownerCharacterId) return refused('owner-self-approval')
     if (grant.status === 'revoked') return refused('grant-revoked')
@@ -406,14 +435,11 @@ export function createSharingStore({ db, log, now = () => new Date().toISOString
    * 兼容入口：pending → active 现在必须由可信批准主体（user/system/admin）完成。
    * 不带 `approverKind` 的调用按模型/owner 自批处理，直接拒绝。
    */
-  function activateGrant(grantId, { actorCharacterId, approver, approverKind } = {}) {
+  function activateGrant(grantId, { ticket } = {}) {
     const grant = getGrant(grantId)
     if (!grant) return null
     if (grant.status === 'active') return grant
-    return approveGrant(grantId, {
-      approver: approver ?? actorCharacterId,
-      approverKind,
-    })
+    return approveGrant(grantId, { ticket })
   }
 
   /**

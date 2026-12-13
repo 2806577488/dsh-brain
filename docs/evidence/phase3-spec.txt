@@ -6,4 +6,7 @@ ok 5 - 人格自动演化也写变化历史
 ok 6 - curated_summary 授权可以交付固化内容
 ok 7 - 关系更新用 sourceTurnId 幂等
 ok 8 - Phase 4 / Public Knowledge 已接入 memory service
-全部通过：8 项
+ok 9 - P4-03：同一轮次可创建多个不同事项，不静默丢弃
+ok 10 - P4-01：options.characterId 不能覆盖 Boundary 解析出的角色
+ok 11 - R01：公共知识进入 Context Composer（PUBLIC_KNOWLEDGE）
+全部通过：11 项

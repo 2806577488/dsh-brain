@@ -289,7 +289,7 @@ try {
     const replay = store.createRecord({
       characterId: 'c-A',
       recordId: 'cr-idem-2',
-      title: '重放标题',
+      title: '原始标题',
       description: '重放描述',
       summary: '重放摘要',
       sourceTurnId: 'turn-idem-1',

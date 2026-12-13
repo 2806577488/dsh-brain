@@ -299,6 +299,9 @@ function renderCognitiveContext(composed) {
       `[SHARED_KNOWLEDGE] 来自 ${shared.sourceCharacterId} 的共享知识：${oneLine(shared.content, 100)}`,
     )
   }
+  for (const item of (composed.publicKnowledge ?? []).slice(0, 3)) {
+    push(`[PUBLIC_KNOWLEDGE] ${oneLine(item.title, 60)}：${oneLine(item.content, 100)}`)
+  }
   return lines.slice(0, 10).join('\n')
 }
 

@@ -1,5 +1,14 @@
 # 变更记录
 
+## v3.5.1 — 授权票据与 Phase 4 阻塞项修复
+
+- 授权审批改为宿主签名票据（HMAC）：`issueApprovalTicket` + `approveGrant({ticket})`；
+  调用方传 `approverKind`/`approvedBy` 不再能自批；创建一律 pending。
+- Phase 4：`options.characterId` 不能覆盖 Boundary 解析；reset 清 continuity/public；
+  同一 sourceTurnId 可按不同 title 创建多个事项，同 title 幂等。
+- Context Composer 增加 `[PUBLIC_KNOWLEDGE]`，实体上下文改用 profile（含角色认知）。
+- 测试：phase3-spec 11 项；全量 32 个入口通过。
+
 ## v3.5.0 — 子代理团队：Phase 3 审批 / Phase 4 基础 / 公共知识 / Phase 2 范围修订
 
 - 授权审批：owner 创建默认 `pending`；只有 user/system/admin 能批准；model/自批拒绝；`accessGrantApprove` 新增。

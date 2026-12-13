@@ -10,6 +10,7 @@ import path from 'node:path'
 
 import { closeAllDatabases } from '../src/db.js'
 import * as memoryPlugin from '../src/plugins/memory.js'
+import { approveGrant as approveWithTicket, ticketFor } from './grant-ticket.mjs'
 
 let passed = 0
 function check(name, fn) {
@@ -62,9 +63,7 @@ try {
   function activeGrant(input, options = {}) {
     const grant = memory.accessGrantCreate(input, options)
     if (grant === null) return null
-    return (
-      memory.accessGrantApprove(grant.id, { ...options, approver: 'user', approverKind: 'user' }) ?? grant
-    )
+    return approveWithTicket(memory, grant.id, options) ?? grant
   }
   memory.setCharacter('s1', 'c-A')
   memory.setCharacter('s2', 'c-B')
@@ -225,7 +224,10 @@ try {
     )
     assert.ok(pending !== null)
     assert.equal(
-      memory.accessGrantApprove(pending.id, { sessionId: 's1', approver: 'user', approverKind: 'user' }),
+      memory.accessGrantApprove(pending.id, {
+        sessionId: 's1',
+        ticket: ticketFor(pending.id),
+      }),
       null,
     )
     assert.equal(memory.accessGrantList({ sessionId: 's1' }).find((item) => item.id === pending.id).status, 'expired')
