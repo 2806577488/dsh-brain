@@ -123,7 +123,7 @@ entityKnowledge / entityNoteKnowledge / entitySetPrivateSummary
 1. `CREATE TABLE IF NOT EXISTS` 两张新表；
 2. `ensureColumn(entities, status/merged_into)`；
 3. `migrateEntityPhase2()`：把 `entities.aliases` 文本按 `,，;；` 拆成结构化别名
-   （`alias_type='reference'`, `source='migration'`, `confidence=0.5`）；
+   （`alias_type='reference'`, `source='migration'`, `confidence=0.85`）；
    为每个既有实体写 `knowledge_status='known'`，首次/最近观察取实体 `created_at/updated_at`；
 4. 写 `meta.entity_phase2_migrated = 1`，只跑一次；
    全部 `INSERT OR IGNORE`，失败回滚且不写标记，下次重试。

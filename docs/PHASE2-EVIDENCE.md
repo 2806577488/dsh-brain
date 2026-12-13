@@ -1,9 +1,10 @@
 # Phase 2 交付证据
 
-**当前阶段：** Phase 2 完成（2.1 实体 / 2.2 Episode / 2.3 解析 / 2.4 患者-病例-就诊）
-**代码版本：** v2.9.0（schema 14 增量）
+**当前阶段：** Phase 2 完成 + 审查修复（S1/S2、M1/M2/M4-M8、L2）
+**代码版本：** v3.3.3（schema 14 增量）
 **设计：** [DESIGN-phase2-entity.md](DESIGN-phase2-entity.md) / [DESIGN-phase2-episode.md](DESIGN-phase2-episode.md) / [DESIGN-phase2-resolver.md](DESIGN-phase2-resolver.md) / [DESIGN-phase2-case.md](DESIGN-phase2-case.md)
 **迁移：** [MIGRATION-phase2-1.md](MIGRATION-phase2-1.md) / [MIGRATION-phase2-2.md](MIGRATION-phase2-2.md)
+**审查修复：** [SECURITY-phase2-fixes.md](SECURITY-phase2-fixes.md)
 
 ---
 
@@ -20,6 +21,28 @@
 
 测试：`test/phase2-1.test.mjs` 10 项；输出 [evidence/phase2-1.txt](evidence/phase2-1.txt)。
 迁移实测：[evidence/entity-migration.txt](evidence/entity-migration.txt)。
+
+---
+
+## 1.5 审查修复（v3.3.3）
+
+来自 `_review/phase2-review.md`：
+
+| 问题 | 修复 |
+|---|---|
+| S1 未绑定会话实体回退 `self` | 实体 memory API 统一走严格 `entityCharacterOf`；未绑定写入 0、读取空 |
+| S2 `findByName` 命中 archived/merged | 只返回 active；merged 沿 `merged_into` 落到 active 目标 |
+| M1 resolver 歧义被升级 | exact=ambiguous 锁定 ambiguous |
+| M2 焦点门控过宽 | 指代需句首/标点边界，移除单字「该/其」 |
+| M4 Episode 与调用方事务冲突 | 检测嵌套事务，不再开新 BEGIN |
+| M5 迁移别名一律 candidate | 迁移 confidence 0.5 → 0.85，可按别名 matched |
+| M6 归档/合并患者建病例 | `patientById` 要求 active |
+| M7 encounter 跨病例幂等 | 同 turn 属于其他病例时返回 null |
+| M8 归档实体写别名/认知 | 要求 active |
+| L2 addAlias 冲突返回 null | 按归一化文本返回既有别名 |
+
+测试：`test/phase2-5.test.mjs` 10 项；输出 [evidence/phase2-5.txt](evidence/phase2-5.txt)。
+说明：[SECURITY-phase2-fixes.md](SECURITY-phase2-fixes.md)。
 
 ---
 
@@ -70,7 +93,7 @@
 
 ## 3. 全量测试
 
-21 个入口串行执行：
+28 个入口串行执行：
 
 ```text
 PASS test\access-auto.test.mjs
@@ -90,14 +113,21 @@ PASS test\phase2-1.test.mjs
 PASS test\phase2-2.test.mjs
 PASS test\phase2-3.test.mjs
 PASS test\phase2-4.test.mjs
+PASS test\phase2-5.test.mjs
+PASS test\phase3-1.test.mjs
+PASS test\phase3-2.test.mjs
+PASS test\phase3-3.test.mjs
+PASS test\phase3-4.test.mjs
+PASS test\phase3-5.test.mjs
+PASS test\phase3-6.test.mjs
 PASS test\role.test.mjs
 PASS test\scope.test.mjs
 PASS test\smoke.mjs
 PASS test\e2e.mjs
-TOTAL=21 FAIL=0
+TOTAL=28 FAIL=0
 ```
 
-完整列表：[evidence/full-suite-phase2-4.txt](evidence/full-suite-phase2-4.txt)。
+完整列表：[evidence/full-suite-phase2-5.txt](evidence/full-suite-phase2-5.txt)。
 
 ---
 

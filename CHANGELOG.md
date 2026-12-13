@@ -1,5 +1,23 @@
 # 变更记录
 
+## v3.3.3 — Phase 2 审查修复（S1/S2、M1/M2/M4-M8、L2）
+
+> 来源：`_review/phase2-review.md`；说明：`docs/SECURITY-phase2-fixes.md`。
+
+- S1：实体 memory API（entityList/Profile/Resolve/Ingest/ResolveForTurn/
+  ProfilesForPrompt）统一走严格 `entityCharacterOf`；未绑定 fail-closed。
+- S2：findByName 只返回 active，merged 沿 merged_into 解析；upsert 不再写归档/合并实体。
+- M1：resolver 对 exact=ambiguous 锁定 ambiguous，焦点/提及不得升级。
+- M2：指代正则要求边界，移除不可靠的单字「该/其」。
+- M4：Episode create/setStatus 检测嵌套事务，事务内不再开新 BEGIN。
+- M5：迁移别名 confidence 0.5 → 0.85，旧别名可按别名 matched。
+- M6：patientById 要求 status='active'。
+- M7：同一 turn 跨病例的 encounter 返回 null。
+- M8：addAlias/noteKnowledge 要求实体 active。
+- L2：addAlias 归一化冲突返回既有别名。
+- 测试：`test/phase2-5.test.mjs` 10 项；全量入口 27 → 28，全部通过。
+- 未修：L1/L3/L4/L5/L6/L7/L8（低危/文档），另行排期。
+
 ## v3.3.2 — Phase 3 审查剩余项修复（M1–M7 / L1/L3/L4/L6/L7）
 
 > 来源：`_review/phase3-review.md`；说明：`docs/SECURITY-phase3-hardening.md`。

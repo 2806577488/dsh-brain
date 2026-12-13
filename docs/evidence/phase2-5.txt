@@ -1,0 +1,11 @@
+﻿ok 1 - S1：未绑定会话的实体写入/读取 fail-closed
+ok 2 - S2/M8：归档实体不再被 findByName/upsert 复用，也不能写别名/认知
+ok 3 - S2：merged 实体 upsert 落到 merged_into 目标
+ok 4 - M1：exact=ambiguous + 焦点/提及仍为 ambiguous
+ok 5 - M2：普通陈述「其他患者…」不再被焦点接管
+ok 6 - M4：事务内 episodeCreate / resolveTurnAndRecord 不再丢失/抛错
+ok 7 - M6：archived/merged 患者不能建病例
+ok 8 - M7：同一 turn 跨病例的 encounter 幂等冲突返回 null
+ok 9 - L2：addAlias 归一化冲突返回既有别名
+ok 10 - M5：迁移别名 confidence=0.85，可按别名 matched
+全部通过：10 项

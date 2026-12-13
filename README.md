@@ -15,6 +15,22 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v3.3.3：Phase 2 审查修复（S1/S2、M1/M2/M4-M8、L2）
+
+> 来源：`_review/phase2-review.md`；说明：
+> [docs/SECURITY-phase2-fixes.md](docs/SECURITY-phase2-fixes.md)。
+
+- **S1**：实体 memory API 统一走严格 `entityCharacterOf`；未绑定会话写入返回 0、
+  读取返回空，不再回退 `self`。
+- **S2**：`findByName` 只返回 active；merged 沿 `merged_into` 落到 active 目标；
+  archived 不再接收新数据。
+- **M1/M2**：resolver 歧义锁定 ambiguous；指代正则加边界并移除单字「该/其」。
+- **M4**：Episode 写入检测调用方事务，不再嵌套 BEGIN 丢失/回滚。
+- **M5**：迁移别名 confidence 0.5 → 0.85，旧别名可 matched。
+- **M6/M7/M8/L2**：归档/合并患者不可建病例；encounter 跨病例幂等冲突返回 null；
+  归档实体不可写别名/认知；addAlias 冲突返回既有别名。
+- **测试**：`test/phase2-5.test.mjs`（10 项）；全量入口增至 28 个。
+
 ## v3.3.2：Phase 3 审查剩余项修复（M1–M7 / 部分 L）
 
 > 来源：`_review/phase3-review.md`。

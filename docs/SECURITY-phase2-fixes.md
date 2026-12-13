@@ -1,0 +1,82 @@
+# Phase 2 审查修复（v3.3.3）
+
+**来源：** `_review/phase2-review.md`
+**范围：** S1/S2、M1/M2/M4/M5/M6/M7/M8、L2；低危 L1/L3/L4/L5/L6/L7/L8 记录为后续。
+
+---
+
+## S1：未绑定会话实体写入/读取回退 `self`
+
+`memory` 的实体 API 统一改走严格 `entityCharacterOf()`：
+
+- `entityList` / `entityProfile` / `entityResolve` / `entityIngest` /
+  `entityResolveForTurn` / `entityProfilesForPrompt`；
+- 未绑定/多角色 → 写入返回 0，读取返回 `[]`/`null`；
+- 不再通过 `characterIdOf()` 回退 `self`。
+
+遗留：`entityIngest` 仍用批次中第一个 `sessionId` 决定角色；混合多会话批次
+未拆分，已在报告中标注“待确认”。
+
+---
+
+## S2：`findByName` 命中 archived/merged
+
+- `findByName` 只返回 active；merged 沿 `merged_into` 解析到 active 目标；
+  archived 不可用；
+- `upsert` 命中 archived 时新建 active 实体；命中 merged 时写入目标。
+
+## M8：归档实体写入
+
+`addAlias` / `noteKnowledge` 要求实体 `status==='active'`。
+
+---
+
+## M1：resolver 歧义被焦点/提及升级
+
+`rankEntityResolution()` 在 `exact.status==='ambiguous'` 时锁定 `ambiguous`，
+焦点/提及不再把它升级为 `resolved`。
+
+## M2：焦点门控过宽
+
+指代正则要求句首或标点/空白边界，并移除不可靠的单字「该/其」；
+「其他患者…」「其中…」不再触发焦点。
+
+## M4：Episode 与调用方事务冲突
+
+`episodes.create` / `setStatus` 检测 “within a transaction”；在调用方事务内
+不再开新事务，异常时只回滚自己拥有的那层。
+
+## M5：迁移别名置信度
+
+旧 `aliases` 导入结构化别名时 confidence 0.5 → 0.85，迁移后按别名可 matched；
+设计文档同步。
+
+## M6：归档/合并患者建病例
+
+`patientById` 要求 `kind='patient'` 且 `status='active'`。
+
+## M7：encounter 跨病例幂等
+
+同一 `source_turn_id` 已属于其他病例时返回 null，不再静默复用。
+
+## L2：addAlias 归一化冲突
+
+`INSERT OR IGNORE` 后按归一化文本回查，返回既有别名而不是 null。
+
+---
+
+## 测试
+
+新增 `test/phase2-5.test.mjs`（10 项）；全量 28 个入口通过。
+
+## 仍未修复（低危，后续）
+
+- L1：Episode/Case 创建时允许任意初始状态；
+- L3：`resolveTurnAndRecord` 无 id/seq 时不幂等；
+- L4：`upgradeCaseToEntity` 多表写无事务；
+- L5：Case 状态无 DB 审计表/CAS；
+- L6：`episode_events` 同毫秒排序；
+- L7：`memory.entities()` 直接暴露 store（受信任内部 API）；
+- L8：Phase 2 证据文档入口数量滞后（本轮已更新为 28）。
+
+Phase 2 的边界与数据一致性主问题已修复；低危项建议随后续小版本处理。

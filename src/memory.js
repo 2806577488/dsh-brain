@@ -3632,7 +3632,8 @@ export function createMemoryService({ ctx, config, log, dir }) {
     },
     entityList(limit = 50, options = {}) {
       const store = service.entities()
-      return store ? store.list(limit, { characterId: characterIdOf(options) }) : []
+      const characterId = entityCharacterOf(options)
+      return store && characterId !== null ? store.list(limit, { characterId }) : []
     },
     /** 按名字或 id 取档案（`/brain patient <名字>`）。 */
     entityProfile(nameOrId, options = {}) {
@@ -3640,7 +3641,8 @@ export function createMemoryService({ ctx, config, log, dir }) {
       if (!store) return null
       const key = String(nameOrId ?? '').trim()
       if (key.length === 0) return null
-      const characterId = characterIdOf(options)
+      const characterId = entityCharacterOf(options)
+      if (characterId === null) return null
       const byId = store.get(key, { characterId })
       const entity = byId ?? store.findByName(key, { characterId })
       return entity ? store.profile(entity.id, { ...options, characterId }) : null
@@ -3653,7 +3655,8 @@ export function createMemoryService({ ctx, config, log, dir }) {
         const firstSession = Array.isArray(turns)
           ? turns.find((turn) => typeof turn?.sessionId === 'string' && turn.sessionId.length > 0)?.sessionId
           : undefined
-        const characterId = characterIdOf({ ...options, sessionId: options.sessionId ?? firstSession })
+        const characterId = entityCharacterOf({ sessionId: options.sessionId ?? firstSession })
+        if (characterId === null) return { entities: 0, links: 0 }
         return store.ingestTurns(turns, { characterId })
       } catch (error) {
         log('entity-ingest-failed', { message: error?.message ?? String(error) })
@@ -3663,7 +3666,8 @@ export function createMemoryService({ ctx, config, log, dir }) {
     /** 本轮文本里提到的已知实体（注入"当前对象"用）。 */
     entityResolve(text, limit = 2, options = {}) {
       const store = service.entities()
-      return store ? store.resolveMentions(text, limit, { characterId: characterIdOf(options) }) : []
+      const characterId = entityCharacterOf(options)
+      return store && characterId !== null ? store.resolveMentions(text, limit, { characterId }) : []
     },
     /**
      * v2.6.0（Phase 2.1）：实体解析建议。
@@ -3797,9 +3801,12 @@ export function createMemoryService({ ctx, config, log, dir }) {
       const aliasHits =
         typeof store.matchAliases === 'function' ? store.matchAliases(query, { characterId }) : []
       // 焦点只在出现指代/回溯信号时参与；普通陈述句不应被"最近聊过谁"强行接管。
-      const hasAnaphora = /(?:他|她|它|他们|她们|它们|这个|那个|这位|那位|该|其|上面|刚才|之前|上次|后来)/u.test(
-        query,
-      )
+      // v3.3.2（审查 Phase 2 M2）：指代词必须在句首或标点/空白之后，
+      // 避免「其他」「其中」这类普通词打开焦点门控。
+      const hasAnaphora =
+        /(?:^|[，。！？；：、\s])(?:他|她|它|他们|她们|它们|这个|那个|这位|那位|上面|刚才|之前|上次|后来)/u.test(
+          query,
+        )
       const focused =
         sessionId.length > 0 && hasAnaphora
           ? store.focusEntities(sessionId, { characterId, ttlMs: options.focusTtlMs })
@@ -4419,6 +4426,8 @@ export function createMemoryService({ ctx, config, log, dir }) {
       const store = service.entities()
       if (!store) return { profiles: [], viaFocus: false, related: [] }
       try {
+        const characterId = entityCharacterOf({ sessionId })
+        if (characterId === null) return { profiles: [], viaFocus: false, related: [] }
         return store.resolveForTurn({
           sessionId,
           text,
@@ -4427,7 +4436,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
           turnLimit,
           ttlMs,
           spread,
-          characterId: characterIdOf({ sessionId }),
+          characterId,
         })
       } catch (error) {
         log('entity-resolve-failed', { message: error?.message ?? String(error) })
@@ -4438,7 +4447,8 @@ export function createMemoryService({ ctx, config, log, dir }) {
     entityProfilesForPrompt(text, { limit = 2, factLimit = 6, turnLimit = 3, sessionId, characterId } = {}) {
       const store = service.entities()
       if (!store) return []
-      const scoped = characterIdOf({ characterId, sessionId })
+      const scoped = entityCharacterOf({ sessionId, characterId })
+      if (scoped === null) return []
       return store
         .resolveMentions(text, limit, { characterId: scoped })
         .map((entity) => store.profile(entity.id, { factLimit, turnLimit, characterId: scoped }))

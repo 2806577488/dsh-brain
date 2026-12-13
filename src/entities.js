@@ -602,12 +602,28 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
     return entity
   }
 
-  /** 按名字（或别名）找；找不到返回 null。 */
+  /**
+   * 把命中实体解析为“可写入的 active 实体”：
+   * - active：原样；
+   * - merged：沿 merged_into 落到目标（目标必须 active）；
+   * - archived / 其他：视为不可用（调用方新建或拒绝）。
+   */
+  function resolveUsable(entity, characterId) {
+    if (!entity) return null
+    if (entity.status === 'active') return entity
+    if (entity.status === 'merged' && typeof entity.mergedInto === 'string' && entity.mergedInto.length > 0) {
+      const target = get(entity.mergedInto, { characterId })
+      return target && target.status === 'active' ? target : null
+    }
+    return null
+  }
+
+  /** 按名字（或别名）找；只返回 active（merged 沿 merged_into 解析）。 */
   function findByName(name, options = {}) {
     const characterId = characterIdOf(options)
     const target = normalizeEntityName(name)
     if (target.length === 0) return null
-    const exact = rowToEntity(selectByName.get(String(name ?? '').trim(), characterId))
+    const exact = resolveUsable(rowToEntity(selectByName.get(String(name ?? '').trim(), characterId)), characterId)
     if (exact) return exact
     // v2.3.1：原来只扫 `list(200)`（按 updated_at 排序的最近 200 个），实体一多，
     // 老对象的别名/归一化名字就查不到，会被当成新对象重复建号。实体量级是百级，
@@ -615,13 +631,19 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
     for (const row of selectAllRows.all(characterId)) {
       const entity = rowToEntity(row)
       if (!entity) continue
-      if (normalizeEntityName(entity.name) === target) return entity
-      if (entity.aliases.some((alias) => normalizeEntityName(alias) === target)) return entity
+      if (normalizeEntityName(entity.name) === target) {
+        const usable = resolveUsable(entity, characterId)
+        if (usable) return usable
+      }
+      if (entity.aliases.some((alias) => normalizeEntityName(alias) === target)) {
+        const usable = resolveUsable(entity, characterId)
+        if (usable) return usable
+      }
     }
     // v2.6.0（Phase 2.1）：结构化别名表（同一别名可对应多个实体，这里返回第一个可访问的）。
     for (const row of selectAliasesByNormStmt.all(characterId, normalizeEntityAlias(name))) {
-      const entity = get(row.entity_id, { characterId })
-      if (entity && entity.status !== 'merged' && entity.status !== 'archived') return entity
+      const entity = resolveUsable(get(row.entity_id, { characterId }), characterId)
+      if (entity) return entity
     }
     return null
   }
@@ -640,7 +662,9 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
    */
   function addAlias(entityId, { text, aliasType = 'reference', source = 'rule', confidence = 0.6, characterId } = {}) {
     const scoped = characterIdOf({ characterId })
-    if (!get(entityId, { characterId: scoped })) return null
+    const entity = get(entityId, { characterId: scoped })
+    // v3.3.2（审查 Phase 2 M8）：归档/合并实体不再接收新别名。
+    if (!entity || entity.status !== 'active') return null
     const raw = flatten(text ?? '', 40)
     if (raw.length < 2) return null
     const norm = normalizeEntityAlias(raw)
@@ -650,7 +674,12 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
     const id = shortId('ealias')
     insertAliasStmt.run(id, scoped, String(entityId), raw, norm, type, String(source ?? 'rule'), clampConfidence(confidence), at)
     touch.run(at, String(entityId))
-    return selectAliasesStmt.all(String(entityId)).map(rowToAlias).find((alias) => alias.text === raw) ?? null
+    return (
+      selectAliasesStmt
+        .all(String(entityId))
+        .map(rowToAlias)
+        .find((alias) => normalizeEntityAlias(alias.text) === norm) ?? null
+    )
   }
 
   /**
@@ -658,7 +687,8 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
    */
   function noteKnowledge(entityId, { status = 'known', confidence = 0.6, observedAt, characterId } = {}) {
     const scoped = characterIdOf({ characterId })
-    if (!get(entityId, { characterId: scoped })) return null
+    const entity = get(entityId, { characterId: scoped })
+    if (!entity || entity.status !== 'active') return null
     const at = observedAt ?? now()
     upsertKnowledgeStmt.run(
       scoped,

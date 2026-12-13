@@ -102,6 +102,18 @@ export function rankEntityResolution({
     return { status: 'unresolved', matches: [], focusUsed: focused.length > 0, query, reasons }
   }
 
+  // v3.3.2（审查 Phase 2 M1）：exact 已判 ambiguous 时，焦点/提及不得把它
+  // 升级成 resolved；保留全部候选交给调用方追问。
+  if (exact?.status === 'ambiguous' && matches.length > 1) {
+    return {
+      status: 'ambiguous',
+      matches: matches.slice(0, Math.max(1, Number(limit) || 5)),
+      focusUsed: focused.length > 0,
+      query,
+      reasons: [...reasons, 'ambiguity-locked'],
+    }
+  }
+
   const top = matches[0]
   const second = matches[1]
   let status

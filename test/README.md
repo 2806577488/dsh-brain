@@ -33,11 +33,22 @@ $node = 'C:\Users\Administrator\.dsh\dsh-runtimes\dsh-next-primary-runtime\depen
 & $node test\phase3-4.test.mjs     # 10 项：v3.3.0 Phase 3.4 知识交流/Composer
 & $node test\phase3-5.test.mjs     # 9 项：v3.3.1 H1/H2 安全回归
 & $node test\phase3-6.test.mjs     # 14 项：v3.3.2 M1–M7 / 部分 L 修复回归
+& $node test\phase2-5.test.mjs     # 10 项：v3.3.3 Phase 2 审查修复回归
 & $node test\mood-fix-check.mjs   # 情绪回归探针
 & $node tools\verify-learning.mjs # 召回自学习端到端
 ```
 
 全部跑完都是退出码 0（`e2e.mjs` 在 v2.3.1 修好了收尾的 EPERM）。
+
+## v3.3.3 修复回归（`test/phase2-5.test.mjs`）
+
+- **S1**：未绑定会话的实体写入/读取 fail-closed。
+- **S2**：归档实体不复用；merged 落到目标；归档不可写别名/认知。
+- **M1/M2**：歧义不被焦点升级；「其他患者…」不被焦点接管。
+- **M4**：事务内 Episode 不丢失/不抛嵌套事务错误。
+- **M5**：迁移别名 confidence=0.85，可按别名 matched。
+- **M6/M7/L2**：归档/合并患者不可建病例；encounter 跨病例冲突返回 null；
+  addAlias 冲突返回既有。
 
 ## v3.3.2 修复回归（`test/phase3-6.test.mjs`）
 

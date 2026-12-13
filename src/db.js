@@ -1340,7 +1340,7 @@ function migrateEntityPhase2(db, log) {
   const insertAlias = db.prepare(
     `INSERT OR IGNORE INTO entity_aliases(
        id, character_id, entity_id, alias_text, alias_norm, alias_type, source, confidence, created_at)
-     VALUES(?, ?, ?, ?, ?, 'reference', 'migration', 0.5, ?)`,
+     VALUES(?, ?, ?, ?, ?, 'reference', 'migration', 0.85, ?)`,
   )
   let aliases = 0
   let knowledge = 0

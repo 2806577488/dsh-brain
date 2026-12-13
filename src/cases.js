@@ -87,7 +87,7 @@ export function assessCaseContinuity({
 
 export function createCaseStore({ db, log, now = () => new Date().toISOString() }) {
   const selectOne = db.prepare('SELECT * FROM cases WHERE id = ? AND character_id = ?')
-  const selectPatient = db.prepare('SELECT id, kind FROM entities WHERE id = ? AND character_id = ?')
+  const selectPatient = db.prepare('SELECT id, kind, status FROM entities WHERE id = ? AND character_id = ?')
   const selectOpenByPatient = db.prepare(
     "SELECT * FROM cases WHERE character_id = ? AND patient_entity_id = ? AND status IN ('candidate','open') ORDER BY created_at DESC",
   )
@@ -182,7 +182,7 @@ export function createCaseStore({ db, log, now = () => new Date().toISOString() 
 
   function patientById(patientEntityId, characterId) {
     const row = selectPatient.get(String(patientEntityId), characterId)
-    return row !== undefined && row.kind === 'patient' ? row : null
+    return row !== undefined && row.kind === 'patient' && row.status === 'active' ? row : null
   }
 
   function create({
@@ -284,7 +284,8 @@ export function createCaseStore({ db, log, now = () => new Date().toISOString() 
       typeof sourceTurnId === 'string' && sourceTurnId.trim().length > 0 ? sourceTurnId.trim() : null
     if (turnId !== null) {
       const existing = rowToEncounter(selectEncounterByTurn.get(scope, turnId))
-      if (existing) return existing
+      // v3.3.2（审查 Phase 2 M7）：同一 turn 已被另一病例占用时不得静默复用。
+      if (existing) return existing.caseId === String(caseId) ? existing : null
     }
     const at = now()
     const id = shortId('enc')
@@ -302,7 +303,8 @@ export function createCaseStore({ db, log, now = () => new Date().toISOString() 
       at,
     )
     if (Number(result.changes) === 0 && turnId !== null) {
-      return rowToEncounter(selectEncounterByTurn.get(scope, turnId))
+      const existing = rowToEncounter(selectEncounterByTurn.get(scope, turnId))
+      return existing !== null && existing.caseId === String(caseId) ? existing : null
     }
     log?.('encounter-created', { id, caseId, characterId: scope, sourceTurnId: turnId })
     return rowToEncounter(selectCaseEncounter.get(id, String(caseId), scope))

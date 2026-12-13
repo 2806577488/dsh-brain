@@ -179,7 +179,18 @@ export function createEpisodeStore({ db, log, now = () => new Date().toISOString
     const initialStatus = normalizeStatus(status)
     let created = 0
 
-    db.exec('BEGIN IMMEDIATE')
+    // v3.3.2（审查 Phase 2 M4）：在调用方事务内时不再开新事务；
+    // 否则 SQLite 会抛 "cannot start a transaction within a transaction"。
+    let ownsTx = false
+    try {
+      db.exec('BEGIN IMMEDIATE')
+      ownsTx = true
+    } catch (error) {
+      if (!/within a transaction/i.test(String(error?.message ?? ''))) {
+        log?.('episode-create-failed', { message: error?.message ?? String(error) })
+        return null
+      }
+    }
     try {
       const insert = insertEpisode.run(
         id,
@@ -199,7 +210,7 @@ export function createEpisodeStore({ db, log, now = () => new Date().toISOString
       created = Number(insert.changes) || 0
       if (created === 0) {
         // 并发下可能已被另一个调用插入：返回既有记录。
-        db.exec('COMMIT')
+        if (ownsTx) db.exec('COMMIT')
         return rowToEpisode(selectBySource.get(scope, turnId)) ?? null
       }
       insertEvent.run(shortId('epev'), id, scope, null, initialStatus, 'created', turnId, at)
@@ -218,12 +229,14 @@ export function createEpisodeStore({ db, log, now = () => new Date().toISOString
           at,
         )
       }
-      db.exec('COMMIT')
+      if (ownsTx) db.exec('COMMIT')
     } catch (error) {
-      try {
-        db.exec('ROLLBACK')
-      } catch {
-        /* 回滚失败保留原错误 */
+      if (ownsTx) {
+        try {
+          db.exec('ROLLBACK')
+        } catch {
+          /* 回滚失败保留原错误 */
+        }
       }
       log?.('episode-create-failed', { message: error?.message ?? String(error) })
       return null
@@ -301,7 +314,16 @@ export function createEpisodeStore({ db, log, now = () => new Date().toISOString
       return { ok: false, reason: 'invalid-transition', from: episode.status, to: target }
     }
     const at = now()
-    db.exec('BEGIN IMMEDIATE')
+    let ownsTx = false
+    try {
+      db.exec('BEGIN IMMEDIATE')
+      ownsTx = true
+    } catch (error) {
+      if (!/within a transaction/i.test(String(error?.message ?? ''))) {
+        log?.('episode-status-failed', { message: error?.message ?? String(error) })
+        return { ok: false, reason: 'write-failed' }
+      }
+    }
     try {
       updateStatusStmt.run(target, at, String(episodeId), scope)
       insertEvent.run(
@@ -314,12 +336,14 @@ export function createEpisodeStore({ db, log, now = () => new Date().toISOString
         typeof sourceTurnId === 'string' && sourceTurnId.length > 0 ? sourceTurnId : null,
         at,
       )
-      db.exec('COMMIT')
+      if (ownsTx) db.exec('COMMIT')
     } catch (error) {
-      try {
-        db.exec('ROLLBACK')
-      } catch {
-        /* ignore */
+      if (ownsTx) {
+        try {
+          db.exec('ROLLBACK')
+        } catch {
+          /* ignore */
+        }
       }
       log?.('episode-status-failed', { message: error?.message ?? String(error) })
       return { ok: false, reason: 'write-failed' }
