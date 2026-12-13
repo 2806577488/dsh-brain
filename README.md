@@ -15,6 +15,20 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v3.3.2：Phase 3 审查剩余项修复（M1–M7 / 部分 L）
+
+> 来源：`_review/phase3-review.md`。
+
+- **M1** 重复撤销不再重复 challenge/降置信度；
+- **M2** Composer 过滤懒过期 shared，`sharedKnowledgeList(status:'expired')` 可查；
+- **M3** belief / relationship 主状态与历史同事务；
+- **M4** 重新评估合并证据，不覆盖原 refs；
+- **M5** belief 共享来源校验（归属/active/grant），observation 不再接受 shared 来源；
+- **M6** 非法 `expiresAt` 拒绝创建，过期 pending 不能激活；
+- **M7** reset 清理 `shared_knowledge_assessments`；
+- L1/L3/L4/L6/L7：评估部分更新、撤销后交付、初始 status、观察引用、superseded 状态。
+- **测试**：`test/phase3-6.test.mjs`（14 项）；全量入口增至 27 个。
+
 ## v3.3.1：Phase 3 安全修复 H1/H2
 
 > 来源：独立审查 `_review/phase3-review.md`；说明：

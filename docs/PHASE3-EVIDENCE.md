@@ -1,7 +1,7 @@
 # Phase 3 交付证据
 
-**当前阶段：** Phase 3 完成（3.1 认知 / 3.2 人格关系 / 3.3 授权共享 / 3.4 知识交流）+ 3.3.1 安全修复
-**代码版本：** v3.3.1（schema 14 增量）
+**当前阶段：** Phase 3 完成（3.1 认知 / 3.2 人格关系 / 3.3 授权共享 / 3.4 知识交流）+ 安全修复
+**代码版本：** v3.3.2（schema 14 增量）
 **设计：** [DESIGN-phase3-cognition.md](DESIGN-phase3-cognition.md) / [DESIGN-phase3-evolution.md](DESIGN-phase3-evolution.md) / [DESIGN-phase3-sharing.md](DESIGN-phase3-sharing.md) / [DESIGN-phase3-exchange.md](DESIGN-phase3-exchange.md)
 **迁移：** [MIGRATION-phase3-1.md](MIGRATION-phase3-1.md) / [MIGRATION-phase3-2.md](MIGRATION-phase3-2.md) / [MIGRATION-phase3-3.md](MIGRATION-phase3-3.md) / [MIGRATION-phase3-4.md](MIGRATION-phase3-4.md)
 **安全修复：** [SECURITY-phase3-hardening.md](SECURITY-phase3-hardening.md)
@@ -84,9 +84,26 @@
 
 ---
 
+## 1.9 审查剩余项修复（v3.3.2，M1–M7 / 部分 L）
+
+| 问题 | 修复 |
+|---|---|
+| M1 重复撤销重复 challenge | 幂等跳过已 challenged 观点；只在 revoked 状态变化时触发 |
+| M2 Composer 懒过期 / expired 列表 | 动态状态过滤；Composer 跳过非 active |
+| M3 主状态与历史不同事务 | memory 层 `runTransaction` 包裹 belief/relationship 写路径 |
+| M4 证据被覆盖 | `applyBeliefChange` 合并去重旧证据 |
+| M5 共享来源伪造 | belief 校验 shared 归属/active/grant；observation 移除 shared 来源 |
+| M6 非法 expiresAt / 过期 pending | 创建校验时间；激活时过期拒绝并标 expired |
+| M7 reset 漏 assessments | reset 补删评估表 |
+| L1/L3/L4/L6/L7 | 评估部分更新、撤销后交付、初始 status、观察引用、superseded 状态 |
+
+测试：`test/phase3-6.test.mjs` 14 项；输出 [evidence/phase3-6.txt](evidence/phase3-6.txt)。
+
+---
+
 ## 2. 测试
 
-### 全量（26 个入口，串行）
+### 全量（27 个入口，串行）
 
 ```text
 PASS test\access-auto.test.mjs
@@ -97,14 +114,15 @@ PASS test\phase3-2.test.mjs
 PASS test\phase3-3.test.mjs
 PASS test\phase3-4.test.mjs
 PASS test\phase3-5.test.mjs
+PASS test\phase3-6.test.mjs
 PASS test\role.test.mjs
 PASS test\scope.test.mjs
 PASS test\smoke.mjs
 PASS test\e2e.mjs
-TOTAL=26 FAIL=0
+TOTAL=27 FAIL=0
 ```
 
-完整列表：[evidence/full-suite-phase3-5.txt](evidence/full-suite-phase3-5.txt)。
+完整列表：[evidence/full-suite-phase3-6.txt](evidence/full-suite-phase3-6.txt)。
 
 ### Phase 3.1（11 项）
 
@@ -200,6 +218,28 @@ ok 9  - H1/H2 不回归：未绑定会话仍拒绝，跨角色不可见
 
 完整输出：[evidence/phase3-5.txt](evidence/phase3-5.txt)。
 
+### Phase 3.6 修复回归（14 项）
+
+```text
+ok 1  - M1：重复撤销 grant 只 challenge 一次，不重复降置信度
+ok 2  - M4：重新评估合并证据，不覆盖原有 refs
+ok 3  - M5：伪造共享来源被拒绝（他人 shared / 不存在的 id）
+ok 4  - M5：observation 不再允许 shared_knowledge 来源
+ok 5  - M3：belief 主状态与变化历史同事务（历史写入失败则整体回滚）
+ok 6  - M3：关系主状态与历史同事务
+ok 7  - M2：懒过期 shared 可按 expired 查到，Composer 不注入
+ok 8  - M6：非法 expiresAt 拒绝创建；过期 pending 不能激活
+ok 9  - L4：非法初始 status 拒绝
+ok 10 - L1：评估部分更新保留旧 confidence/note
+ok 11 - L3：已撤销 shared 再次交付返回 null
+ok 12 - L6：观察引用不存在的实体/Episode 被拒绝
+ok 13 - L7：superseded 状态不能由 update 直接进入或复活
+ok 14 - M7：reset 清理共享评估表
+全部通过：14 项
+```
+
+完整输出：[evidence/phase3-6.txt](evidence/phase3-6.txt)。
+
 ---
 
 ## 3. 迁移实测（旧 v2.9.0 库）
@@ -294,12 +334,16 @@ Phase 3 的四个子阶段已全部交付：
 未实现（按文档明确排除）：多智能体自主协作、无限制自动共享、人格完全自主重写、
 无限制后台认知循环、外部知识图谱。
 
-### 3.3.1 安全修复范围
+### 3.3.x 安全修复范围
 
-已修复审查报告 H1/H2；尚未修复（另行排期）：
+已修复：
 
-- Phase 3 M1–M7（重复撤销、Composer 懒过期、事务覆盖、证据覆盖、来源伪造、
-  非法 expiresAt、reset 漏表）；
-- Phase 2 S1/S2 与 M1/M4（见 `_review/phase2-review.md`）。
+- v3.3.1：审查 H1/H2（Boundary 伪造、撤销后读取 shared）；
+- v3.3.2：审查 Phase 3 M1–M7 与 L1/L3/L4/L6/L7。
 
-在 P0 修复完成前，不建议把 Phase 2/3 的“边界与授权”宣称当作最终安全结论。
+仍未修复（另行排期）：
+
+- Phase 2 S1（未绑定会话实体回退 `self`）、S2（findByName 不过滤 archived/merged）、
+  M1/M4 等，见 `_review/phase2-review.md`。
+
+在 Phase 2 S1/S2 修复前，不建议把 Phase 2 的“实体边界”宣称当作最终安全结论。

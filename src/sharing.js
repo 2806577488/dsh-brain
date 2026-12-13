@@ -211,7 +211,15 @@ export function createSharingStore({ db, log, now = () => new Date().toISOString
     const cleanResourceId =
       typeof resourceId === 'string' && resourceId.trim().length > 0 ? resourceId.trim() : null
     if (scope !== 'curated_summary' && cleanResourceId === null) return null
-    const initialStatus = status === 'pending' ? 'pending' : 'active'
+    const initialStatus =
+      status === 'pending' ? 'pending' : status === 'active' || status === undefined ? 'active' : null
+    if (initialStatus === null) return null
+    // v3.3.2（审查 M6）：非法 expiresAt 不得创建“永不过期”的授权。
+    let cleanExpiresAt = null
+    if (typeof expiresAt === 'string' && expiresAt.trim().length > 0) {
+      if (!Number.isFinite(Date.parse(expiresAt.trim()))) return null
+      cleanExpiresAt = expiresAt.trim()
+    }
     const id = shortId('grant')
     try {
       insertGrant.run(
@@ -225,7 +233,7 @@ export function createSharingStore({ db, log, now = () => new Date().toISOString
         initialStatus,
         typeof grantedBy === 'string' && grantedBy.length > 0 ? grantedBy : owner,
         now(),
-        typeof expiresAt === 'string' && expiresAt.length > 0 ? expiresAt : null,
+        cleanExpiresAt,
         null,
         JSON.stringify(metadata),
       )
@@ -250,6 +258,11 @@ export function createSharingStore({ db, log, now = () => new Date().toISOString
     if (!grant) return null
     if (String(actorCharacterId ?? '') !== grant.ownerCharacterId) return null
     if (grant.status !== 'pending') return grant.status === 'active' ? grant : null
+    if (grant.expiresAt !== null && Number.isFinite(Date.parse(grant.expiresAt)) && Date.now() > Date.parse(grant.expiresAt)) {
+      updateGrantStatus.run('expired', null, grant.id)
+      log?.('access-grant-expired', { id: grant.id })
+      return null
+    }
     updateGrantStatus.run('active', null, grant.id)
     log?.('access-grant-activated', { id: grant.id })
     return getGrant(grant.id)
@@ -339,7 +352,8 @@ export function createSharingStore({ db, log, now = () => new Date().toISOString
       const existing = rowToShared(
         findSharedByResource.get(grant.id, grant.resourceType, grant.resourceId),
       )
-      if (existing) return existing
+      // v3.3.2（审查 L3）：已撤销的共享知识不能当作“交付成功”返回。
+      if (existing) return existing.status === 'active' ? existing : null
     }
     const id = shortId('shared')
     try {
@@ -352,12 +366,12 @@ export function createSharingStore({ db, log, now = () => new Date().toISOString
         grant.id,
         text.slice(0, 2000),
         JSON.stringify({
+          ...provenance,
           sourceCharacterId: grant.ownerCharacterId,
           sourceResourceType: grant.resourceType,
           sourceResourceId: grant.resourceId,
           scope: grant.scope,
           permission: grant.permission,
-          ...provenance,
         }),
         now(),
         clamp01(confidence, 0.5),
@@ -385,10 +399,12 @@ export function createSharingStore({ db, log, now = () => new Date().toISOString
     const scope = String(recipientCharacterId ?? '').trim()
     if (scope.length === 0) return []
     const filter = typeof status === 'string' && ['active', 'revoked', 'expired'].includes(status) ? status : 'all'
-    return selectSharedForRecipient
-      .all(scope, filter, filter, Math.max(1, Number(limit) || 50))
-      .map(rowToShared)
-      .filter(Boolean)
+    const max = Math.max(1, Number(limit) || 50)
+    // v3.3.2（审查 M2）：status 用 rowToShared 的动态结果过滤，
+    // 否则懒过期（DB active + expires_at 过期）无法按 expired 查到。
+    const rows = selectSharedForRecipient.all(scope, 'all', 'all', Math.max(max * 4, max))
+    const mapped = rows.map(rowToShared).filter(Boolean)
+    return (filter === 'all' ? mapped : mapped.filter((item) => item.status === filter)).slice(0, max)
   }
 
   function rowToAssessment(row) {
@@ -413,7 +429,7 @@ export function createSharingStore({ db, log, now = () => new Date().toISOString
     sharedKnowledgeId,
     recipientCharacterId,
     assessment,
-    confidence = 0.5,
+    confidence,
     note,
   } = {}) {
     const shared = getSharedKnowledge(sharedKnowledgeId)
@@ -421,14 +437,24 @@ export function createSharingStore({ db, log, now = () => new Date().toISOString
     if (String(recipientCharacterId ?? '') !== shared.recipientCharacterId) return null
     if (shared.status !== 'active') return null
     if (!SHARED_ASSESSMENTS.includes(assessment)) return null
+    // v3.3.2（审查 L1）：部分更新时保留旧的置信度/备注，不静默清空。
+    const existing = rowToAssessment(selectAssessment.get(shared.recipientCharacterId, shared.id))
+    const nextConfidence =
+      confidence === undefined ? (existing?.confidence ?? 0.5) : clamp01(confidence, existing?.confidence ?? 0.5)
+    const nextNote =
+      note === undefined
+        ? (existing?.note ?? null)
+        : typeof note === 'string' && note.length > 0
+          ? note.slice(0, 400)
+          : null
     const at = now()
     upsertAssessment.run(
       shortId('assess'),
       shared.id,
       shared.recipientCharacterId,
       assessment,
-      clamp01(confidence, 0.5),
-      typeof note === 'string' && note.length > 0 ? note.slice(0, 400) : null,
+      nextConfidence,
+      nextNote,
       at,
       at,
     )

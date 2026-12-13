@@ -1,5 +1,20 @@
 # 变更记录
 
+## v3.3.2 — Phase 3 审查剩余项修复（M1–M7 / L1/L3/L4/L6/L7）
+
+> 来源：`_review/phase3-review.md`；说明：`docs/SECURITY-phase3-hardening.md`。
+
+- M1：重复撤销幂等，不重复 challenge/降置信度。
+- M2：Composer 过滤懒过期 shared；`sharedKnowledgeList` 按动态状态过滤。
+- M3：belief / relationship 主状态与历史同事务（`runTransaction`）。
+- M4：重新评估合并旧 evidence_refs。
+- M5：belief 共享来源校验（归属/active/grant）；observation 移除 shared_knowledge 来源。
+- M6：非法 expiresAt 拒绝创建；过期 pending 不能激活。
+- M7：reset 补删 `shared_knowledge_assessments`。
+- L1/L3/L4/L6/L7：评估部分更新、撤销后交付、初始 status、观察引用、superseded 状态。
+- 测试：`test/phase3-6.test.mjs` 14 项；全量入口 26 → 27，全部通过。
+- 未修：Phase 2 S1/S2/M1/M4 等，另行排期。
+
 ## v3.3.1 — 安全修复：H1 Boundary 伪造 / H2 撤销后读取
 
 > 来源：`_review/phase3-review.md`；说明：`docs/SECURITY-phase3-hardening.md`。

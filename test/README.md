@@ -32,11 +32,21 @@ $node = 'C:\Users\Administrator\.dsh\dsh-runtimes\dsh-next-primary-runtime\depen
 & $node test\phase3-3.test.mjs     # 13 项：v3.2.0 Phase 3.3 跨角色授权/共享
 & $node test\phase3-4.test.mjs     # 10 项：v3.3.0 Phase 3.4 知识交流/Composer
 & $node test\phase3-5.test.mjs     # 9 项：v3.3.1 H1/H2 安全回归
+& $node test\phase3-6.test.mjs     # 14 项：v3.3.2 M1–M7 / 部分 L 修复回归
 & $node test\mood-fix-check.mjs   # 情绪回归探针
 & $node tools\verify-learning.mjs # 召回自学习端到端
 ```
 
 全部跑完都是退出码 0（`e2e.mjs` 在 v2.3.1 修好了收尾的 EPERM）。
+
+## v3.3.2 修复回归（`test/phase3-6.test.mjs`）
+
+- **M1**：重复撤销只 challenge 一次；**M4**：证据合并不覆盖。
+- **M3**：belief / relationship 历史写入失败时整体回滚。
+- **M2/M6**：懒过期 shared 可查且不注入；非法 `expiresAt` 拒绝；过期 pending 不能激活。
+- **M5**：伪造 shared 来源被拒绝；observation 不再接受 shared 来源。
+- **L1/L3/L4/L6/L7**：评估部分更新、撤销后交付 null、初始 status、观察引用、superseded 状态。
+- **M7**：reset 清理评估表。
 
 ## v3.3.1 安全回归（`test/phase3-5.test.mjs`）
 

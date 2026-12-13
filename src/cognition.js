@@ -11,7 +11,9 @@
 import { shortId } from './store.js'
 
 export const OBSERVATION_TYPES = Object.freeze(['fact', 'behavior', 'outcome', 'inference', 'observation'])
-export const OBSERVATION_SOURCES = Object.freeze(['user_said', 'model_inference', 'shared_knowledge', 'system'])
+// v3.3.2（审查 M5/L13）：共享内容不得写成接收角色的观察（亲历）；
+// 共享知识只能通过 shared_knowledge → belief（source_type=shared_knowledge）进入认知。
+export const OBSERVATION_SOURCES = Object.freeze(['user_said', 'model_inference', 'system'])
 export const BELIEF_STATUSES = Object.freeze(['active', 'challenged', 'revised', 'superseded'])
 export const BELIEF_SOURCES = Object.freeze(['self_inference', 'self_observation', 'shared_knowledge', 'user_stated'])
 
@@ -396,7 +398,8 @@ export function createCognitionStore({ db, log, now = () => new Date().toISOStri
     { confidence, status, evidenceRefs, reason, changeType, sourceTurnId, at },
   ) {
     const scope = belief.characterId
-    const refs = parseRefs(evidenceRefs ?? belief.evidenceRefs)
+    // v3.3.2（审查 M4）：新证据合并而不是覆盖，保留原证据链。
+    const refs = [...new Set([...(belief.evidenceRefs ?? []), ...parseRefs(evidenceRefs)])]
     updateBeliefStmt.run(
       clamp01(confidence, belief.confidence),
       BELIEF_STATUSES.includes(status) ? status : belief.status,
@@ -434,6 +437,8 @@ export function createCognitionStore({ db, log, now = () => new Date().toISOStri
     if (scope.length === 0) return null
     const belief = rowToBelief(selectBelief.get(String(beliefId), scope))
     if (!belief) return null
+    // v3.3.2（审查 L7）：superseded 只能由 supersedeBelief() 进入/离开。
+    if (belief.status === 'superseded' || status === 'superseded') return null
     const targetStatus = BELIEF_STATUSES.includes(status) ? status : belief.status
     const targetConfidence = confidence === undefined ? belief.confidence : clamp01(confidence, belief.confidence)
     if (targetStatus === belief.status && targetConfidence === belief.confidence) return belief
@@ -455,6 +460,7 @@ export function createCognitionStore({ db, log, now = () => new Date().toISOStri
     if (scope.length === 0) return null
     const belief = rowToBelief(selectBelief.get(String(beliefId), scope))
     if (!belief) return null
+    if (belief.status === 'superseded') return null
     return applyBeliefChange(belief, {
       confidence: Math.max(0.05, belief.confidence - 0.2),
       status: 'challenged',
@@ -491,10 +497,12 @@ export function createCognitionStore({ db, log, now = () => new Date().toISOStri
     const scope = String(characterId ?? '').trim()
     if (scope.length === 0) return null
     const profile = getProfile(scope)
-    const observations = listObservations(scope, { entityId, episodeId, limit })
+    const entityKey = typeof entityId === 'string' && entityId.trim().length > 0 ? entityId.trim() : undefined
+    const episodeKey = typeof episodeId === 'string' && episodeId.trim().length > 0 ? episodeId.trim() : undefined
+    const observations = listObservations(scope, { entityId: entityKey, episodeId: episodeKey, limit })
     const beliefs = listBeliefs(scope, {
-      subjectType: entityId !== undefined ? 'entity' : 'user',
-      subjectId: entityId ?? '',
+      subjectType: entityKey !== undefined ? 'entity' : 'user',
+      subjectId: entityKey ?? '',
       limit,
     })
     return {

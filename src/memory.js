@@ -23,6 +23,7 @@ import {
   FACT_SCOPE_KINDS,
   getMetaValue,
   normalizeForDb,
+  runTransaction,
   SCHEMA_VERSION,
   seedRecallFeatures,
   setMeta,
@@ -939,6 +940,11 @@ export function createMemoryService({ ctx, config, log, dir }) {
     return identityPolicyNow() === 'self-fallback' ? DEFAULT_CHARACTER_ID : null
   }
 
+  /** v3.3.2（审查 M3）：主状态 + 历史写入使用同一事务（嵌套安全）。 */
+  function inTransaction(fn) {
+    return handle === undefined ? fn() : runTransaction(handle, fn)
+  }
+
   /** Phase 2.2：结构化 Episode 仓库（懒创建，共用同一连接）。 */
   function episodeStore() {
     if (handle === undefined) return null
@@ -1050,6 +1056,8 @@ export function createMemoryService({ ctx, config, log, dir }) {
     const changed = []
     for (const belief of beliefs) {
       if (belief.status === 'superseded') continue
+      // v3.3.2（审查 M1）：重复撤销/重试不应重复 challenge。
+      if (belief.status === 'challenged' && belief.evidenceRefs.includes(shared.id)) continue
       const updated = cognition.challengeBelief(belief.id, {
         characterId: shared.recipientCharacterId,
         evidenceRefs: [shared.id],
@@ -3384,6 +3392,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
       // v3.2.0（Phase 3.3）：跨角色授权与共享知识也属于记忆域。
       handle.db.exec('DELETE FROM memory_access_grants')
       handle.db.exec('DELETE FROM shared_knowledge')
+      handle.db.exec('DELETE FROM shared_knowledge_assessments')
       handle.db.exec('DELETE FROM characters')
       handle.db.exec('DELETE FROM character_versions')
       handle.db.exec('DELETE FROM memory_archives')
@@ -3977,7 +3986,15 @@ export function createMemoryService({ ctx, config, log, dir }) {
       const store = cognitionStore()
       if (!store) return null
       const characterId = entityCharacterOf(options)
-      return characterId === null ? null : store.createObservation({ ...input, characterId })
+      if (characterId === null) return null
+      // v3.3.2（审查 L6）：引用必须属于当前角色，避免挂到不存在的实体/Episode。
+      if (typeof input.entityId === 'string' && input.entityId.length > 0) {
+        if (service.entities()?.get(input.entityId, { characterId }) === null) return null
+      }
+      if (typeof input.episodeId === 'string' && input.episodeId.length > 0) {
+        if (episodeStore()?.get(input.episodeId, { characterId }) === null) return null
+      }
+      return store.createObservation({ ...input, characterId })
     },
     observationList(options = {}) {
       const store = cognitionStore()
@@ -3997,7 +4014,29 @@ export function createMemoryService({ ctx, config, log, dir }) {
       const store = cognitionStore()
       if (!store) return null
       const characterId = entityCharacterOf(options)
-      return characterId === null ? null : store.createBelief({ ...input, characterId })
+      if (characterId === null) return null
+      // v3.3.2（审查 M5）：共享来源必须指向当前接收者自己的 active shared，
+      // 且 grant 仍有效；不能伪造他人 shared id 或来源标签。
+      const sharedId =
+        typeof input.sharedKnowledgeId === 'string' && input.sharedKnowledgeId.length > 0
+          ? input.sharedKnowledgeId
+          : null
+      if (input.sourceType === 'shared_knowledge' || sharedId !== null) {
+        const sharing = sharingStore()
+        if (sharing === null || sharedId === null) return null
+        const shared = sharing.getSharedKnowledge(sharedId)
+        if (shared === null || shared.recipientCharacterId !== characterId || shared.status !== 'active') {
+          return null
+        }
+        const check = sharing.validateGrant({
+          grantId: shared.grantId,
+          recipientCharacterId: characterId,
+          resourceType: shared.sourceResourceType,
+          resourceId: shared.sourceResourceId ?? undefined,
+        })
+        if (!check.active) return null
+      }
+      return inTransaction(() => store.createBelief({ ...input, characterId }))
     },
     beliefList(options = {}) {
       const store = cognitionStore()
@@ -4009,19 +4048,25 @@ export function createMemoryService({ ctx, config, log, dir }) {
       const store = cognitionStore()
       if (!store) return null
       const characterId = entityCharacterOf(options)
-      return characterId === null ? null : store.updateBelief(beliefId, { ...patch, characterId })
+      return characterId === null
+        ? null
+        : inTransaction(() => store.updateBelief(beliefId, { ...patch, characterId }))
     },
     beliefChallenge(beliefId, options = {}) {
       const store = cognitionStore()
       if (!store) return null
       const characterId = entityCharacterOf(options)
-      return characterId === null ? null : store.challengeBelief(beliefId, { ...options, characterId })
+      return characterId === null
+        ? null
+        : inTransaction(() => store.challengeBelief(beliefId, { ...options, characterId }))
     },
     beliefSupersede(oldId, newId, options = {}) {
       const store = cognitionStore()
       if (!store) return null
       const characterId = entityCharacterOf(options)
-      return characterId === null ? null : store.supersedeBelief(oldId, newId, { ...options, characterId })
+      return characterId === null
+        ? null
+        : inTransaction(() => store.supersedeBelief(oldId, newId, { ...options, characterId }))
     },
     beliefHistory(beliefId, options = {}) {
       const store = cognitionStore()
@@ -4091,7 +4136,9 @@ export function createMemoryService({ ctx, config, log, dir }) {
       const store = evolutionStore()
       if (!store) return null
       const characterId = entityCharacterOf(options)
-      return characterId === null ? null : store.upsertRelationship({ ...input, characterId })
+      return characterId === null
+        ? null
+        : inTransaction(() => store.upsertRelationship({ ...input, characterId }))
     },
     relationshipGet(options = {}) {
       const store = evolutionStore()
@@ -4163,8 +4210,9 @@ export function createMemoryService({ ctx, config, log, dir }) {
       if (!store) return null
       const characterId = entityCharacterOf(options)
       if (characterId === null) return null
+      const before = store.getGrant(grantId)
       const revoked = store.revokeGrant(grantId, { actorCharacterId: characterId, reason: options.reason })
-      if (revoked !== null) {
+      if (revoked !== null && before !== null && before.status !== 'revoked') {
         for (const shared of store.sharedByGrant(revoked.id)) {
           if (shared.status === 'revoked') reevaluateSharedBeliefs(shared, 'grant-revoked')
         }
@@ -4225,11 +4273,14 @@ export function createMemoryService({ ctx, config, log, dir }) {
       if (!store) return null
       const recipient = entityCharacterOf(options)
       if (recipient === null) return null
+      const before = store.getSharedKnowledge(sharedKnowledgeId)
       const revoked = store.revokeSharedKnowledge(sharedKnowledgeId, {
         actorCharacterId: recipient,
         reason: options.reason,
       })
-      if (revoked !== null) reevaluateSharedBeliefs(revoked, 'shared-revoked')
+      if (revoked !== null && before !== null && before.status !== 'revoked') {
+        reevaluateSharedBeliefs(revoked, 'shared-revoked')
+      }
       return revoked
     },
     /**
@@ -4258,18 +4309,20 @@ export function createMemoryService({ ctx, config, log, dir }) {
       if (recipient === null) return null
       const shared = store.getSharedKnowledge(sharedKnowledgeId)
       if (shared === null || shared.recipientCharacterId !== recipient || shared.status !== 'active') return null
-      return cognition.createBelief({
-        characterId: recipient,
-        subjectType: input.subjectType ?? 'shared_knowledge',
-        subjectId: input.subjectId ?? shared.id,
-        proposition:
-          input.proposition ??
-          `来自 ${shared.sourceCharacterId} 的共享知识：${shared.content}`,
-        confidence: input.confidence ?? shared.confidence,
-        evidenceRefs: [shared.id],
-        sourceType: 'shared_knowledge',
-        sharedKnowledgeId: shared.id,
-      })
+      return inTransaction(() =>
+        cognition.createBelief({
+          characterId: recipient,
+          subjectType: input.subjectType ?? 'shared_knowledge',
+          subjectId: input.subjectId ?? shared.id,
+          proposition:
+            input.proposition ??
+            `来自 ${shared.sourceCharacterId} 的共享知识：${shared.content}`,
+          confidence: input.confidence ?? shared.confidence,
+          evidenceRefs: [shared.id],
+          sourceType: 'shared_knowledge',
+          sharedKnowledgeId: shared.id,
+        }),
+      )
     },
     sharedKnowledgeReevaluate(sharedKnowledgeId, options = {}) {
       const store = sharingStore()

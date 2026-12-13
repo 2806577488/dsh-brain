@@ -80,3 +80,25 @@
 - Phase 2 S1/S2、M1/M4 等。
 
 这些不在本次 H1/H2 范围内，按审查报告优先级另行处理。
+
+---
+
+## v3.3.2：Phase 3 M1–M7 / 低危项修复
+
+| 编号 | 问题 | 修复 |
+|---|---|---|
+| M1 | 重复撤销重复 challenge | `reevaluateSharedBeliefs` 跳过已 challenged 且 refs 含 shared 的观点；memory 仅在 shared 由非 revoked 变为 revoked 时触发 |
+| M2 | Composer 懒过期 / expired 列表查不到 | `listSharedKnowledge` 按 `rowToShared` 的动态状态过滤；Composer 跳过非 active |
+| M3 | belief/relationship 主状态与历史不同事务 | memory 层用 `runTransaction` 包裹 belief 创建/更新/挑战/替代、关系 upsert |
+| M4 | 重新评估覆盖 evidence_refs | `applyBeliefChange` 合并去重旧证据 |
+| M5 | 共享来源可伪造 / observation 可标 shared | `beliefCreate` 校验 shared 属于当前接收者、active、grant 有效；`OBSERVATION_SOURCES` 删除 shared_knowledge |
+| M6 | 非法 expiresAt 永不过期 / 过期 pending 可激活 | `createGrant` 校验可解析时间；`activateGrant` 过期即标 expired 并拒绝 |
+| M7 | reset 漏删 assessments | reset 事务补 `DELETE FROM shared_knowledge_assessments` |
+| L1 | 评估部分更新清空旧值 | 未传 confidence/note 时保留旧值 |
+| L3 | 已撤销 shared 再交付返回非 null | 既有记录非 active 时返回 null |
+| L4 | 非法初始 status 归一 active | 只接受 pending/active |
+| L6 | observation 可挂不存在的实体/Episode | 写入前校验归属 |
+| L7 | update 可直接进入/复活 superseded | superseded 只能经 `supersedeBelief`；不可复活 |
+
+新增测试：`test/phase3-6.test.mjs`（14 项）；全量 27 个入口通过。
+仍未修复：Phase 2 S1/S2/M1/M4 等（见 `_review/phase2-review.md`）。

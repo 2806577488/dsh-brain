@@ -1,0 +1,15 @@
+﻿ok 1 - M1：重复撤销 grant 只 challenge 一次，不重复降置信度
+ok 2 - M4：重新评估合并证据，不覆盖原有 refs
+ok 3 - M5：伪造共享来源被拒绝（他人 shared / 不存在的 id）
+ok 4 - M5：observation 不再允许 shared_knowledge 来源
+ok 5 - M3：belief 主状态与变化历史同事务（历史写入失败则整体回滚）
+ok 6 - M3：关系主状态与历史同事务
+ok 7 - M2：懒过期 shared 可按 expired 查到，Composer 不注入
+ok 8 - M6：非法 expiresAt 拒绝创建；过期 pending 不能激活
+ok 9 - L4：非法初始 status 拒绝
+ok 10 - L1：评估部分更新保留旧 confidence/note
+ok 11 - L3：已撤销 shared 再次交付返回 null
+ok 12 - L6：观察引用不存在的实体/Episode 被拒绝
+ok 13 - L7：superseded 状态不能由 update 直接进入或复活
+ok 14 - M7：reset 清理共享评估表
+全部通过：14 项
