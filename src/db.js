@@ -32,6 +32,18 @@ import { readJsonFile, stampNow } from './store.js'
  */
 export const SCHEMA_VERSION = 14
 
+/**
+ * v2.6.0（Phase 2.1）：实体别名归一化（只做文本层面，不做语义合并）。
+ * 与 `entities.js` 共用同一规则，保证迁移导入与运行时查询能对上。
+ */
+export function normalizeEntityAlias(value) {
+  return String(value ?? '')
+    .toLowerCase()
+    .replace(/[\s\u3000]+/gu, '')
+    .replace(/[，,。.、;；:：!！?？"'“”‘’()（）[\]【】]/gu, '')
+    .trim()
+}
+
 /** 召回学习：全局特征权重的初始行（v2.1.0）。 */
 export const RECALL_FEATURES = Object.freeze(['relevance', 'salience', 'recency', 'topic', 'affection'])
 
@@ -301,6 +313,8 @@ const SCHEMA_SQL = [
      source TEXT NOT NULL DEFAULT 'rule',
      session_id TEXT,
      character_id TEXT NOT NULL,
+     status TEXT NOT NULL DEFAULT 'active',
+     merged_into TEXT,
      created_at TEXT NOT NULL,
      updated_at TEXT
    )`,
@@ -322,6 +336,36 @@ const SCHEMA_SQL = [
      at TEXT,
      session_id TEXT,
      PRIMARY KEY(entity_id, turn_id)
+   )`,
+  // v2.6.0（Phase 2.1）：实体别名表。
+  // 同一别名文本可以对应多个实体（不同角色、不同实体），因此**不做 alias_text 全局唯一**；
+  // 唯一性只限定在「同角色 + 同实体 + 同归一化别名」。别名匹配必须再结合实体类型、
+  // 当前角色认知与上下文，不能仅凭字符串相同就合并。
+  `CREATE TABLE IF NOT EXISTS entity_aliases (
+     id TEXT PRIMARY KEY,
+     character_id TEXT NOT NULL,
+     entity_id TEXT NOT NULL,
+     alias_text TEXT NOT NULL,
+     alias_norm TEXT NOT NULL,
+     alias_type TEXT NOT NULL DEFAULT 'reference',
+     source TEXT NOT NULL DEFAULT 'rule',
+     confidence REAL NOT NULL DEFAULT 0.6,
+     created_at TEXT NOT NULL,
+     UNIQUE(character_id, entity_id, alias_norm)
+   )`,
+  // v2.6.0（Phase 2.1）：角色对实体的认知状态。
+  // 这不是实体的共享属性，而是"这个角色知道/怀疑/归档了这个实体"的私有记录；
+  // private_summary 只能由该角色读取。Phase 2 不实现跨角色授权。
+  `CREATE TABLE IF NOT EXISTS character_entity_knowledge (
+     character_id TEXT NOT NULL,
+     entity_id TEXT NOT NULL,
+     knowledge_status TEXT NOT NULL DEFAULT 'candidate',
+     first_observed_at TEXT,
+     last_observed_at TEXT,
+     confidence REAL NOT NULL DEFAULT 0.5,
+     private_summary TEXT NOT NULL DEFAULT '',
+     updated_at TEXT NOT NULL,
+     PRIMARY KEY(character_id, entity_id)
    )`,
   // v2.3.0：表意识槽位（"眼下在说谁"）。
   //
@@ -431,6 +475,10 @@ const INDEX_SQL = [
   'CREATE INDEX IF NOT EXISTS idx_memory_facts_character ON memory_facts(character_id, side)',
   'CREATE INDEX IF NOT EXISTS idx_memory_episodes_character ON memory_episodes(character_id, at)',
   'CREATE INDEX IF NOT EXISTS idx_entities_character ON entities(character_id, kind)',
+  // v2.6.0（Phase 2.1）：别名按角色+归一化文本查；认知按角色+状态查。
+  'CREATE INDEX IF NOT EXISTS idx_entity_aliases_lookup ON entity_aliases(character_id, alias_norm)',
+  'CREATE INDEX IF NOT EXISTS idx_entity_aliases_entity ON entity_aliases(entity_id)',
+  'CREATE INDEX IF NOT EXISTS idx_entity_knowledge_status ON character_entity_knowledge(character_id, knowledge_status)',
   // v2.3.6（P0.6）：护栏日志按时间/会话回放。
   'CREATE INDEX IF NOT EXISTS idx_guardrail_log_at ON guardrail_log(at DESC)',
   'CREATE INDEX IF NOT EXISTS idx_guardrail_log_session ON guardrail_log(session_id, at DESC)',
@@ -492,6 +540,9 @@ function ensureSchema(db, meta) {
   ensureColumn(db, 'memory_turns', 'origin', 'origin TEXT')
   // v2.3.3：匿名病例（kind='case'）按会话区分，旧库补列。
   ensureColumn(db, 'entities', 'session_id', 'session_id TEXT')
+  // v2.6.0（Phase 2.1）：实体状态与合并审计。
+  ensureColumn(db, 'entities', 'status', "status TEXT NOT NULL DEFAULT 'active'")
+  ensureColumn(db, 'entities', 'merged_into', 'merged_into TEXT')
   // v2.3.4（心智回路 P0a）：置信度来源与确认/否定计数。旧库幂等补列，
   // 旧行按 `consolidated` / 0 / 0 处理（conf = 0.5 = 未知，不假装有数字）。
   ensureColumn(db, 'memory_facts', 'source_kind', "source_kind TEXT NOT NULL DEFAULT 'consolidated'")
@@ -517,6 +568,8 @@ function ensureSchema(db, meta) {
   ensureSummaryCharacter(db, meta.log)
   // 事实唯一键补 character_id（旧 v14 库的 UNIQUE 不含角色，会跨角色吞事实）。
   ensureFactCharacterUniqueness(db, meta.log)
+  // Phase 2.1：实体别名 / 角色认知的幂等补迁移。
+  migrateEntityPhase2(db, meta.log)
   // 迁移失败时的兜底：保证下面的索引引用的列一定存在（旧代码仍按默认 self 工作）。
   ensureColumn(db, 'mood_history', 'character_id', "character_id TEXT NOT NULL DEFAULT 'self'")
   // 索引在补列之后创建：v2.3.5 的角色索引引用了上面才补出来的 `character_id`。
@@ -984,6 +1037,86 @@ function ensureFactCharacterUniqueness(db, log) {
       /* 回滚失败保留原错误 */
     }
     log?.('facts-character-unique-migrate-failed', { message: error?.message ?? String(error) })
+    return false
+  }
+}
+
+/**
+ * v2.6.0（Phase 2.1）：实体别名与角色认知的幂等补迁移。
+ *
+ * - `entities.aliases`（逗号文本）→ `entity_aliases`（结构化、带类型/来源/置信度）；
+ * - 每个既有实体 → `character_entity_knowledge`（known，首次/最近观察时间取自实体时间）；
+ * - 用 `meta.entity_phase2_migrated` 标记只跑一次；插入全部 `INSERT OR IGNORE`，可安全重试。
+ *
+ * 不改变任何实体的 `character_id`：别名与认知都归属于实体已有的角色。
+ */
+function migrateEntityPhase2(db, log) {
+  try {
+    const names = new Set(
+      db
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('entities','entity_aliases','character_entity_knowledge')",
+        )
+        .all()
+        .map((row) => row.name),
+    )
+    if (!names.has('entities') || !names.has('entity_aliases') || !names.has('character_entity_knowledge')) return false
+  } catch {
+    return false
+  }
+  if (getMeta(db, 'entity_phase2_migrated') === '1') return false
+
+  const at = new Date().toISOString()
+  const selectEntities = db.prepare('SELECT id, character_id, aliases, created_at, updated_at FROM entities')
+  const insertKnowledge = db.prepare(
+    `INSERT OR IGNORE INTO character_entity_knowledge(
+       character_id, entity_id, knowledge_status, first_observed_at, last_observed_at, confidence, private_summary, updated_at)
+     VALUES(?, ?, 'known', ?, ?, 0.6, '', ?)`,
+  )
+  const insertAlias = db.prepare(
+    `INSERT OR IGNORE INTO entity_aliases(
+       id, character_id, entity_id, alias_text, alias_norm, alias_type, source, confidence, created_at)
+     VALUES(?, ?, ?, ?, ?, 'reference', 'migration', 0.5, ?)`,
+  )
+  let aliases = 0
+  let knowledge = 0
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    for (const row of selectEntities.all()) {
+      const characterId = typeof row.character_id === 'string' ? row.character_id.trim() : ''
+      if (characterId.length === 0) continue
+      const observedAt = typeof row.created_at === 'string' ? row.created_at : at
+      const lastAt = typeof row.updated_at === 'string' && row.updated_at.length > 0 ? row.updated_at : observedAt
+      knowledge += Number(insertKnowledge.run(characterId, row.id, observedAt, lastAt, at).changes) || 0
+      for (const piece of String(row.aliases ?? '').split(/[,，;；]/u)) {
+        const text = piece.trim()
+        if (text.length < 2) continue
+        const norm = normalizeEntityAlias(text)
+        if (norm.length < 2) continue
+        aliases +=
+          Number(
+            insertAlias.run(
+              `ea-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+              characterId,
+              row.id,
+              text,
+              norm,
+              at,
+            ).changes,
+          ) || 0
+      }
+    }
+    writeMeta(db, 'entity_phase2_migrated', '1')
+    db.exec('COMMIT')
+    log?.('entity-phase2-migrated', { aliases, knowledge })
+    return true
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK')
+    } catch {
+      /* 回滚失败保留原错误 */
+    }
+    log?.('entity-phase2-migrate-failed', { message: error?.message ?? String(error) })
     return false
   }
 }

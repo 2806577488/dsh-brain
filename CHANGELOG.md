@@ -1,5 +1,23 @@
 # 变更记录
 
+## v2.6.0 — Phase 2.1：实体模型、别名与角色认知（schema 14 增量）
+
+> 只做 Phase 2.1；Episode / 病例 / 指代解析仍属 2.2–2.4。设计见
+> `docs/DESIGN-phase2-entity.md`，迁移见 `docs/MIGRATION-phase2-1.md`。
+
+- 新增 `entity_aliases`：结构化别名（文本/类型/来源/置信度）；同一别名可对应多个实体，
+  唯一性仅限「同角色 + 实体 + 归一化别名」。
+- 新增 `character_entity_knowledge`：角色对实体的私有认知
+  （candidate/known/active/archived、首次/最近观察、confidence、private_summary）。
+- `entities` 补 `status`（active/candidate/merged/archived）与 `merged_into`。
+- `Entity Resolver` 初版：`entityResolveEntity()` 返回
+  matched/candidate/ambiguous/new/unresolved/denied；不自动建实体、不自动合并。
+- `findByName` / `resolveMentions` / `profile` 接入结构化别名与角色认知；
+  merged/archived 不参与常规解析。
+- 迁移：旧 `aliases` 文本 → 结构化别名；既有实体 → known 认知；幂等标记
+  `entity_phase2_migrated`。
+- 测试：`test/phase2-1.test.mjs` 10 项；全量入口 17 → 18，全部通过。
+
 ## v2.5.1 — Phase 1 验收补丁（schema 14，无版本号变更）
 
 > 只修 P1 边界缺陷，不扩大范围；测试 20 → 26 项，17 个入口全过。

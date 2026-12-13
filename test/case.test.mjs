@@ -54,6 +54,30 @@ function createDb() {
      session_id TEXT,
      created_at TEXT NOT NULL
    )`)
+  // v2.6.0（Phase 2.1）：createEntityStore 会预编译这两张表的语句。
+  db.exec(`CREATE TABLE entity_aliases(
+     id TEXT PRIMARY KEY,
+     character_id TEXT NOT NULL,
+     entity_id TEXT NOT NULL,
+     alias_text TEXT NOT NULL,
+     alias_norm TEXT NOT NULL,
+     alias_type TEXT NOT NULL DEFAULT 'reference',
+     source TEXT NOT NULL DEFAULT 'rule',
+     confidence REAL NOT NULL DEFAULT 0.6,
+     created_at TEXT NOT NULL,
+     UNIQUE(character_id, entity_id, alias_norm)
+   )`)
+  db.exec(`CREATE TABLE character_entity_knowledge(
+     character_id TEXT NOT NULL,
+     entity_id TEXT NOT NULL,
+     knowledge_status TEXT NOT NULL DEFAULT 'candidate',
+     first_observed_at TEXT,
+     last_observed_at TEXT,
+     confidence REAL NOT NULL DEFAULT 0.5,
+     private_summary TEXT NOT NULL DEFAULT '',
+     updated_at TEXT NOT NULL,
+     PRIMARY KEY(character_id, entity_id)
+   )`)
   db.exec(`CREATE TABLE memory_turns(
      id TEXT PRIMARY KEY,
      session_id TEXT,

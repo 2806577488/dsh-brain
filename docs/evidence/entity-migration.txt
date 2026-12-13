@@ -1,0 +1,8 @@
+﻿first_aliases=2
+alias_texts=["李师傅","老李头"]
+knowledge_status=known
+knowledge_confidence=0.6
+entity_status=active
+reopen_aliases=2
+reopen_knowledge=true
+migrated_flag=1

@@ -24,6 +24,7 @@
  */
 
 import { shortId } from './store.js'
+import { normalizeEntityAlias } from './db.js'
 
 /** 实体类型（按身份前缀推断）。 */
 export const ENTITY_KINDS = Object.freeze({
@@ -418,6 +419,9 @@ export function rowToEntity(row) {
     sessionId: typeof row.session_id === 'string' && row.session_id.length > 0 ? row.session_id : null,
     // v2.3.5（P0.5）：所属角色（旧库缺列时按默认单角色 'self' 兜底）。
     characterId: typeof row.character_id === 'string' && row.character_id.length > 0 ? row.character_id : 'self',
+    // v2.6.0（Phase 2.1）：实体状态与合并审计。
+    status: typeof row.status === 'string' && row.status.length > 0 ? row.status : 'active',
+    mergedInto: typeof row.merged_into === 'string' && row.merged_into.length > 0 ? row.merged_into : null,
     createdAt: row.created_at ?? null,
     updatedAt: row.updated_at ?? null,
   }
@@ -536,6 +540,54 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
   )
   const countTurnsStmt = db.prepare('SELECT COUNT(*) AS count FROM entity_turns WHERE entity_id = ?')
 
+  // v2.6.0（Phase 2.1）：结构化别名与角色认知。
+  const selectAliasesStmt = db.prepare('SELECT * FROM entity_aliases WHERE entity_id = ? ORDER BY created_at DESC')
+  const selectAliasesByNormStmt = db.prepare(
+    'SELECT * FROM entity_aliases WHERE character_id = ? AND alias_norm = ?',
+  )
+  const selectAliasesForCharacterStmt = db.prepare(
+    'SELECT entity_id, alias_text FROM entity_aliases WHERE character_id = ?',
+  )
+  const insertAliasStmt = db.prepare(
+    `INSERT OR IGNORE INTO entity_aliases(
+       id, character_id, entity_id, alias_text, alias_norm, alias_type, source, confidence, created_at)
+     VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  )
+  const selectKnowledgeStmt = db.prepare(
+    'SELECT * FROM character_entity_knowledge WHERE character_id = ? AND entity_id = ?',
+  )
+  const upsertKnowledgeStmt = db.prepare(
+    `INSERT INTO character_entity_knowledge(
+       character_id, entity_id, knowledge_status, first_observed_at, last_observed_at, confidence, private_summary, updated_at)
+     VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(character_id, entity_id) DO UPDATE SET
+       knowledge_status = excluded.knowledge_status,
+       last_observed_at = excluded.last_observed_at,
+       confidence = MAX(confidence, excluded.confidence),
+       private_summary = CASE
+         WHEN excluded.private_summary <> '' THEN excluded.private_summary
+         ELSE private_summary
+       END,
+       updated_at = excluded.updated_at`,
+  )
+
+  const ALIAS_TYPES = new Set(['nickname', 'abbreviation', 'description', 'reference'])
+  const clampConfidence = (value, fallback = 0.6) => {
+    const number = Number(value)
+    if (!Number.isFinite(number)) return fallback
+    return Math.min(1, Math.max(0, number))
+  }
+  const rowToAlias = (row) => ({
+    id: row.id,
+    characterId: row.character_id,
+    entityId: row.entity_id,
+    text: row.alias_text,
+    type: row.alias_type,
+    source: row.source,
+    confidence: Number(row.confidence) || 0,
+    createdAt: row.created_at,
+  })
+
   /** 某角色下的实体列表（默认 `'self'`）。 */
   function list(limit = 50, options = {}) {
     return selectAll.all(characterIdOf(options), Math.max(1, Number(limit) || 50)).map(rowToEntity)
@@ -565,7 +617,139 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
       if (normalizeEntityName(entity.name) === target) return entity
       if (entity.aliases.some((alias) => normalizeEntityName(alias) === target)) return entity
     }
+    // v2.6.0（Phase 2.1）：结构化别名表（同一别名可对应多个实体，这里返回第一个可访问的）。
+    for (const row of selectAliasesByNormStmt.all(characterId, normalizeEntityAlias(name))) {
+      const entity = get(row.entity_id, { characterId })
+      if (entity && entity.status !== 'merged' && entity.status !== 'archived') return entity
+    }
     return null
+  }
+
+  /** 建或取一个实体（按归一化名字；v2.3.5 起按角色隔离）。 */
+  /** 某实体的结构化别名（v2.6.0；限本角色，跨角色返回空）。 */
+  function aliases(entityId, options = {}) {
+    const scoped = characterIdOf(options)
+    if (!get(entityId, { characterId: scoped })) return []
+    return selectAliasesStmt.all(String(entityId)).map(rowToAlias)
+  }
+
+  /**
+   * 给实体加一条别名（幂等：同角色+实体+归一化文本只留一条）。
+   * 别名**不做全局唯一**：不同实体可以有相同别名，解析时必须结合上下文与角色。
+   */
+  function addAlias(entityId, { text, aliasType = 'reference', source = 'rule', confidence = 0.6, characterId } = {}) {
+    const scoped = characterIdOf({ characterId })
+    if (!get(entityId, { characterId: scoped })) return null
+    const raw = flatten(text ?? '', 40)
+    if (raw.length < 2) return null
+    const norm = normalizeEntityAlias(raw)
+    if (norm.length < 2) return null
+    const type = ALIAS_TYPES.has(aliasType) ? aliasType : 'reference'
+    const at = now()
+    const id = shortId('ealias')
+    insertAliasStmt.run(id, scoped, String(entityId), raw, norm, type, String(source ?? 'rule'), clampConfidence(confidence), at)
+    touch.run(at, String(entityId))
+    return selectAliasesStmt.all(String(entityId)).map(rowToAlias).find((alias) => alias.text === raw) ?? null
+  }
+
+  /**
+   * 记录/刷新角色对实体的认知（不覆盖已有 knowledge_status，只推进最近观察与置信度）。
+   */
+  function noteKnowledge(entityId, { status = 'known', confidence = 0.6, observedAt, characterId } = {}) {
+    const scoped = characterIdOf({ characterId })
+    if (!get(entityId, { characterId: scoped })) return null
+    const at = observedAt ?? now()
+    upsertKnowledgeStmt.run(
+      scoped,
+      String(entityId),
+      String(status ?? 'known'),
+      at,
+      at,
+      clampConfidence(confidence, 0.5),
+      '',
+      now(),
+    )
+    return knowledgeOf(entityId, { characterId: scoped })
+  }
+
+  /** 角色对某实体的认知（跨角色返回 null）。 */
+  function knowledgeOf(entityId, options = {}) {
+    const scoped = characterIdOf(options)
+    if (!get(entityId, { characterId: scoped })) return null
+    const row = selectKnowledgeStmt.get(scoped, String(entityId))
+    if (!row) return null
+    return {
+      characterId: row.character_id,
+      entityId: row.entity_id,
+      status: row.knowledge_status,
+      firstObservedAt: row.first_observed_at,
+      lastObservedAt: row.last_observed_at,
+      confidence: Number(row.confidence) || 0,
+      privateSummary: row.private_summary ?? '',
+      updatedAt: row.updated_at,
+    }
+  }
+
+  /** 写当前角色自己的认知摘要（不是实体共享属性）。 */
+  function setPrivateSummary(entityId, text, options = {}) {
+    const scoped = characterIdOf(options)
+    if (!get(entityId, { characterId: scoped })) return null
+    const knowledge = knowledgeOf(entityId, { characterId: scoped })
+    const at = now()
+    upsertKnowledgeStmt.run(
+      scoped,
+      String(entityId),
+      knowledge?.status ?? 'known',
+      knowledge?.firstObservedAt ?? at,
+      knowledge?.lastObservedAt ?? at,
+      clampConfidence(knowledge?.confidence ?? 0.6, 0.6),
+      flatten(text ?? '', 400),
+      at,
+    )
+    return knowledgeOf(entityId, { characterId: scoped })
+  }
+
+  /**
+   * Phase 2.1 的实体解析建议（不越权、不自动合并、不自动建实体）。
+   *
+   * 返回 `matched` / `new` / `candidate` / `ambiguous` / `unresolved`。
+   * 同名或同别名命中多个实体时返回 `ambiguous` 与全部候选，由调用方决定是否追问。
+   */
+  function resolveEntity(text, options = {}) {
+    const scoped = characterIdOf(options)
+    const raw = flatten(text ?? '', 80)
+    if (raw.length === 0) return { status: 'unresolved', reason: 'empty', candidates: [], confidence: 0 }
+    const kind = typeof options.kind === 'string' && options.kind.length > 0 ? options.kind : ''
+    const target = normalizeEntityName(raw)
+    const aliasNorm = normalizeEntityAlias(raw)
+    const rows = selectAllRows
+      .all(scoped)
+      .map(rowToEntity)
+      .filter((entity) => entity && entity.status !== 'merged' && entity.status !== 'archived')
+      .filter((entity) => kind.length === 0 || entity.kind === kind)
+    const nameHits = rows.filter((entity) => normalizeEntityName(entity.name) === target)
+    const aliasRows = selectAliasesByNormStmt.all(scoped, aliasNorm)
+    const aliasIds = new Set(aliasRows.map((row) => row.entity_id))
+    const hits = []
+    for (const entity of [...nameHits, ...rows.filter((item) => aliasIds.has(item.id))]) {
+      if (!hits.some((item) => item.id === entity.id)) hits.push(entity)
+    }
+    if (hits.length === 0) return { status: 'new', reason: 'no-match', candidates: [], confidence: 0 }
+    if (hits.length > 1) {
+      return { status: 'ambiguous', reason: 'multiple-matches', candidates: hits, confidence: 0.5 }
+    }
+    const entity = hits[0]
+    const aliasRow = aliasRows.find((row) => row.entity_id === entity.id)
+    const isName = nameHits.some((item) => item.id === entity.id)
+    const confidence = isName ? 0.95 : clampConfidence(aliasRow?.confidence, 0.7)
+    const status = entity.status === 'candidate' || confidence < 0.8 ? 'candidate' : 'matched'
+    return {
+      status,
+      reason: isName ? 'name-match' : 'alias-match',
+      entity,
+      candidates: [entity],
+      confidence,
+    }
   }
 
   /** 建或取一个实体（按归一化名字；v2.3.5 起按角色隔离）。 */
@@ -579,12 +763,20 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
         db.prepare('UPDATE entities SET kind = ? WHERE id = ?').run(kind, existing.id)
       }
       touch.run(now(), existing.id)
+      noteKnowledge(existing.id, { characterId: scoped, confidence: 0.7 })
+      for (const alias of Array.isArray(aliases) ? aliases : []) {
+        addAlias(existing.id, { text: alias, source, characterId: scoped })
+      }
       return get(existing.id)
     }
     // v2.3.1：原来 `ent-${shortId()}` 会生成 `ent-undefined-…`（shortId 需要前缀）。
     const id = shortId('ent')
     const at = now()
     insert.run(id, kind, cleanName, aliases.join(','), '{}', source, null, scoped, at, at)
+    noteKnowledge(id, { characterId: scoped, confidence: 0.7 })
+    for (const alias of Array.isArray(aliases) ? aliases : []) {
+      addAlias(id, { text: alias, source, characterId: scoped })
+    }
     log?.('entity-created', { id, kind, name: cleanName, characterId: scoped })
     return get(id)
   }
@@ -647,7 +839,21 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
       turns: recentTurns(entityId, turnLimit, { characterId: characterIdOf({ characterId }) }),
       facts: facts(entityId, factLimit, { characterId: characterIdOf({ characterId }) }),
       turnCount: Number(countTurnsStmt.get(entityId)?.count) || 0,
+      // v2.6.0（Phase 2.1）：结构化别名与角色私有认知。
+      aliases: aliases(entityId, { characterId: characterIdOf({ characterId }) }),
+      knowledge: knowledgeOf(entityId, { characterId: characterIdOf({ characterId }) }),
     }
+  }
+
+  /** 按别名文本找实体（可能多个；只返回本角色、active 的实体）。 */
+  function findByAlias(aliasText, options = {}) {
+    const scoped = characterIdOf(options)
+    const norm = normalizeEntityAlias(aliasText)
+    if (norm.length < 2) return []
+    return selectAliasesByNormStmt
+      .all(scoped, norm)
+      .map((row) => get(row.entity_id, { characterId: scoped }))
+      .filter((entity) => entity && entity.status === 'active')
   }
 
   // ---------------------------------------------------------------------------
@@ -761,6 +967,7 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
       seenByTurn.set(key, true)
       try {
         links += linkTurn(entity.id, { turnId: turn.id, at: turn.at, sessionId: turn.sessionId, characterId: scoped })
+        noteKnowledge(entity.id, { characterId: scoped, confidence: 0.65 })
       } catch (error) {
         log?.('entity-ingest-link-failed', { message: error?.message ?? String(error) })
       }
@@ -813,15 +1020,25 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
   function resolveMentions(text, limit = 2, options = {}) {
     const source = String(text ?? '')
     if (source.trim().length === 0) return []
+    const scoped = characterIdOf(options)
+    // v2.6.0：结构化别名（一次读出，避免逐实体查询）。
+    const aliasMap = new Map()
+    for (const row of selectAliasesForCharacterStmt.all(scoped)) {
+      const list = aliasMap.get(row.entity_id) ?? []
+      list.push(row.alias_text)
+      aliasMap.set(row.entity_id, list)
+    }
     const hits = []
     // v2.3.1：不再只扫 `list(500)`（按 updated_at 排序的前 500 个）。那个窗口会让
     // 一段时间没聊到的对象彻底「失联」——实测写入 620 个实体后，库里明明有「这些」，
     // resolveMentions('这些药一起吃') 却返回 []。改为全表读 + JS 过滤。
     // v2.3.5：全表读限定在本角色内（跨角色绝不互相看见）。
-    for (const row of selectAllNames.all(characterIdOf(options))) {
+    for (const row of selectAllNames.all(scoped)) {
       const entity = rowToEntity(row)
       if (!entity) continue
-      const names = [entity.name, ...entity.aliases].filter(
+      // 候选/已合并/归档的实体不参与常规提及（需要时走 resolveEntity 的候选列表）。
+      if (entity.status !== 'active') continue
+      const names = [entity.name, ...entity.aliases, ...(aliasMap.get(entity.id) ?? [])].filter(
         (name) => name.length >= 2 && isAcceptableName(name, entity.kind),
       )
       for (const name of names) {
@@ -1007,6 +1224,14 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
     list,
     get,
     findByName,
+    // v2.6.0（Phase 2.1）：别名 / 角色认知 / 解析建议
+    addAlias,
+    aliases,
+    findByAlias,
+    resolveEntity,
+    knowledgeOf,
+    noteKnowledge,
+    setPrivateSummary,
     upsert,
     linkTurn,
     addFact,

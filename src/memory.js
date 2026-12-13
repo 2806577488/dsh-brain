@@ -906,6 +906,23 @@ export function createMemoryService({ ctx, config, log, dir }) {
     return result.allowed ? result.characterId : null
   }
 
+  /**
+   * Phase 2.1：实体查询的角色来源。
+   * 优先显式 boundary（唯一权威），其次会话绑定，再次显式 characterId；
+   * 单角色部署才允许回退默认角色，多角色无法确定时返回 null（拒绝）。
+   */
+  function entityCharacterOf(options = {}) {
+    if (options.boundary !== undefined && options.boundary !== null) {
+      const result = boundaryResult(options.boundary)
+      return result.allowed ? result.characterId : null
+    }
+    if (typeof options.sessionId === 'string' && options.sessionId.length > 0) {
+      return characterForSession(options.sessionId)
+    }
+    if (typeof options.characterId === 'string' && options.characterId.length > 0) return options.characterId
+    return identityPolicyNow() === 'self-fallback' ? DEFAULT_CHARACTER_ID : null
+  }
+
   /** 把无法归属的数据放进隔离区（绝不抛；失败只记日志）。 */
   function quarantineRow(sourceTable, sourceId, payload, reason) {
     if (handle === undefined) return false
@@ -3466,6 +3483,59 @@ export function createMemoryService({ ctx, config, log, dir }) {
     entityResolve(text, limit = 2, options = {}) {
       const store = service.entities()
       return store ? store.resolveMentions(text, limit, { characterId: characterIdOf(options) }) : []
+    },
+    /**
+     * v2.6.0（Phase 2.1）：实体解析建议。
+     *
+     * 返回 `matched` / `new` / `candidate` / `ambiguous` / `unresolved` / `denied`；
+     * 只给建议，不自动建实体、不自动合并。`boundary` 是权威角色来源。
+     */
+    entityResolveEntity(text, options = {}) {
+      const store = service.entities()
+      if (!store) return { status: 'unavailable', reason: 'no-store', candidates: [], confidence: 0 }
+      const characterId = entityCharacterOf(options)
+      if (characterId === null) {
+        return { status: 'denied', reason: 'boundary-denied', candidates: [], confidence: 0 }
+      }
+      return store.resolveEntity(text, { ...options, characterId })
+    },
+    /** v2.6.0：给实体加结构化别名（幂等；限本角色）。 */
+    entityAddAlias(entityId, options = {}) {
+      const store = service.entities()
+      if (!store) return null
+      const characterId = entityCharacterOf(options)
+      if (characterId === null) return null
+      return store.addAlias(entityId, { ...options, characterId })
+    },
+    entityAliases(entityId, options = {}) {
+      const store = service.entities()
+      if (!store) return []
+      const characterId = entityCharacterOf(options)
+      return characterId === null ? [] : store.aliases(entityId, { characterId })
+    },
+    entityFindByAlias(aliasText, options = {}) {
+      const store = service.entities()
+      if (!store) return []
+      const characterId = entityCharacterOf(options)
+      return characterId === null ? [] : store.findByAlias(aliasText, { characterId })
+    },
+    entityKnowledge(entityId, options = {}) {
+      const store = service.entities()
+      if (!store) return null
+      const characterId = entityCharacterOf(options)
+      return characterId === null ? null : store.knowledgeOf(entityId, { characterId })
+    },
+    entityNoteKnowledge(entityId, options = {}) {
+      const store = service.entities()
+      if (!store) return null
+      const characterId = entityCharacterOf(options)
+      return characterId === null ? null : store.noteKnowledge(entityId, { ...options, characterId })
+    },
+    entitySetPrivateSummary(entityId, text, options = {}) {
+      const store = service.entities()
+      if (!store) return null
+      const characterId = entityCharacterOf(options)
+      return characterId === null ? null : store.setPrivateSummary(entityId, text, { characterId })
     },
     /**
      * v2.3.0 表意识槽位 + 激活扩散：本轮在说谁。

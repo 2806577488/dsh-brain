@@ -15,6 +15,24 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v2.6.0：Phase 2.1 实体模型、别名与角色认知（schema 14 增量）
+
+> 设计：[docs/DESIGN-phase2-entity.md](docs/DESIGN-phase2-entity.md)；
+> 迁移：[docs/MIGRATION-phase2-1.md](docs/MIGRATION-phase2-1.md)。
+
+- **实体扩展而非重建**：沿用 `entities / entity_facts / entity_turns / wm_state`，
+  新增 `status`（active/candidate/merged/archived）与 `merged_into`。
+- **结构化别名** `entity_aliases`：记录文本、类型、来源、置信度；
+  同一别名可以对应多个实体，**不做全局唯一**；唯一性只在同角色+实体+归一化别名。
+- **角色认知** `character_entity_knowledge`：每个角色对实体有独立的
+  `knowledge_status / 最近观察 / confidence / private_summary`；B 读不到 A 的摘要。
+- **Entity Resolver 初版** `memory.entityResolveEntity()`：
+  `matched / candidate / ambiguous / new / unresolved / denied`；
+  只给建议，不自动建实体、不自动合并。
+- **边界**：实体、别名、认知查询全部按 `character_id` 过滤；未绑定会话返回 `denied`。
+- **迁移**：旧 `entities.aliases` 文本 → 结构化别名；既有实体 → known 认知；幂等。
+- **测试**：`test/phase2-1.test.mjs`（10 项），全量入口增至 18 个。
+
 ## v2.5.0：Phase 1 认知隔离（schema 14）
 
 > 设计见 [docs/DESIGN-phase1-boundary.md](docs/DESIGN-phase1-boundary.md)，迁移见

@@ -23,11 +23,20 @@ $node = 'C:\Users\Administrator\.dsh\dsh-runtimes\dsh-next-primary-runtime\depen
 & $node test\felt.test.mjs        # 17 项：v2.3.7 即时体验 felt（7 标签/顺序/注入/落库/开关）
 & $node test\felt-regression.test.mjs # 20 项：v2.3.8 felt 阈值边界/幂等/阈值配置/阈值版本
 & $node test\phase1.test.mjs       # 26 项：v2.5.0 Phase 1 + v2.5.1 P1 补丁（schema 14）
+& $node test\phase2-1.test.mjs     # 10 项：v2.6.0 Phase 2.1 实体/别名/角色认知
 & $node test\mood-fix-check.mjs   # 情绪回归探针
 & $node tools\verify-learning.mjs # 召回自学习端到端
 ```
 
 全部跑完都是退出码 0（`e2e.mjs` 在 v2.3.1 修好了收尾的 EPERM）。
+
+## v2.6.0 回归（`test/phase2-1.test.mjs`；schema 14 增量）
+
+- **实体连续性**：同角色跨会话识别同一实体（matched）；别名（含来源/置信度）可匹配；
+  同别名多实体返回 ambiguous；无命中返回 new 且不自动建；candidate 状态返回 candidate。
+- **角色隔离**：B 读不到 A 的实体、别名、私有认知；未绑定会话返回 denied；
+  merged/archived 不参与常规解析。
+- **迁移**：旧 `entities.aliases` 文本导入结构化别名与 known 认知；重复打开不重复导入。
 
 ## v2.5.0 回归（`test/phase1.test.mjs`；schema 14）
 
