@@ -21,7 +21,6 @@ export const DOMAIN_KEYS = Object.freeze([
   'technical_issue',
   'personal_goal',
   'general_event',
-  'medical',
 ])
 
 /** Record 生命周期：candidate → active → paused → completed → archived。 */
@@ -447,7 +446,7 @@ export function createContinuityStore({
     `INSERT OR IGNORE INTO continuity_records(
        record_id, character_id, domain_key, raw_domain_key, record_type, title, description, summary, status, priority,
        started_at, due_at, completed_at, version, source_session_id, source_turn_id, created_at, updated_at)
-     VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 1, ?, ?, ?, ?)`,
+     VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
   )
   const updateStatusStmt = db.prepare(
     `UPDATE continuity_records
@@ -911,13 +910,13 @@ export function createContinuityStore({
     if (scope.length === 0) return []
     const where = ['character_id = ?']
     const params = [scope]
-    if (typeof status === 'string' && CONTINUITY_STATUSES.includes(status)) {
+    if (typeof status === 'string' && status.trim().length > 0) {
       where.push('status = ?')
-      params.push(status)
+      params.push(status.trim())
     }
-    if (typeof domainKey === 'string' && DOMAIN_KEYS.includes(domainKey)) {
+    if (typeof domainKey === 'string' && domainKey.trim().length > 0) {
       where.push('domain_key = ?')
-      params.push(domainKey)
+      params.push(domainKey.trim())
     }
     if (typeof recordType === 'string' && recordType.trim().length > 0) {
       where.push('record_type = ?')
@@ -1012,6 +1011,7 @@ export function createContinuityStore({
         numericPriority,
         cleanId(startedAt) || at,
         cleanId(dueAt) || null,
+        initialStatus === 'completed' ? at : null,
         cleanId(sourceSessionId) || null,
         turnId,
         at,

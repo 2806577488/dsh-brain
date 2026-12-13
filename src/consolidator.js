@@ -359,7 +359,7 @@ export function createConsolidator({ ctx, config, log }) {
           timeoutMs: 30000,
           ...(typeof sessionId === 'string' && sessionId.length > 0 ? { sessionId } : {}),
         })
-        const parsed = parseEntityExtraction(text)
+        const parsed = parseEntityExtraction(text, { domains: config?.domains })
         let applied = 0
         for (const item of parsed) {
           if (!targets.includes(item.name)) continue

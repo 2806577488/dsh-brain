@@ -513,7 +513,7 @@ export function rowToEntity(row) {
 }
 
 /** 渲染「当前对象」注入段（纯函数）。 */
-export function renderEntitySection(profiles, { maxChars = 400, turnLimit = 3, related = [] } = {}) {
+export function renderEntitySection(profiles, { maxChars = 400, turnLimit = 3, related = [], domains } = {}) {
   if (!Array.isArray(profiles) || profiles.length === 0) return ''
   const lines = []
   for (const profile of profiles.slice(0, 3)) {
@@ -522,10 +522,12 @@ export function renderEntitySection(profiles, { maxChars = 400, turnLimit = 3, r
     // v2.3.1：既没有要点也没有轮次的对象整块跳过，避免空的「【当前对象 · xxx】」白占预算。
     if (facts.length === 0 && turns.length === 0) continue
     // v2.3.3：匿名病例显示成「未命名患者（病例 · 头晕）」，而不是把症状当人名。
+    const medicalEnabled = domains?.medical !== false
+    const label = kindLabelOf(profile.kind, { domains })
     const header =
-      profile.kind === 'case'
+      medicalEnabled && profile.kind === 'case'
         ? `【当前对象 · 未命名患者（病例 · ${profile.name}）】`
-        : `【当前对象 · ${profile.name}${profile.kindLabel ? `（${profile.kindLabel}）` : ''}】`
+        : `【当前对象 · ${profile.name}${label && label !== '对象' ? `（${label}）` : ''}】`
     lines.push(header)
     for (const fact of facts) {
       const at = fact.at ? `${String(fact.at).slice(5, 10)} ` : ''
@@ -563,10 +565,11 @@ export function renderEntitySection(profiles, { maxChars = 400, turnLimit = 3, r
 }
 
 /** 类型的中文名（渲染用）。 */
-export function kindLabelOf(kind) {
+export function kindLabelOf(kind, { domains } = {}) {
+  const medicalEnabled = domains?.medical !== false
   switch (kind) {
     case 'patient':
-      return '患者'
+      return medicalEnabled ? '患者' : '人物'
     case 'client':
       return '客户'
     case 'project':
@@ -578,7 +581,7 @@ export function kindLabelOf(kind) {
       return '人物'
     // v2.3.3：没有名字、按症状建的匿名病例。
     case 'case':
-      return '病例'
+      return medicalEnabled ? '病例' : '对象'
     default:
       return '对象'
   }
@@ -977,12 +980,12 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
   }
 
   /** 档案（`/brain patient <名字>` 与注入段共用；v2.3.5 按角色校验）。 */
-  function profile(entityId, { factLimit = 6, turnLimit = 3, characterId } = {}) {
+  function profile(entityId, { factLimit = 6, turnLimit = 3, characterId, domains } = {}) {
     const entity = get(entityId, { characterId: characterIdOf({ characterId }) })
     if (!entity) return null
     return {
       ...entity,
-      kindLabel: kindLabelOf(entity.kind),
+      kindLabel: kindLabelOf(entity.kind, { domains }),
       turns: recentTurns(entityId, turnLimit, { characterId: characterIdOf({ characterId }) }),
       facts: facts(entityId, factLimit, { characterId: characterIdOf({ characterId }) }),
       turnCount: Number(countTurnsStmt.get(entityId)?.count) || 0,

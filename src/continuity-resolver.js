@@ -362,6 +362,10 @@ export function createContinuityResolver({ continuity, thresholds = {}, includeI
       const matches = [{ recordId: cleanId(explicit.recordId), confidence: 1, reasons: ['explicit-record-id'] }, ...others]
       return finish('matched', matches, limit, 'explicit-record-id')
     }
+    // v3.8.1（P4V-14）：显式 id 不存在时不得改判到其它文本命中的记录。
+    if (explicitRecordId.length > 0) {
+      return { status: 'new_record', matches: [], reason: 'explicit-record-id-missing' }
+    }
 
     // 2) 普通识别：只看未结束事项；排序与「最近更新」完全无关。
     const ranked = []

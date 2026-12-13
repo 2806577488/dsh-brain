@@ -1129,6 +1129,13 @@ export function createMemoryService({ ctx, config, log, dir }) {
       const decisionsAll = store.listDecisions(recordId, { characterId })
       const actionsAll = store.listActions(recordId, { characterId })
       const artifactsAll = store.listArtifacts(recordId, { characterId })
+      const episodeLinks = store.listEpisodes(recordId, { characterId })
+      const relationsAll = store.listRelations(recordId, { characterId })
+      const episodeRegistry = episodeStore()
+      const episodes = episodeLinks
+        .map((link) => episodeRegistry?.get?.(link.episodeId, { characterId }))
+        .filter((item) => item !== null && item !== undefined)
+        .slice(-3)
       const openActions = actionsAll.filter((item) => CONTINUITY_OPEN_ACTION_STATUSES.includes(item.status))
       const tag = 'SELF_EXPERIENCE'
       return {
@@ -1143,6 +1150,8 @@ export function createMemoryService({ ctx, config, log, dir }) {
           .map((item) => ({ ...item, sourceTag: tag })),
         actions: openActions.slice(0, CONTINUITY_ACTION_LIMIT).map((item) => ({ ...item, sourceTag: tag })),
         artifacts: artifactsAll.slice(-CONTINUITY_ARTIFACT_LIMIT).map((item) => ({ ...item, sourceTag: tag })),
+        episodes: episodes.map((item) => ({ ...item, sourceTag: tag })),
+        relations: relationsAll.map((item) => ({ ...item, sourceTag: tag })),
         counts: {
           knowledge: knowledgeAll.length,
           decisions: decisionsAll.length,
@@ -4974,6 +4983,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
       return domainRegistryStore().validateExtension(domainKey, schemaVersion, data)
     },
     domainRegistryRegisterMedical() {
+      if (config?.domains?.medical !== true) return null
       return domainRegistryStore().registerMedical()
     },
     /**
@@ -5090,7 +5100,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
       let entity = null
       if (typeof options.entityId === 'string' && options.entityId.length > 0) {
         // v3.5.1（R01）：包含角色对该实体的私有认知（knowledge），而不只是实体行。
-        entity = service.entities()?.profile(options.entityId, { characterId }) ?? null
+        entity = service.entities()?.profile(options.entityId, { characterId, domains: config?.domains }) ?? null
       }
       let episode = null
       if (typeof options.episodeId === 'string' && options.episodeId.length > 0) {

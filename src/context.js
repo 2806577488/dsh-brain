@@ -368,6 +368,20 @@ export function renderCognitiveContext(composed, options = {}) {
       if (decisionTitle.length === 0) continue
       push('continuity', `[${tag}] 最近决策：${decisionTitle}（${oneLine(item.status ?? 'proposed', 24)}）`)
     }
+    for (const item of rowsOf(continuity.episodes).slice(0, 2)) {
+      const summary = oneLine(item.summary ?? item.title ?? '', 90)
+      if (summary.length > 0) push('continuity', `[SELF_EXPERIENCE] 事项经历：${summary}`)
+    }
+    for (const item of rowsOf(continuity.artifacts).slice(0, 2)) {
+      const title = oneLine(item.title ?? item.refId ?? '', 70)
+      if (title.length > 0) push('continuity', `[${tag}] 事项资料：${title}`)
+    }
+    for (const item of rowsOf(continuity.relations).slice(0, 2)) {
+      const target = oneLine(item.toRecordId ?? item.fromRecordId ?? '', 50)
+      if (target.length > 0) {
+        push('continuity', `[SELF_MEMORY] 事项关联：${oneLine(item.relationType ?? 'related_to', 24)} → ${target}`)
+      }
+    }
   }
   // 4) 实体 / Episode —— 本轮相关的对象与经历。
   const entityName = oneLine(composed.entity?.name ?? composed.entity?.title ?? '', 40)
@@ -952,6 +966,7 @@ export function buildContextText(input) {
     maxChars: Math.max(80, Number(config.entityMaxChars ?? 400)),
     turnLimit: Math.max(1, Number(config.entityTurnLimit ?? 3)),
     related: entityRelated,
+    domains: memory?.domains,
   })
   // v3.5.2（Phase 3 规范残余）：认知段在**预算计算之前**渲染，长度从这里预留 ——
   // 否则它会像早期的实体段一样挤爆 `maxChars`，最后把收尾提示/最后一行切掉。

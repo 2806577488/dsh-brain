@@ -1,5 +1,14 @@
 # 变更记录
 
+## v3.8.1 — 审查 P0/中危收口
+
+- Phase 2：实体抽取解析传 domains；关域时注入段不再出现「患者/病例」标签；
+  continuity 核心 DOMAIN_KEYS 移除 medical（改由 Registry 决定）。
+- Phase 4：createRecord(status=completed) 写 completed_at；listRecords 支持自定义域/状态；
+  显式 recordId 不存在时返回 new_record，不再改判其它文本匹配；Composer 增加事项
+  Episode/Artifact/Relations。
+- 测试：全量 37 个入口通过。
+
 ## v3.8.0 — 医疗扩展目录迁移 / 扩展数据落库
 
 - Phase 2：`src/cases.js` 实现迁到 `src/extensions/medical/cases.js`，原文件保留 re-export；
