@@ -34,12 +34,19 @@ $node = 'C:\Users\Administrator\.dsh\dsh-runtimes\dsh-next-primary-runtime\depen
 & $node test\phase3-5.test.mjs     # 9 项：v3.3.1 H1/H2 安全回归
 & $node test\phase3-6.test.mjs     # 14 项：v3.3.2 M1–M7 / 部分 L 修复回归
 & $node test\phase2-5.test.mjs     # 10 项：v3.3.3 Phase 2 审查修复回归
-& $node test\review-followup.test.mjs # 17 项：v3.3.4/3.3.5 复核跟进回归
+& $node test\review-followup.test.mjs # 18 项：v3.3.4/3.3.5/3.3.6 复核跟进回归
 & $node test\mood-fix-check.mjs   # 情绪回归探针
 & $node tools\verify-learning.mjs # 召回自学习端到端
 ```
 
 全部跑完都是退出码 0（`e2e.mjs` 在 v2.3.1 修好了收尾的 EPERM）。
+
+## v3.3.6 统一访问上下文（`test/review-followup.test.mjs`）
+
+- 裸 `characterId` 与伪造 boundary 对 `facts`/`recentTurns`/`recallOriginals`/
+  `recallEpisodes`/`recentExperience`/`factsForPrompt` 全部返回空；
+- 正常 `sessionId` 仍可读同角色数据；
+- 单角色 self 回退保留，多角色无绑定 fail-closed。
 
 ## v3.3.4 复核跟进（`test/review-followup.test.mjs`）
 

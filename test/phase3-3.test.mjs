@@ -119,7 +119,7 @@ try {
   check('授权不能扩大：B 仍不能读 A 的未授权事实', () => {
     assert.equal(memory.sharedKnowledgeDeliver(factGrant.id, { sessionId: 's2' }).sourceResourceId, factA1.id)
     assert.equal(memory.sharedKnowledgeGet('shared-missing', { sessionId: 's2' }), null)
-    const bFacts = memory.facts('user', { characterId: 'c-B' })
+    const bFacts = memory.facts('user', { sessionId: 's2' })
     assert.equal(bFacts.some((item) => item.text.includes('私人事实二')), false)
   })
 

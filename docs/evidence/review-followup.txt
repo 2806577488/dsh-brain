@@ -15,4 +15,5 @@ ok 14 - N4：merged 患者读取侧也解析到 active 目标
 ok 15 - U13：beliefUpdate 只改 evidenceRefs 也会落库（合并）
 ok 16 - U14：评估 confidence=null 保留旧值
 ok 17 - U12：撤销后的审计记录不再返回 content
-全部通过：17 项
+ok 18 - U1：旧读取入口不接受裸 characterId / 伪造 boundary
+全部通过：18 项

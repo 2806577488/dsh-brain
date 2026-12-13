@@ -267,6 +267,40 @@ try {
     assert.equal(revoked.content, '')
   })
 
+  check('U1：旧读取入口不接受裸 characterId / 伪造 boundary', () => {
+    const fact = memory.upsertFact({
+      side: 'user',
+      text: 'U1 越权读取事实',
+      kind: 'other',
+      scopeKind: 'character',
+      scopeId: 'c-A',
+      characterId: 'c-A',
+    }).fact
+    memory.rememberTurn({ user: 'U1 越权读取轮次', assistant: '好', sessionId: 's1', seq: 9001 })
+    memory.rememberEpisode({ sessionId: 's1', summary: 'U1 越权读取情节', turnIds: [] })
+    memory.recordExperience({ sessionId: 's1', turn: 9001, labels: [{ label: 'U1' }] })
+    const forged = {
+      mode: 'bound',
+      sessionId: 's1',
+      characterId: 'c-A',
+      spaceId: 'space:c-A',
+      policy: 'auto',
+      permissions: { privateRead: true, sharedRead: true, grants: [] },
+      degraded: false,
+    }
+    for (const options of [{ characterId: 'c-A' }, { boundary: forged }]) {
+      assert.deepEqual(memory.facts('user', options), [])
+      assert.deepEqual(memory.recentTurns(5, options), [])
+      assert.deepEqual(memory.recallOriginals('U1', { limit: 5, ...options }), [])
+      assert.deepEqual(memory.recallEpisodes('U1', { limit: 5, ...options }), [])
+      assert.deepEqual(memory.recentExperience(5, options), [])
+      assert.deepEqual(memory.factsForPrompt('user', 'U1', 5, options), [])
+    }
+    // 正常会话仍可读
+    assert.ok(memory.facts('user', { sessionId: 's1' }).some((item) => item.id === fact.id))
+    assert.ok(memory.recallOriginals('U1', { limit: 5, sessionId: 's1' }).length > 0)
+  })
+
   ctx.disposeAll()
   closeAllDatabases()
   console.log(`\n全部通过：${passed} 项`)

@@ -213,6 +213,8 @@ try {
   const evictDir = path.join(ROOT, 'evict')
   const evictCtx = boot({ dir: evictDir, withContext: false, memory: { maxFactsPerSide: 10, maxFactsTotal: 0 } })
   const evictMemory = evictCtx.get('brainMemory')
+  evictMemory.setCharacter('evict-A', 'c-A')
+  evictMemory.setCharacter('evict-B', 'c-B')
   check('事实淘汰：A 写满只淘汰 A，B 的事实原样保留', () => {
     evictMemory.upsertFact({ side: 'user', text: 'B 的私有事实', kind: 'other', scopeKind: 'character', scopeId: 'c-B', characterId: 'c-B' })
     for (let i = 0; i < 14; i += 1) {
@@ -225,8 +227,8 @@ try {
         characterId: 'c-A',
       })
     }
-    const a = evictMemory.facts('user', { characterId: 'c-A' })
-    const b = evictMemory.facts('user', { characterId: 'c-B' })
+    const a = evictMemory.facts('user', { sessionId: 'evict-A' })
+    const b = evictMemory.facts('user', { sessionId: 'evict-B' })
     assert.equal(b.some((fact) => fact.text.includes('B 的私有事实')), true, 'A 写满把 B 淘汰了')
     assert.ok(a.length <= 10, `A 超过上限：${a.length}`)
   })
@@ -236,13 +238,15 @@ try {
   const capDir = path.join(ROOT, 'cap')
   const capCtx = boot({ dir: capDir, withContext: false, memory: { maxFactsPerSide: 100, maxFactsTotal: 5 } })
   const capMemory = capCtx.get('brainMemory')
+  capMemory.setCharacter('cap-A', 'c-A')
+  capMemory.setCharacter('cap-B', 'c-B')
   check('全局硬上限：只拒绝当前角色写入，不跨角色淘汰', () => {
     for (let i = 0; i < 5; i += 1) {
       capMemory.upsertFact({ side: 'user', text: `A 满 ${i}`, kind: 'other', scopeKind: 'character', scopeId: 'c-A', characterId: 'c-A' })
     }
     capMemory.upsertFact({ side: 'user', text: 'B 想写入', kind: 'other', scopeKind: 'character', scopeId: 'c-B', characterId: 'c-B' })
-    assert.equal(capMemory.facts('user', { characterId: 'c-A' }).length, 5)
-    assert.equal(capMemory.facts('user', { characterId: 'c-B' }).length, 0)
+    assert.equal(capMemory.facts('user', { sessionId: 'cap-A' }).length, 5)
+    assert.equal(capMemory.facts('user', { sessionId: 'cap-B' }).length, 0)
   })
   capCtx.disposeAll()
   closeAllDatabases()
@@ -554,8 +558,8 @@ try {
       scopeId: 'sess-shared',
       characterId: 'c-Q',
     })
-    assert.equal(acceptMemory.facts('user', { characterId: 'c-P' }).length, 1)
-    assert.equal(acceptMemory.facts('user', { characterId: 'c-Q' }).length, 1)
+    assert.equal(acceptMemory.facts('user', { sessionId: 'sess-p' }).length, 1)
+    assert.equal(acceptMemory.facts('user', { sessionId: 'sess-q' }).length, 1)
     const count = acceptMemory
       .handle()
       .prepare('SELECT COUNT(*) AS c FROM memory_facts WHERE norm = ?')
@@ -634,10 +638,10 @@ try {
     for (let i = 1; i <= 10; i += 1) {
       relMemory.rememberTurn({ user: `R2 第 ${i} 轮`, assistant: '好', sessionId: 'sess-r2', seq: i })
     }
-    const relationOf = (characterId) =>
-      relMemory.facts('self', { characterId }).find((fact) => fact.kind === 'relation')
-    const r1 = relationOf('c-R1')
-    const r2 = relationOf('c-R2')
+    const relationOf = (sessionId) =>
+      relMemory.facts('self', { sessionId }).find((fact) => fact.kind === 'relation')
+    const r1 = relationOf('sess-r1')
+    const r2 = relationOf('sess-r2')
     assert.ok(r1 !== undefined && r2 !== undefined)
     assert.ok(r1.weight < 0.35, `R1 关系权重被全库轮次推高了：${r1.weight}`)
     assert.ok(r2.weight > r1.weight, `R2 关系权重没有随自己的轮数增长：${r2.weight} vs ${r1.weight}`)

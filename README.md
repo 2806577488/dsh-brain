@@ -15,6 +15,20 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v3.3.6：统一访问上下文（U1/U2 架构修复）
+
+> 说明：[docs/SECURITY-access-context.md](docs/SECURITY-access-context.md)。
+
+- `scopeFromOptions` 只接受可信 boundary / sessionId / 单角色 self 回退；
+  **不再接受裸 `characterId`**。
+- `facts` / `factsForPrompt` / `recentTurns` / `recallOriginals` /
+  `recallEpisodes` / `recentExperience` / `episodes` 统一走该解析器；
+  多角色无绑定时返回空。
+- 后台聚合读取使用模块私有 Symbol，不导出、不可伪造。
+- 删除 `characterIdOf()`；测试迁移到 sessionId，不引入测试后门。
+- **测试**：`review-followup` 增至 18 项；全量 29 个入口通过。
+- U2 记录：`boundaryFor(sessionId)` 仍是信任根，同进程插件威胁模型待宿主约束。
+
 ## v3.3.5：最终复核新缺陷修复（N1–N4、U12–U14）
 
 - 「其实/其次/该怎么做」不再触发焦点；「该患者」仍可。

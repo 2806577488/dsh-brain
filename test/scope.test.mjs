@@ -225,12 +225,21 @@ try {
     assert.equal(withoutEntity.some((text) => text.includes('青霉素')), false, withoutEntity.join('|'))
   })
   check('character 作用域按 characterId 过滤（手机端多角色）', () => {
-    memory.upsertFact({ side: 'user', text: '这个角色里用户叫小林', kind: 'profile', scopeKind: 'character', scopeId: 'char-9' })
+    memory.setCharacter('scope-9', 'char-9')
+    memory.setCharacter('scope-other', 'char-other')
+    memory.upsertFact({
+      side: 'user',
+      text: '这个角色里用户叫小林',
+      kind: 'profile',
+      scopeKind: 'character',
+      scopeId: 'char-9',
+      characterId: 'char-9',
+    })
     const hit = memory
-      .factsForPrompt('user', '我叫什么', 8, { characterId: 'char-9' })
+      .factsForPrompt('user', '我叫什么', 8, { sessionId: 'scope-9' })
       .map((fact) => fact.text)
     const miss = memory
-      .factsForPrompt('user', '我叫什么', 8, { characterId: 'char-other' })
+      .factsForPrompt('user', '我叫什么', 8, { sessionId: 'scope-other' })
       .map((fact) => fact.text)
     assert.ok(hit.some((text) => text.includes('小林')), hit.join('|'))
     assert.equal(miss.some((text) => text.includes('小林')), false, miss.join('|'))
@@ -252,11 +261,15 @@ try {
   // 7. 旧签名兼容（外部调用方用 userTexts/selfTexts 的老写法）
   // -------------------------------------------------------------------------
   check('applyFacts 旧签名仍能写入（归默认角色）', () => {
-    memory.applyFacts(['我最近在写小说'], ['好的'], undefined)
-    const rows = memory.facts('user').filter((fact) => fact.text.includes('小说'))
+    const soloCtx = createFakeCtx()
+    memoryPlugin.apply(soloCtx, { dataDir: path.join(ROOT, 'legacy-solo') })
+    const solo = soloCtx.get('brainMemory')
+    solo.applyFacts(['我最近在写小说'], ['好的'], undefined)
+    const rows = solo.facts('user').filter((fact) => fact.text.includes('小说'))
     assert.ok(rows.length >= 1, '旧签名没写入事实')
     assert.equal(rows[0].scopeKind, 'character', `旧签名 scope=${rows[0].scopeKind}`)
     assert.equal(rows[0].scopeId, 'self')
+    soloCtx.disposeAll()
   })
   liveCtx.disposeAll()
 } finally {

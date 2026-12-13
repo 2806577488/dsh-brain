@@ -1573,7 +1573,7 @@ export function createContextService({ ctx, config, log }) {
     let turn
     try {
       if (memory && typeof memory.recentTurns === 'function' && typeof sessionId === 'string' && sessionId.length > 0) {
-        const latest = memory.recentTurns(1)[0]
+        const latest = memory.recentTurns(1, { sessionId })[0]
         turn = Number.isFinite(latest?.turn) ? latest.turn : Number.isFinite(latest?.seq) ? latest.seq : undefined
       }
     } catch {
@@ -1628,7 +1628,7 @@ export function createContextService({ ctx, config, log }) {
       if (memory && typeof memory.recordExperience === 'function' && sessionId) {
         let turn
         try {
-          const latest = typeof memory.recentTurns === 'function' ? memory.recentTurns(1)[0] : undefined
+          const latest = typeof memory.recentTurns === 'function' ? memory.recentTurns(1, { sessionId })[0] : undefined
           turn = Number.isFinite(latest?.turn) ? latest.turn : Number.isFinite(latest?.seq) ? latest.seq : undefined
         } catch {
           turn = undefined
@@ -2635,7 +2635,7 @@ function memoryView({ memory, context, sessionId = '' }) {
   const viewCharacter = sessionCharacterOf(memory, sessionId)
   const scopedFacts =
     viewCharacter.length > 0 && typeof memory.facts === 'function'
-      ? { user: memory.facts('user', { characterId: viewCharacter }), self: memory.facts('self', { characterId: viewCharacter }) }
+      ? { user: memory.facts('user', { sessionId }), self: memory.facts('self', { sessionId }) }
       : { user: [], self: [] }
   lines.push(
     viewCharacter.length > 0

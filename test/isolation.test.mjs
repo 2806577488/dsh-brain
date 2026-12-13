@@ -202,18 +202,18 @@ try {
     const inB = memory.factsForPrompt('user', '我叫什么', 10, { sessionId: 'sess-B' }).map((fact) => fact.text)
     assert.ok(inA.some((text) => text.includes('小林')), inA.join('|'))
     assert.equal(inB.some((text) => text.includes('小林')), false, `B 读到了 A 的事实：${inB.join('|')}`)
-    const rows = memory.facts('user', { characterId: 'c-A' })
+    const rows = memory.facts('user', { sessionId: 'sess-A' })
     assert.ok(rows.every((fact) => fact.characterId === 'c-A'))
   })
   check('轮次按角色隔离：A 写、B 读不到', () => {
-    const inA = memory.recallOriginals('写小说', { limit: 5, characterId: 'c-A' }).map((turn) => turn.user)
-    const inB = memory.recallOriginals('写小说', { limit: 5, characterId: 'c-B' })
+    const inA = memory.recallOriginals('写小说', { limit: 5, sessionId: 'sess-A' }).map((turn) => turn.user)
+    const inB = memory.recallOriginals('写小说', { limit: 5, sessionId: 'sess-B' })
     assert.ok(inA.some((text) => text.includes('写小说')), inA.join('|'))
     assert.equal(inB.length, 0, `B 读到了 A 的轮次：${inB.map((turn) => turn.user).join('|')}`)
   })
   check('情节按角色隔离', () => {
-    const inA = memory.recallEpisodes('写小说', { limit: 5, characterId: 'c-A' })
-    const inB = memory.recallEpisodes('写小说', { limit: 5, characterId: 'c-B' })
+    const inA = memory.recallEpisodes('写小说', { limit: 5, sessionId: 'sess-A' })
+    const inB = memory.recallEpisodes('写小说', { limit: 5, sessionId: 'sess-B' })
     assert.equal(inA.length, 1)
     assert.equal(inB.length, 0)
     assert.equal(inA[0].characterId, 'c-A')
@@ -329,7 +329,7 @@ try {
     // 旧参数不报错、也不改变结果（列已删，等于是普通检索）。
     const withOldOption = memory.recallOriginals('普通轮次', {
       limit: 5,
-      characterId: 'c-N',
+      sessionId: 'sess-N',
       narrativeLevel: 'work',
       includeNarrative: true,
     })
@@ -406,10 +406,10 @@ try {
     const turn = v11Memory.fetchTurn('t-old')
     assert.equal(turn.user, '旧轮次原文')
     assert.equal(turn.characterId, 'c-old')
-    const fact = v11Memory.facts('user', { characterId: 'c-old' })[0]
+    const fact = v11Memory.facts('user', { sessionId: 's-old' })[0]
     assert.equal(fact.text, '旧事实文本')
     assert.equal(fact.characterId, 'c-old')
-    assert.equal(v11Memory.recallEpisodes('旧情节', { characterId: 'c-old' }).length, 1)
+    assert.equal(v11Memory.recallEpisodes('旧情节', { sessionId: 's-old' }).length, 1)
     assert.equal(v11Memory.characterOf('s-old'), 'c-old')
   })
   v11Ctx.disposeAll()

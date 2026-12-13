@@ -58,6 +58,17 @@ import { completeText, resolveRoute } from './llm.js'
 import { FACT_SYSTEM_PROMPT, SUMMARY_SYSTEM_PROMPT } from './prompts.js'
 import { clamp01, oneLine, shortId } from './store.js'
 
+/**
+ * v3.3.6（U1 架构修复）：内部特权作用域。
+ *
+ * 这两个 Symbol 只在 memory 模块内部使用，不导出、不可序列化；
+ * 公共 service API 不再接受调用方直接传 `characterId`，只接受
+ * 可信 boundary 或 sessionId。后台/聚合读取用 INTERNAL_ALL，
+ * 已由可信路径解析出的角色用 INTERNAL_CHARACTER。
+ */
+const INTERNAL_ALL = Symbol('dsh-brain.internal-all')
+const INTERNAL_CHARACTER = Symbol('dsh-brain.internal-character')
+
 /** 事实的两侧。 */
 export const FACT_SIDES = Object.freeze(['user', 'self'])
 
@@ -1123,12 +1134,29 @@ export function createMemoryService({ ctx, config, log, dir }) {
    * 返回 `null` 表示拒绝：调用方必须返回空结果，不得执行不过滤的查询。
    */
   function scopeFromOptions(options = {}) {
+    if (options?.[INTERNAL_ALL] === true) return undefined
+    const forced = options?.[INTERNAL_CHARACTER]
+    if (typeof forced === 'string' && forced.length > 0) return forced
     if (options.boundary !== undefined && options.boundary !== null) {
+      if (!isTrustedBoundary(options.boundary)) return null
       const result = boundaryResult(options.boundary)
       return result.allowed ? result.characterId : null
     }
-    if (typeof options.characterId === 'string' && options.characterId.length > 0) return options.characterId
-    return undefined
+    if (typeof options.sessionId === 'string' && options.sessionId.length > 0) {
+      const characterId = characterForSession(options.sessionId)
+      if (characterId === null) return null
+      // 同时给 characterId 时只作为一致性校验，不作为身份来源。
+      if (
+        typeof options.characterId === 'string' &&
+        options.characterId.length > 0 &&
+        options.characterId !== characterId
+      ) {
+        return null
+      }
+      return characterId
+    }
+    // 公共 API 不再接受裸 characterId；单角色部署允许 self 回退（旧行为）。
+    return identityPolicyNow() === 'self-fallback' ? DEFAULT_CHARACTER_ID : null
   }
 
   // -------------------------------------------------------------------------
@@ -1204,13 +1232,6 @@ export function createMemoryService({ ctx, config, log, dir }) {
   /** U 层里**可以注入给角色**的字段：shareable=1，或 safety/pinned（安全字段无条件包含）。 */
   function userProfileForPrompt() {
     return listUserProfile().filter((row) => row.shareable === 1 || row.safety === 1 || row.pinned === 1)
-  }
-
-  /** 从 `{characterId}` / `{sessionId}` 解析当前角色（缺省默认单角色 'self'）。 */
-  function characterIdOf(options = {}) {
-    if (typeof options?.characterId === 'string' && options.characterId.length > 0) return options.characterId
-    if (typeof options?.sessionId === 'string' && options.sessionId.length > 0) return characterOf(options.sessionId)
-    return DEFAULT_CHARACTER_ID
   }
 
   // -------------------------------------------------------------------------
@@ -1502,15 +1523,17 @@ export function createMemoryService({ ctx, config, log, dir }) {
   /** 最近的即时体验标签（新→旧；`{characterId}` 只看某角色）。 */
   function recentExperience(limit = 10, options = {}) {
     if (handle === undefined || limit <= 0) return []
+    const characterId = scopeFromOptions(options)
+    if (characterId === null) return []
     const where = []
     const params = []
     if (typeof options?.sessionId === 'string' && options.sessionId.length > 0) {
       where.push('session_id = ?')
       params.push(options.sessionId)
     }
-    if (typeof options?.characterId === 'string' && options.characterId.length > 0) {
+    if (typeof characterId === 'string' && characterId.length > 0) {
       where.push('character_id = ?')
-      params.push(options.characterId)
+      params.push(characterId)
     }
     return handle
       .prepare(
@@ -1972,14 +1995,16 @@ export function createMemoryService({ ctx, config, log, dir }) {
     if (side === undefined) return { user: facts('user', options), self: facts('self', options) }
     if (!FACT_SIDES.includes(side)) return []
     const scopeKind = typeof options?.scopeKind === 'string' && options.scopeKind.length > 0 ? options.scopeKind : ''
-    const characterId = typeof options?.characterId === 'string' && options.characterId.length > 0 ? options.characterId : ''
+    // v3.3.6（U1）：只接受可信 boundary / sessionId / 内部已解析角色。
+    const characterId = scopeFromOptions(options)
+    if (characterId === null) return []
     const where = ['side = ?']
     const params = [side]
     if (scopeKind.length > 0) {
       where.push('scope_kind = ?', 'scope_id = ?')
       params.push(scopeKind, String(options.scopeId ?? ''))
     }
-    if (characterId.length > 0) {
+    if (typeof characterId === 'string' && characterId.length > 0) {
       where.push('character_id = ?')
       params.push(characterId)
     }
@@ -2005,10 +2030,10 @@ export function createMemoryService({ ctx, config, log, dir }) {
     // v2.5.0（Phase 1）：拒绝上下文不读任何角色事实（fail-closed）。
     if (scope?.boundary !== undefined && scope.boundary !== null && isDenied(scope.boundary)) return []
     const hasScope = scope !== undefined && scope !== null
-    // v2.3.5：角色优先取显式 `characterId`；否则由会话绑定推（会话属于哪张卡）；
-    // 没给会话时按默认单角色 'self'（旧行为）。
-    const currentCharacter = hasScope ? characterIdOf(scope) : ''
-    const pool = hasScope ? facts(side, { characterId: currentCharacter }) : facts(side)
+    // v3.3.6（U1）：只从可信 boundary 或 sessionId 解析；没有作用域不读。
+    const currentCharacter = hasScope ? scopeFromOptions(scope) : null
+    if (currentCharacter === null) return []
+    const pool = facts(side, { [INTERNAL_CHARACTER]: currentCharacter })
     if (scope?.filterEnabled === false) return selectFacts(pool, query, limit)
     const effectiveScope = hasScope ? { ...scope, characterId: currentCharacter } : undefined
     const visible = pool.filter((fact) => factVisibleInScope(fact, effectiveScope))
@@ -2038,7 +2063,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
     const touched = new Set()
     const rowsFor = (characterId) => {
       if (!rowsByCharacter.has(characterId)) {
-        rowsByCharacter.set(characterId, facts(side, { characterId }))
+        rowsByCharacter.set(characterId, facts(side, { [INTERNAL_CHARACTER]: characterId }))
       }
       return rowsByCharacter.get(characterId)
     }
@@ -2194,7 +2219,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
         throw new Error('characterId 必须显式提供（多角色部署缺少角色时拒绝写入事实）')
       }
     }
-    const before = new Set(facts(side, { characterId }).map((fact) => fact.id))
+    const before = new Set(facts(side, { [INTERNAL_CHARACTER]: characterId }).map((fact) => fact.id))
     const result = mergeIntoDb(side, [{ ...input, text }], {
       scopeKind: input?.scopeKind ?? 'character',
       scopeId: input?.scopeId ?? characterId,
@@ -2211,9 +2236,9 @@ export function createMemoryService({ ctx, config, log, dir }) {
       characterId,
       added: result.added,
       merged: result.merged,
-      total: facts(side, { characterId }).length,
+      total: facts(side, { [INTERNAL_CHARACTER]: characterId }).length,
     })
-    const after = facts(side, { characterId })
+    const after = facts(side, { [INTERNAL_CHARACTER]: characterId })
     const addedFact = after.find((fact) => !before.has(fact.id))
     const bestMatch = [...after].sort((left, right) => factSimilarity(right.text, text) - factSimilarity(left.text, text))[0]
     return { fact: addedFact ?? bestMatch ?? null, added: result.added, merged: result.merged, evicted: result.evicted }
@@ -2491,7 +2516,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
 
   /** 最近 N 轮原文（人工核查 / 调试用；不截断）。 */
   function recentOriginal(limit = 10) {
-    return recentTurns(limit)
+    return recentTurns(limit, { [INTERNAL_ALL]: true })
   }
 
   /**
@@ -3198,8 +3223,8 @@ export function createMemoryService({ ctx, config, log, dir }) {
       mode: config.factExtractMode,
       sessions: [...new Set(list.map((turn) => turn?.sessionId).filter(Boolean))].length,
       characters: [...new Set(list.map((turn) => characterOf(turn?.sessionId)))].length,
-      user: { added: userResult.added, merged: userResult.merged, total: facts('user').length },
-      self: { added: selfResult.added, merged: selfResult.merged, total: facts('self').length },
+      user: { added: userResult.added, merged: userResult.merged, total: facts('user', { [INTERNAL_ALL]: true }).length },
+      self: { added: selfResult.added, merged: selfResult.merged, total: facts('self', { [INTERNAL_ALL]: true }).length },
     })
     return { user: userResult, self: selfResult }
   }
@@ -3211,7 +3236,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
     try {
       const count = Math.min(config.factExtractInterval, Number(handle.prepare('SELECT COUNT(*) AS c FROM memory_turns').get()?.c) || 0)
       if (count <= 0) return
-      const recent = recentTurns(count).filter((turn) => !isNoiseTurn(turn) && turn.origin !== 'system')
+      const recent = recentTurns(count, { [INTERNAL_ALL]: true }).filter((turn) => !isNoiseTurn(turn) && turn.origin !== 'system')
       if (recent.length === 0) return
       // v2.3.1：水位在 await 之前取——LLM 调用期间新到的轮次留到下一轮处理。
       const watermark = maxTurnRowid()
@@ -3255,7 +3280,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
     summarizing = true
     try {
       if (!ctx) return
-      const turns = recentTurns(Math.min(config.summaryThreshold, 60)).filter(
+      const turns = recentTurns(Math.min(config.summaryThreshold, 60), { [INTERNAL_ALL]: true }).filter(
         (turn) => !isNoiseTurn(turn) && turn.origin !== 'system',
       )
       // v2.3.1：水位在 await 之前取（原因同 runFactExtraction）。
@@ -3348,10 +3373,10 @@ export function createMemoryService({ ctx, config, log, dir }) {
     const summary = summaries()
     return {
       summaries: summary,
-      facts: { user: facts('user'), self: facts('self') },
+      facts: { user: facts('user', { [INTERNAL_ALL]: true }), self: facts('self', { [INTERNAL_ALL]: true }) },
       profile: service.profile(),
       episodes: episodes(20),
-      recentTurns: recentTurns(20),
+      recentTurns: recentTurns(20, { [INTERNAL_ALL]: true }),
       events: events(10),
       learning: learning !== undefined ? learning.stats() : null,
       counts: { ...counts(), collector: service.collectorStats() },

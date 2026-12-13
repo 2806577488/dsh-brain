@@ -235,7 +235,7 @@ try {
     assert.equal(first.characterId, 'c-felt')
     const again = memory.recordExperience({ sessionId: 'sess-felt', turn: 3, labels: [{ label: '被顶' }] })
     assert.equal(again.inserted, 0, '同会话同 turn 应幂等')
-    const rows = memory.recentExperience(10, { characterId: 'c-felt' })
+    const rows = memory.recentExperience(10, { sessionId: 'sess-felt' })
     assert.equal(rows.length, 2)
     assert.ok(rows.every((row) => row.sessionId === 'sess-felt' && row.turn === 3))
   })
@@ -248,7 +248,7 @@ try {
       turnIds: [],
       felt,
     })
-    const episodes = memory.episodes(5)
+    const episodes = memory.episodes(5, { sessionId: 'sess-felt' })
     const episode = episodes.find((item) => item.id === 'ep-felt-1')
     assert.ok(episode !== undefined)
     assert.equal(episode.felt.labels[0].label, '被顶')

@@ -1,5 +1,18 @@
 # 变更记录
 
+## v3.3.6 — 统一访问上下文（U1/U2 架构修复）
+
+- `scopeFromOptions` 只接受可信 boundary / sessionId / 单角色 self 回退；
+  删除裸 `characterId` 身份来源；删除 `characterIdOf()`。
+- `facts`、`factsForPrompt`、`recentTurns`、`recallOriginals`、
+  `recallEpisodes`、`recentExperience`、`episodes` 统一走严格解析；
+  多角色无绑定时返回空。
+- 后台聚合读取使用模块私有 `INTERNAL_ALL` / `INTERNAL_CHARACTER` Symbol，
+  不导出、不可伪造。
+- 测试迁移到 sessionId；新增 U1 越权读取回归。
+- 测试：`review-followup` 18 项；全量入口 29，全部通过。
+- U2 仍记录：`boundaryFor(sessionId)` 是信任根，同进程插件威胁模型待宿主约束。
+
 ## v3.3.5 — 最终复核新缺陷修复（N1–N4、U12–U14）
 
 - N1：指代正则「该」加白名单、「其」排除实/次，修复「其实/其次/该怎么做」误触发。
