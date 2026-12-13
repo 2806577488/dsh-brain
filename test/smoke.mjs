@@ -480,8 +480,8 @@ try {
   sharedHandle.transaction(() => {
     sharedHandle
       .prepare(
-        `INSERT INTO memory_turns(id, session_id, seq, at, user_text, assistant_text)
-         VALUES('rollback-test', 'sess-rollback', 99999, ?, '不该留下', '不该留下')`,
+        `INSERT INTO memory_turns(id, session_id, seq, at, user_text, assistant_text, character_id)
+         VALUES('rollback-test', 'sess-rollback', 99999, ?, '不该留下', '不该留下', 'self')`,
       )
       .run(new Date().toISOString())
     throw new Error('boom')
@@ -1712,7 +1712,7 @@ const originCtx1 = boot({ dir: originMigrateDir, disable: ['mood', 'persona', 'c
 const originSeed = originCtx1.get('brainMemory').handle()
 originSeed
   .prepare(
-    'INSERT INTO memory_turns(id, session_id, seq, at, user_text, assistant_text, origin) VALUES(?, ?, ?, ?, ?, ?, NULL)',
+    'INSERT INTO memory_turns(id, session_id, seq, at, user_text, assistant_text, origin, character_id) VALUES(?, ?, ?, ?, ?, ?, NULL, \'self\')',
   )
   .run(
     'turn-sys-1',
@@ -1724,7 +1724,7 @@ originSeed
   )
 originSeed
   .prepare(
-    'INSERT INTO memory_turns(id, session_id, seq, at, user_text, assistant_text, origin) VALUES(?, ?, ?, ?, ?, ?, NULL)',
+    'INSERT INTO memory_turns(id, session_id, seq, at, user_text, assistant_text, origin, character_id) VALUES(?, ?, ?, ?, ?, ?, NULL, \'self\')',
   )
   .run('turn-human-1', 'sess-mig', 2, '2026-11-20T10:01:00.000Z', '我们上次聊到旁路插件监听 8720 端口', '对')
 originSeed.prepare("UPDATE meta SET value = '4' WHERE key = 'schema_version'").run()
@@ -1950,7 +1950,7 @@ check(
 )
 learnHandle
   .prepare(
-    'INSERT INTO memory_turns(id, session_id, seq, at, user_text, assistant_text, origin) VALUES(?, ?, ?, ?, ?, ?, ?)',
+    'INSERT INTO memory_turns(id, session_id, seq, at, user_text, assistant_text, origin, character_id) VALUES(?, ?, ?, ?, ?, ?, ?, \'self\')',
   )
   .run('turn-learn-score', 'sess-learning', 1, nowIso, '我们继续讲插件和 8720 端口', '好', 'user')
 const learnedRecall = learnMemory.recallOriginals('继续讲插件', { limit: 5, topicShiftEnabled: false })
@@ -1986,7 +1986,7 @@ const e2eMemory = e2eCtx.get('brainMemory')
 e2eMemory
   .handle()
   .prepare(
-    'INSERT INTO memory_turns(id, session_id, seq, at, user_text, assistant_text, origin) VALUES(?, ?, ?, ?, ?, ?, ?)',
+    'INSERT INTO memory_turns(id, session_id, seq, at, user_text, assistant_text, origin, character_id) VALUES(?, ?, ?, ?, ?, ?, ?, \'self\')',
   )
   .run('turn-e2e', 'sess-e2e', 1, nowIso, '扎特插件监听 8720 端口，用来做记忆层', '好', 'user')
 const e2eContext = e2eCtx.get('brainContext')
@@ -2041,7 +2041,7 @@ const judgeMemory = judgeCtx.get('brainMemory')
 judgeMemory
   .handle()
   .prepare(
-    'INSERT INTO memory_turns(id, session_id, seq, at, user_text, assistant_text, origin) VALUES(?, ?, ?, ?, ?, ?, ?)',
+    'INSERT INTO memory_turns(id, session_id, seq, at, user_text, assistant_text, origin, character_id) VALUES(?, ?, ?, ?, ?, ?, ?, \'self\')',
   )
   .run('turn-e2e', 'sess-judge', 1, nowIso, '扎特插件监听 8720 端口', '好', 'user')
 const judgeContext = judgeCtx.get('brainContext')

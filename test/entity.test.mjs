@@ -91,7 +91,7 @@ const store = createEntityStore({ db: handle.db, log })
 
 // 造两轮原文（entity_turns 会 JOIN memory_turns 取文本）
 const insertTurn = handle.db.prepare(
-  'INSERT INTO memory_turns(id, session_id, seq, at, user_text, assistant_text) VALUES(?, ?, ?, ?, ?, ?)',
+  "INSERT INTO memory_turns(id, session_id, seq, at, user_text, assistant_text, character_id) VALUES(?, ?, ?, ?, ?, ?, 'self')",
 )
 insertTurn.run('turn-1', 'sess-1', 1, '2026-11-20T02:00:00.000Z', '患者张三主诉咳嗽三天', '建议先辨寒热')
 insertTurn.run('turn-2', 'sess-1', 2, '2026-11-26T02:00:00.000Z', '张三复诊，咳嗽好转', '原方加减')

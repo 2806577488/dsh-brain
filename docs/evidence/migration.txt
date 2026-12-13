@@ -1,0 +1,34 @@
+﻿[memory] {"ts":"2026-12-13T18:58:13.989Z","layer":"memory","event":"schema-migrated","from":13,"to":14,"singleRole":true,"spaces":1,"mood":1,"moodHistory":0,"persona":2,"summaries":0,"quarantined":0}
+[memory] {"ts":"2026-12-13T18:58:13.995Z","layer":"memory","event":"summary-ownership-migrated","singleRole":true}
+[memory] {"ts":"2026-12-13T18:58:14.008Z","layer":"memory","event":"db-schema-upgraded","from":13,"to":14}
+[memory] {"ts":"2026-12-13T18:58:14.010Z","layer":"memory","event":"db-open","dbFile":"C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\dsh-brain-migration-wi4woD\\single\\brain.db","schemaVersion":14}
+[memory] {"ts":"2026-12-13T18:58:14.013Z","layer":"memory","event":"memory-loaded","dir":"C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\dsh-brain-migration-wi4woD\\single","dbFile":"C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\dsh-brain-migration-wi4woD\\single\\brain.db","turns":0,"userFacts":0,"selfFacts":0,"userName":null,"events":0,"systemTurns":0,"learning":true}
+[memory] {"ts":"2026-12-13T18:58:14.014Z","layer":"memory","event":"collector-subscribed","collectSubagents":false,"excludeSessionIdPattern":"pet","includeSessions":[],"maxTextChars":20000}
+[memory] {"ts":"2026-12-13T18:58:14.015Z","layer":"memory","event":"plugin-apply","dir":"C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\dsh-brain-migration-wi4woD\\single","enabled":true,"maxTurns":60,"summaryEnabled":true,"summaryThreshold":24,"factExtractInterval":3,"factExtractMode":"rule","maxFactsPerSide":80,"recallLearning":{"enabled":true,"mode":"rule"},"collect":{"collectSubagents":false,"excludeSessionIdPattern":"pet","includeSessions":[],"maxTextChars":20000}}
+=== v13 -> v14 单角色部署 ===
+schema_version=14
+memory_summaries.character_id=true
+mood_state.character_id=true
+persona_traits.character_id=true
+mood.self.user.valence=0.8
+persona.self.user.directness=0.9
+summary.self.user="旧摘要：白鲸项目"
+quarantine=[]
+health=ok policy=self-fallback
+[memory] {"ts":"2026-12-13T18:58:14.149Z","layer":"memory","event":"schema-migrated","from":13,"to":14,"singleRole":false,"spaces":2,"mood":0,"moodHistory":0,"persona":0,"summaries":0,"quarantined":4}
+[memory] {"ts":"2026-12-13T18:58:14.154Z","layer":"memory","event":"summary-ownership-migrated","singleRole":false}
+[memory] {"ts":"2026-12-13T18:58:14.168Z","layer":"memory","event":"db-schema-upgraded","from":13,"to":14}
+[memory] {"ts":"2026-12-13T18:58:14.169Z","layer":"memory","event":"db-open","dbFile":"C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\dsh-brain-migration-wi4woD\\multi\\brain.db","schemaVersion":14}
+[memory] {"ts":"2026-12-13T18:58:14.172Z","layer":"memory","event":"memory-loaded","dir":"C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\dsh-brain-migration-wi4woD\\multi","dbFile":"C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\dsh-brain-migration-wi4woD\\multi\\brain.db","turns":0,"userFacts":0,"selfFacts":0,"userName":null,"events":0,"systemTurns":0,"learning":true}
+[memory] {"ts":"2026-12-13T18:58:14.173Z","layer":"memory","event":"collector-subscribed","collectSubagents":false,"excludeSessionIdPattern":"pet","includeSessions":[],"maxTextChars":20000}
+[memory] {"ts":"2026-12-13T18:58:14.173Z","layer":"memory","event":"plugin-apply","dir":"C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\dsh-brain-migration-wi4woD\\multi","enabled":true,"maxTurns":60,"summaryEnabled":true,"summaryThreshold":24,"factExtractInterval":3,"factExtractMode":"rule","maxFactsPerSide":80,"recallLearning":{"enabled":true,"mode":"rule"},"collect":{"collectSubagents":false,"excludeSessionIdPattern":"pet","includeSessions":[],"maxTextChars":20000}}
+=== v13 -> v14 多角色部署（c-old 已绑定） ===
+schema_version=14
+memory_summaries.character_id=true
+mood_state.character_id=true
+persona_traits.character_id=true
+mood.self.user.valence=0.55
+persona.self.user.directness=0.5
+summary.self.user=""
+quarantine=[{"source_table":"memory_summaries","reason":"unowned-multi-role","c":1},{"source_table":"mood_history","reason":"unowned-multi-role","c":1},{"source_table":"mood_state","reason":"unowned-multi-role","c":1},{"source_table":"persona_baseline","reason":"unowned-multi-role","c":1},{"source_table":"persona_traits","reason":"unowned-multi-role","c":1}]
+health=ok policy=deny

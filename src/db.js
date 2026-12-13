@@ -77,7 +77,7 @@ const MEMORY_FACTS_SQL = `CREATE TABLE IF NOT EXISTS memory_facts (
      source_kind TEXT NOT NULL DEFAULT 'consolidated',
      n_plus INTEGER NOT NULL DEFAULT 0,
      n_minus INTEGER NOT NULL DEFAULT 0,
-     character_id TEXT NOT NULL DEFAULT 'self',
+     character_id TEXT NOT NULL,
      UNIQUE(side, scope_kind, scope_id, norm)
    )`
 
@@ -101,8 +101,8 @@ const SCHEMA_SQL = [
      provider TEXT,
      model TEXT,
      origin TEXT,
-     character_id TEXT NOT NULL DEFAULT 'self',
-     UNIQUE(session_id, seq)
+      character_id TEXT NOT NULL,
+      UNIQUE(session_id, seq)
    )`,
   // v2.1.0：系统/工具事件隔离（永不进 user 侧、不参与「你以前说过」召回）。
   `CREATE TABLE IF NOT EXISTS memory_events (
@@ -116,15 +116,17 @@ const SCHEMA_SQL = [
    )`,
   MEMORY_FACTS_SQL,
   `CREATE TABLE IF NOT EXISTS memory_summaries (
-     side TEXT PRIMARY KEY CHECK(side IN ('user','self')),
+     character_id TEXT NOT NULL,
+     side TEXT NOT NULL CHECK(side IN ('user','self')),
      summary TEXT NOT NULL DEFAULT '',
      chars INTEGER NOT NULL DEFAULT 0,
-     updated_at TEXT
+     updated_at TEXT,
+     PRIMARY KEY(character_id, side)
    )`,
   // v14（Phase 1）：情绪与人格也必须归属到角色——它们直接构成"角色独立人格"，
-  // 不能跨角色共享。`character_id` 带 DEFAULT 'self'，旧代码只写 side 时仍落到默认角色。
+  // 不能跨角色共享。新库的 `character_id` **没有默认值**：写入必须显式给出角色（由 boundary 解析）。
   `CREATE TABLE IF NOT EXISTS mood_state (
-     character_id TEXT NOT NULL DEFAULT 'self',
+     character_id TEXT NOT NULL,
      side TEXT NOT NULL CHECK(side IN ('user','self')),
      name TEXT,
      status TEXT,
@@ -136,7 +138,7 @@ const SCHEMA_SQL = [
    )`,
   `CREATE TABLE IF NOT EXISTS mood_history (
      id INTEGER PRIMARY KEY AUTOINCREMENT,
-     character_id TEXT NOT NULL DEFAULT 'self',
+     character_id TEXT NOT NULL,
      side TEXT NOT NULL CHECK(side IN ('user','self')),
      at TEXT NOT NULL,
      name TEXT,
@@ -146,7 +148,7 @@ const SCHEMA_SQL = [
      reason TEXT
    )`,
   `CREATE TABLE IF NOT EXISTS persona_traits (
-     character_id TEXT NOT NULL DEFAULT 'self',
+     character_id TEXT NOT NULL,
      side TEXT NOT NULL CHECK(side IN ('user','self')),
      trait TEXT NOT NULL,
      value REAL NOT NULL,
@@ -154,7 +156,7 @@ const SCHEMA_SQL = [
      PRIMARY KEY(character_id, side, trait)
    )`,
   `CREATE TABLE IF NOT EXISTS persona_baseline (
-     character_id TEXT NOT NULL DEFAULT 'self',
+     character_id TEXT NOT NULL,
      side TEXT NOT NULL CHECK(side IN ('user','self')),
      trait TEXT NOT NULL,
      value REAL NOT NULL,
@@ -208,7 +210,7 @@ const SCHEMA_SQL = [
      salience REAL NOT NULL DEFAULT 0.5,
      terms TEXT NOT NULL DEFAULT '',
      created_at TEXT NOT NULL,
-     character_id TEXT NOT NULL DEFAULT 'self'
+     character_id TEXT NOT NULL
    )`,
   // 归档记录：把哪些轮次从当前会话 surface 换成了标记（原文仍在 memory_turns）。
   `CREATE TABLE IF NOT EXISTS memory_archives (
@@ -298,7 +300,7 @@ const SCHEMA_SQL = [
      attrs TEXT NOT NULL DEFAULT '{}',
      source TEXT NOT NULL DEFAULT 'rule',
      session_id TEXT,
-     character_id TEXT NOT NULL DEFAULT 'self',
+     character_id TEXT NOT NULL,
      created_at TEXT NOT NULL,
      updated_at TEXT
    )`,
@@ -378,7 +380,7 @@ const SCHEMA_SQL = [
   // v2.3.7（P2 即时体验 X）：每轮稀疏标签（最多 2 个），episode 存聚合快照（`memory_episodes.felt`）。
   `CREATE TABLE IF NOT EXISTS experience (
      id TEXT PRIMARY KEY,
-     character_id TEXT NOT NULL DEFAULT 'self',
+     character_id TEXT NOT NULL,
      session_id TEXT,
      turn INTEGER,
      label TEXT NOT NULL,
@@ -511,6 +513,8 @@ function ensureSchema(db, meta) {
   migrateCharacterSchema(db, meta.log)
   // v2.5.0（schema 14）：Phase 1 认知隔离迁移（认知空间 / 情绪人格归属 / 隔离区）。
   const cognitiveMigration = migrateCognitiveSchema(db, meta.log)
+  // 摘要表补迁移必须幂等且不依赖版本号（旧 v14 快照里摘要仍是 side 主键）。
+  ensureSummaryCharacter(db, meta.log)
   // 迁移失败时的兜底：保证下面的索引引用的列一定存在（旧代码仍按默认 self 工作）。
   ensureColumn(db, 'mood_history', 'character_id', "character_id TEXT NOT NULL DEFAULT 'self'")
   // 索引在补列之后创建：v2.3.5 的角色索引引用了上面才补出来的 `character_id`。
@@ -654,7 +658,7 @@ function migrateCognitiveSchema(db, log) {
   }
   const singleRole = characterCount <= 1 && foreignBindings === 0
 
-  const summary = { singleRole, spaces: 0, mood: 0, moodHistory: 0, persona: 0, quarantined: 0 }
+  const summary = { singleRole, spaces: 0, mood: 0, moodHistory: 0, persona: 0, summaries: 0, quarantined: 0 }
   let quarantineSeq = 0
   const quarantineStatement = db.prepare(
     `INSERT INTO memory_quarantine(id, source_table, source_id, payload, reason, schema_from, created_at)
@@ -707,7 +711,7 @@ function migrateCognitiveSchema(db, log) {
     if (tableExists('mood_state') && !hasColumn('mood_state', 'character_id')) {
       db.exec('ALTER TABLE mood_state RENAME TO mood_state_legacy_v13')
       db.exec(`CREATE TABLE mood_state (
-        character_id TEXT NOT NULL DEFAULT 'self',
+        character_id TEXT NOT NULL,
         side TEXT NOT NULL CHECK(side IN ('user','self')),
         name TEXT,
         status TEXT,
@@ -747,7 +751,7 @@ function migrateCognitiveSchema(db, log) {
       {
         table: 'persona_traits',
         ddl: `CREATE TABLE persona_traits (
-          character_id TEXT NOT NULL DEFAULT 'self',
+          character_id TEXT NOT NULL,
           side TEXT NOT NULL CHECK(side IN ('user','self')),
           trait TEXT NOT NULL,
           value REAL NOT NULL,
@@ -760,7 +764,7 @@ function migrateCognitiveSchema(db, log) {
       {
         table: 'persona_baseline',
         ddl: `CREATE TABLE persona_baseline (
-          character_id TEXT NOT NULL DEFAULT 'self',
+          character_id TEXT NOT NULL,
           side TEXT NOT NULL CHECK(side IN ('user','self')),
           trait TEXT NOT NULL,
           value REAL NOT NULL,
@@ -834,6 +838,90 @@ function migrateCognitiveSchema(db, log) {
   }
   log?.('schema-migrated', { from: existing, to: SCHEMA_VERSION, ...summary })
   return 'done'
+}
+
+/**
+ * v2.5.0（验收修订）：`memory_summaries` 角色归属的**幂等补迁移**。
+ *
+ * 旧 v14 快照里摘要表仍是 `side` 主键（没有角色列）。这里不依赖 `schema_version`，
+ * 每次打开都检查列是否存在：缺列就重建——单角色部署归 `self`，多角色部署进隔离区。
+ */
+function ensureSummaryCharacter(db, log) {
+  let columns
+  try {
+    columns = db.prepare('PRAGMA table_info(memory_summaries)').all()
+  } catch {
+    return false
+  }
+  if (!Array.isArray(columns) || columns.length === 0) return false
+  if (columns.some((row) => row.name === 'character_id')) return false
+
+  let characterCount = 0
+  try {
+    characterCount = Number(db.prepare('SELECT COUNT(*) AS c FROM characters').get()?.c) || 0
+  } catch {
+    characterCount = 0
+  }
+  let foreignBindings = 0
+  try {
+    foreignBindings =
+      Number(
+        db
+          .prepare(
+            "SELECT COUNT(*) AS c FROM session_character WHERE character_id IS NOT NULL AND character_id <> '' AND character_id <> 'self'",
+          )
+          .get()?.c,
+      ) || 0
+  } catch {
+    foreignBindings = 0
+  }
+  const singleRole = characterCount <= 1 && foreignBindings === 0
+
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    db.exec('DROP TABLE IF EXISTS memory_summaries_legacy_v13')
+    db.exec('ALTER TABLE memory_summaries RENAME TO memory_summaries_legacy_v13')
+    db.exec(`CREATE TABLE memory_summaries (
+      character_id TEXT NOT NULL,
+      side TEXT NOT NULL CHECK(side IN ('user','self')),
+      summary TEXT NOT NULL DEFAULT '',
+      chars INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT,
+      PRIMARY KEY(character_id, side)
+    )`)
+    if (singleRole) {
+      db.exec(`INSERT INTO memory_summaries(character_id, side, summary, chars, updated_at)
+               SELECT 'self', side, summary, chars, updated_at FROM memory_summaries_legacy_v13`)
+    } else {
+      const insert = db.prepare(
+        `INSERT INTO memory_quarantine(id, source_table, source_id, payload, reason, schema_from, created_at)
+         VALUES(?, 'memory_summaries', ?, ?, 'unowned-multi-role', ?, ?)`,
+      )
+      let seq = 0
+      for (const row of db.prepare('SELECT * FROM memory_summaries_legacy_v13').all()) {
+        seq += 1
+        insert.run(
+          `q-${Date.now().toString(36)}-s${seq}-${Math.random().toString(36).slice(2, 6)}`,
+          row.side,
+          JSON.stringify(row),
+          SCHEMA_VERSION,
+          new Date().toISOString(),
+        )
+      }
+    }
+    db.exec('DROP TABLE memory_summaries_legacy_v13')
+    db.exec('COMMIT')
+    log?.('summary-ownership-migrated', { singleRole })
+    return true
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK')
+    } catch {
+      /* 回滚失败保留原错误 */
+    }
+    log?.('summary-ownership-migrate-failed', { message: error?.message ?? String(error) })
+    return false
+  }
 }
 
 /**
@@ -914,8 +1002,8 @@ function migrateFactScope(db, log) {
       db.exec('ALTER TABLE memory_facts RENAME TO memory_facts_v6')
       db.exec(MEMORY_FACTS_SQL)
       db.exec(
-        `INSERT INTO memory_facts(id, side, text, norm, kind, weight, hits, created_at, last_seen_at, scope_kind, scope_id, source_session)
-         SELECT id, side, text, norm, kind, weight, hits, created_at, last_seen_at, 'global', '', NULL
+        `INSERT INTO memory_facts(id, side, text, norm, kind, weight, hits, created_at, last_seen_at, scope_kind, scope_id, source_session, character_id)
+         SELECT id, side, text, norm, kind, weight, hits, created_at, last_seen_at, 'global', '', NULL, 'self'
            FROM memory_facts_v6`,
       )
       const moved = Number(db.prepare('SELECT COUNT(*) AS c FROM memory_facts').get()?.c) || 0
@@ -1011,8 +1099,8 @@ function applyPragmas(db) {
 function importTurns(db, turns) {
   let imported = 0
   const statement = db.prepare(
-    `INSERT OR IGNORE INTO memory_turns(id, session_id, seq, at, user_text, assistant_text, mood, provider, model)
-     VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT OR IGNORE INTO memory_turns(id, session_id, seq, at, user_text, assistant_text, mood, provider, model, character_id)
+     VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, 'self')`,
   )
   for (const turn of Array.isArray(turns) ? turns : []) {
     if (turn === null || typeof turn !== 'object' || typeof turn.user !== 'string' || typeof turn.assistant !== 'string') {
@@ -1099,7 +1187,7 @@ export function migrateLegacyJson(handle, dataDir, log) {
           if (typeof text === 'string' && text.trim().length > 0) {
             const result = db
               .prepare(
-                `INSERT OR IGNORE INTO memory_summaries(side, summary, chars, updated_at) VALUES(?, ?, ?, ?)`,
+                `INSERT OR IGNORE INTO memory_summaries(character_id, side, summary, chars, updated_at) VALUES('self', ?, ?, ?, ?)`,
               )
               .run(side, text.trim(), text.trim().length, data.summaryUpdatedAt?.[side] ?? null)
             imported.summaries += Number(result.changes) || 0
@@ -1127,8 +1215,8 @@ export function migrateLegacyJson(handle, dataDir, log) {
           if (value === null || typeof value !== 'object') return
           const result = db
             .prepare(
-              `INSERT OR IGNORE INTO mood_state(side, name, status, valence, affection, energy, updated_at)
-               VALUES(?, ?, ?, ?, ?, ?, ?)`,
+              `INSERT OR IGNORE INTO mood_state(character_id, side, name, status, valence, affection, energy, updated_at)
+               VALUES('self', ?, ?, ?, ?, ?, ?, ?)`,
             )
             .run(
               side,
@@ -1147,7 +1235,7 @@ export function migrateLegacyJson(handle, dataDir, log) {
             for (const entry of history) {
               if (entry === null || typeof entry !== 'object') continue
               db.prepare(
-                `INSERT INTO mood_history(side, at, name, valence, affection, energy, reason) VALUES(?, ?, ?, ?, ?, ?, ?)`,
+                `INSERT INTO mood_history(character_id, side, at, name, valence, affection, energy, reason) VALUES('self', ?, ?, ?, ?, ?, ?, ?)`,
               ).run(
                 side,
                 typeof entry.at === 'string' ? entry.at : new Date().toISOString(),
@@ -1179,14 +1267,14 @@ export function migrateLegacyJson(handle, dataDir, log) {
             if (!Number.isFinite(value)) continue
             const result = db
               .prepare(
-                `INSERT OR IGNORE INTO persona_traits(side, trait, value, updated_at) VALUES(?, ?, ?, ?)`,
+                `INSERT OR IGNORE INTO persona_traits(character_id, side, trait, value, updated_at) VALUES('self', ?, ?, ?, ?)`,
               )
               .run(side, trait, value, data.updatedAt?.[side] ?? null)
             imported.persona += Number(result.changes) || 0
           }
           for (const [trait, value] of Object.entries(data.baseline?.[side] ?? {})) {
             if (!Number.isFinite(value)) continue
-            db.prepare('INSERT OR IGNORE INTO persona_baseline(side, trait, value) VALUES(?, ?, ?)').run(
+            db.prepare("INSERT OR IGNORE INTO persona_baseline(character_id, side, trait, value) VALUES('self', ?, ?, ?)").run(
               side,
               trait,
               value,

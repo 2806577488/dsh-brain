@@ -321,17 +321,21 @@ export function createPersonaService({ config, log, dir }) {
   function init() {
     handle = acquireDatabase({ dbFile, dataDir: dir, log })
     // 种子：基线与倾向（已存在时保留；迁移先于种子执行）。
-    const seedStatement = handle.prepare('INSERT OR IGNORE INTO persona_baseline(side, trait, value) VALUES(?, ?, ?)')
+    const seedStatement = handle.prepare(
+      'INSERT OR IGNORE INTO persona_baseline(character_id, side, trait, value) VALUES(?, ?, ?, ?)',
+    )
     for (const side of ['user', 'self']) {
       const baseline = dbBaseline(side)
-      for (const [trait, value] of Object.entries(baseline)) seedStatement.run(side, trait, value)
+      for (const [trait, value] of Object.entries(baseline)) seedStatement.run('self', side, trait, value)
     }
     const traitStatement = handle.prepare(
-      'INSERT OR IGNORE INTO persona_traits(side, trait, value, updated_at) VALUES(?, ?, ?, ?)',
+      'INSERT OR IGNORE INTO persona_traits(character_id, side, trait, value, updated_at) VALUES(?, ?, ?, ?, ?)',
     )
     const now = new Date().toISOString()
     for (const side of ['user', 'self']) {
-      for (const [trait, value] of Object.entries(dbBaseline(side))) traitStatement.run(side, trait, value, now)
+      for (const [trait, value] of Object.entries(dbBaseline(side))) {
+        traitStatement.run('self', side, trait, value, now)
+      }
       if (getMetaValue(handle, `persona.updated_at.${side}`) === undefined) setMeta(handle, `persona.updated_at.${side}`, now)
     }
     loaded = true
@@ -522,14 +526,16 @@ export function createPersonaService({ config, log, dir }) {
       })
       // 重新种子基线与倾向。
       const now = new Date().toISOString()
-      const seedBaseline = handle.prepare('INSERT OR IGNORE INTO persona_baseline(side, trait, value) VALUES(?, ?, ?)')
+      const seedBaseline = handle.prepare(
+        'INSERT OR IGNORE INTO persona_baseline(character_id, side, trait, value) VALUES(?, ?, ?, ?)',
+      )
       const seedTrait = handle.prepare(
-        'INSERT OR IGNORE INTO persona_traits(side, trait, value, updated_at) VALUES(?, ?, ?, ?)',
+        'INSERT OR IGNORE INTO persona_traits(character_id, side, trait, value, updated_at) VALUES(?, ?, ?, ?, ?)',
       )
       for (const side of ['user', 'self']) {
         for (const [trait, value] of Object.entries(dbBaseline(side))) {
-          seedBaseline.run(side, trait, value)
-          seedTrait.run(side, trait, value, now)
+          seedBaseline.run('self', side, trait, value)
+          seedTrait.run('self', side, trait, value, now)
         }
         setMeta(handle, `persona.updated_at.${side}`, now)
       }

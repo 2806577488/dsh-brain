@@ -10,11 +10,12 @@
 - `src/boundary.js`：访问边界唯一入口（`bound` / `degraded` / `denied`），与 `src/access.js`
   的**检索打分**严格分离；`grantFilter()` 预留给 Phase 3 的跨角色授权。
 - schema 14：`cognitive_spaces`（角色 1:1 派生）、`memory_quarantine`（无法归属的数据只进隔离区）；
-  `mood_state / mood_history / persona_traits / persona_baseline` 补 `character_id`。
+  `mood_state / mood_history / persona_traits / persona_baseline / memory_summaries` 补 `character_id`。
 - 配置 `identityPolicy`（auto / self-fallback / deny）与 `maxFactsTotal`（全局硬上限）。
 - `/brain health`：schema、身份策略、隔离区条数、各层 `health()` 与降级原因。
-- `test/phase1.test.mjs`：14 项，覆盖边界、淘汰隔离、全局上限、跨会话冷却、情绪/人格隔离、
-  schema 13→14 迁移、init 失败降级、采集 pending 顺序。
+- `test/phase1.test.mjs`：20 项，覆盖边界、淘汰隔离、全局上限、跨会话冷却、情绪/人格/摘要隔离、
+  schema 13→14 迁移、init 失败降级、采集 pending 顺序，以及 `/brain search` 跨角色、
+  未绑定原文检索、缺绑定写入隔离、同会话切角色、Pending 重放幂等。
 
 ### 修复（Phase 1 P1）
 
@@ -24,6 +25,23 @@
 4. 缺失角色身份不再回退到最近角色：多角色部署 `denied`，单角色 `self + degraded`。
 5. 所有模型面记忆查询带边界（事实、情节、原文、`/brain recall|memory <关键词>`）。
 6. 初始化/迁移失败 fail-closed 并可观测：`health()=degraded|unavailable`，不提供半初始化检索。
+
+### 验收修订（合并前）
+
+1. **取消运行时对 `DEFAULT 'self'` 的依赖**：新库记忆表/情绪人格/摘要表不再有 `character_id`
+   默认值；`insertFactRow` / `mergeIntoDb` 缺角色直接拒绝（`fact-missing-character`），
+   多角色缺绑定写入进隔离区。旧库补列默认仅用于历史行可读，由代码适配层（单角色部署）
+   显式回退并记 `fact-legacy-self-fallback` / `episode-legacy-self-fallback`。
+2. **Boundary API 改为显式结果类型**：`boundaryResult()` 返回
+   `{allowed:true,characterId,...} | {allowed:false,reason}`；删除 `readableScope` / `boundaryFilter`
+   的 `null` 语义，查询调用方必须先检查 `allowed`。
+3. **补测试**：`/brain memory <关键词>`（即 search 命令面）跨角色、情节检索、摘要隔离、
+   未绑定原文检索、缺绑定写入、同会话切角色、Pending 幂等；原有 16 个入口与 20 项隔离测试保留。
+4. **Pending 重放幂等**：同一 `(sessionId, seq)` 生成确定性 turn id，`INSERT OR IGNORE` +
+   `UNIQUE(session_id, seq)` 保证重放不重复写入；写入与关系事实/裁剪同事务。
+
+另补：`memory_summaries` 按角色隔离（摘要含私人经历，属泄漏缺口）；命令面 `/brain memory`、
+`/brain recall` 只展示当前角色；`brain.md` 镜像在多角色部署下只镜像默认角色。
 
 ### 迁移
 

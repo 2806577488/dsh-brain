@@ -291,14 +291,14 @@ export function createMoodService({ config, log, dir }) {
     // 种子：两侧基线（已存在时保留）。
     handle
       .prepare(
-        `INSERT OR IGNORE INTO mood_state(side, name, status, valence, affection, energy, updated_at)
-         VALUES('user', NULL, NULL, ?, NULL, ?, ?)`,
+        `INSERT OR IGNORE INTO mood_state(character_id, side, name, status, valence, affection, energy, updated_at)
+         VALUES('self', 'user', NULL, NULL, ?, NULL, ?, ?)`,
       )
       .run(MOOD_BASELINE.user.valence, MOOD_BASELINE.user.energy, new Date().toISOString())
     handle
       .prepare(
-        `INSERT OR IGNORE INTO mood_state(side, name, status, valence, affection, energy, updated_at)
-         VALUES('self', NULL, '平静', ?, ?, ?, ?)`,
+        `INSERT OR IGNORE INTO mood_state(character_id, side, name, status, valence, affection, energy, updated_at)
+         VALUES('self', 'self', NULL, '平静', ?, ?, ?, ?)`,
       )
       .run(
         MOOD_BASELINE.self.valence,
@@ -537,14 +537,14 @@ export function createMoodService({ config, log, dir }) {
         const now = new Date().toISOString()
         handle
           .prepare(
-            `INSERT INTO mood_state(side, name, status, valence, affection, energy, updated_at)
-             VALUES('user', NULL, NULL, ?, NULL, ?, ?)`,
+            `INSERT INTO mood_state(character_id, side, name, status, valence, affection, energy, updated_at)
+             VALUES('self', 'user', NULL, NULL, ?, NULL, ?, ?)`,
           )
           .run(MOOD_BASELINE.user.valence, MOOD_BASELINE.user.energy, now)
         handle
           .prepare(
-            `INSERT INTO mood_state(side, name, status, valence, affection, energy, updated_at)
-             VALUES('self', NULL, '平静', ?, ?, ?, ?)`,
+            `INSERT INTO mood_state(character_id, side, name, status, valence, affection, energy, updated_at)
+             VALUES('self', 'self', NULL, '平静', ?, ?, ?, ?)`,
           )
           .run(MOOD_BASELINE.self.valence, MOOD_BASELINE.self.affection, MOOD_BASELINE.self.energy, now)
       })

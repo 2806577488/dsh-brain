@@ -22,7 +22,7 @@ $node = 'C:\Users\Administrator\.dsh\dsh-runtimes\dsh-next-primary-runtime\depen
 & $node test\access-auto.test.mjs # 17 项：v2.3.8 access auto 切换判据（统计/ready/切序/meta/命令）
 & $node test\felt.test.mjs        # 17 项：v2.3.7 即时体验 felt（7 标签/顺序/注入/落库/开关）
 & $node test\felt-regression.test.mjs # 20 项：v2.3.8 felt 阈值边界/幂等/阈值配置/阈值版本
-& $node test\phase1.test.mjs       # 14 项：v2.5.0 Phase 1 认知隔离（schema 14）
+& $node test\phase1.test.mjs       # 20 项：v2.5.0 Phase 1 认知隔离（schema 14）
 & $node test\mood-fix-check.mjs   # 情绪回归探针
 & $node tools\verify-learning.mjs # 召回自学习端到端
 ```
@@ -36,10 +36,12 @@ $node = 'C:\Users\Administrator\.dsh\dsh-runtimes\dsh-next-primary-runtime\depen
 - **容量**：`maxFactsPerSide` 按角色淘汰（A 写满不淘汰 B）；`maxFactsTotal` 只拒绝当前角色新写入。
 - **会话隔离**：绑定会话的事实/原文互不可见；未绑定会话不注入；注入冷却按会话隔离。
 - **情绪/人格**：`mood_state` / `persona_traits` 按 `character_id` 读写，互不影响。
-- **迁移 13→14**：单角色旧情绪/人格归 `self`；多角色进 `memory_quarantine` 且不被继承；
+- **迁移 13→14**：单角色旧情绪/人格/摘要归 `self`；多角色进 `memory_quarantine` 且不被继承；
   `cognitive_spaces` 覆盖角色卡与会话绑定角色。
 - **降级**：`init` 失败 `health()=unavailable`、不注入角色记忆、`/brain health` 可见。
 - **采集顺序**：落库失败保留 pending、不推进助手水位；成功后清理并可重放。
+- **验收补强**：`/brain memory <关键词>` 跨角色隔离、情节/摘要隔离、未绑定原文检索拒绝、
+  多角色缺绑定写入进隔离区、同会话切角色不继承上下文/冷却、Pending 重放幂等。
 
 ## v2.3.8 回归（`test/access-auto.test.mjs` + `test/felt-regression.test.mjs`；schema 13 不变、默认行为不变）
 

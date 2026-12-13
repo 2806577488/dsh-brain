@@ -68,8 +68,16 @@ RequestContext = {
 ```
 
 - `spaceId = "space:" + characterId`（1:1 派生，不另存）；
-- `readableScope(ctx)` 是读取的唯一凭据：`denied` 返回 `null`；
-- `boundaryFilter(ctx, column)` 返回 SQL 片段或 `null`，禁止把"没有过滤条件"当成"全角色可见"。
+- `boundaryResult(ctx)` 是读取的**唯一凭据**，返回显式联合类型，不返回 SQL 片段或 `null`：
+
+  ```ts
+  type BoundaryResult =
+    | { allowed: true; characterId: string; spaceId: string; mode: string; degraded: boolean }
+    | { allowed: false; reason: string }
+  ```
+
+  调用方必须先检查 `allowed`：`true` 时用 `characterId` 过滤；`false` 时返回空结果。
+  这样"权限不足"与"不需要过滤"在类型上不可混淆，杜绝把 `null` 当成全库查询。
 
 **写路径**同样过边界：`rememberTurn` / `applyFacts` / `rememberEpisode` / `recordExperience`
 在 `denied` 时写入隔离区并记录 `memory-write-denied`，不落任何角色表。
@@ -92,13 +100,20 @@ mood_state(character_id, side, ..., PRIMARY KEY(character_id, side))
 mood_history(..., character_id ...)
 persona_traits(character_id, side, trait, ..., PRIMARY KEY(character_id, side, trait))
 persona_baseline(character_id, side, trait, ..., PRIMARY KEY(character_id, side, trait))
+memory_summaries(character_id, side, ..., PRIMARY KEY(character_id, side))
 ```
 
 说明：
 
 - 现有记忆表的 `character_id` 就是架构文档里的 `owner_character_id`，**不新增重复列**；
 - `cognitive_spaces` 只做权威映射与迁移落点，不复制数据；
-- `character_id` 均带 `DEFAULT 'self'`，旧代码只写 `side` 时仍落到默认角色（渐进迁移）。
+- **运行时新写入必须显式提供 `character_id`**：新库的表定义没有默认值，缺角色时
+  `insertFactRow` / `mergeIntoDb` 拒绝写入并记录 `fact-missing-character`；
+  多角色部署缺绑定的写入进隔离区，不会被数据库默认值接管；
+- 旧库补列（`ensureColumn`）仍带 `DEFAULT 'self'`，只用于让历史行可读，**不是运行时的身份判断**；
+  向后兼容由代码适配层负责（单角色部署的 legacy 调用显式回退并记录
+  `fact-legacy-self-fallback` / `episode-legacy-self-fallback`）；
+- 滚动摘要（`memory_summaries`）同样是私人记忆，按角色存储；旧表由幂等补迁移处理。
 
 ---
 
@@ -115,7 +130,9 @@ persona_baseline(character_id, side, trait, ..., PRIMARY KEY(character_id, side,
 
 - 删除模块级 `activeSessionId`、全局 `latestUserText`、全局 `recallState` / `lastRecall`；
 - `systemPrompt.section.text` 改为 `(context) => sectionText(context.session.id)`；
-- 冷却状态与最近注入统计按 `sessionId` 隔离（上限 128，LRU）；
+- 冷却状态与最近注入统计按 **`sessionId + characterId`** 隔离（上限 128，LRU）：
+  同一会话切角色后不继承旧角色的冷却与上下文；
+- 待归因注入也按 `sessionId + characterId` 定位，切角色后旧角色的 pending 直接丢弃；
 - `queryTextFor` / `recentTextsFor` 只读本会话（DB 查询也带 `session_id`），无会话返回空。
 
 ---
@@ -130,6 +147,10 @@ persona_baseline(character_id, side, trait, ..., PRIMARY KEY(character_id, side,
 4. 失败 → 保留 pending、**不推进** `lastSeq`，记 `collect-turn-failed`，下一条事件或重启后重放。
 
 用户消息分支：`setPending` 失败不推进水位（`collect-pending-not-persisted`），宁可重放也不丢原话。
+
+**重放幂等**：turn id 对同一 `(sessionId, seq)` 是确定性的
+（`turn-<sessionId>-<seq>`），写入使用 `INSERT OR IGNORE` 并受 `UNIQUE(session_id, seq)` 约束；
+重放只会得到 `inserted: 0`，不会重复写入。落库与关系事实/裁剪在同一事务内。
 
 ---
 
@@ -149,6 +170,7 @@ persona_baseline(character_id, side, trait, ..., PRIMARY KEY(character_id, side,
 | 数据 | 单角色部署 | 多角色部署 |
 |---|---|---|
 | `mood_state / mood_history / persona_*` | 归 `self`（连续性） | 全部进 `memory_quarantine`，不继承 |
+| `memory_summaries`（摘要） | 归 `self` | 进隔离区（含私人内容，不继承） |
 | 残留 `memory_facts.scope_kind='global'` | 进隔离区（本就不再注入） | 进隔离区 |
 | 空 `character_id` 行 | 进隔离区 | 进隔离区 |
 | `cognitive_spaces` | `characters` + `session_character` 中出现的角色 | 同左 |
@@ -160,7 +182,7 @@ persona_baseline(character_id, side, trait, ..., PRIMARY KEY(character_id, side,
 
 ## 11. 测试映射
 
-`test/phase1.test.mjs`（14 项）：
+`test/phase1.test.mjs`（20 项）：
 
 | # | 覆盖 |
 |---|---|
@@ -174,6 +196,12 @@ persona_baseline(character_id, side, trait, ..., PRIMARY KEY(character_id, side,
 | 11–12 | 13→14 迁移（单角色连续 / 多角色隔离） |
 | 13 | init 失败 health=unavailable + `/brain health` |
 | 14 | 采集落库失败保留 pending |
+| 15 | `/brain memory <关键词>`：A 能搜到、B 搜不到、未绑定拒绝 |
+| 16 | 情节检索与摘要按角色隔离 |
+| 17 | 未绑定会话原文检索 fail-closed |
+| 18 | 多角色缺绑定写入进隔离区（不被 DEFAULT self 接管） |
+| 19 | 同一会话切角色不继承旧角色上下文/冷却 |
+| 20 | 同 `(session,seq)` 重放幂等（稳定 id，只写一条） |
 
 原有 16 个测试入口全部保留；`test/isolation.test.mjs` 的 20 项不变（仅版本号断言更新为 14）。
 

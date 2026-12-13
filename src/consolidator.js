@@ -580,9 +580,11 @@ export function createConsolidator({ ctx, config, log }) {
         if (typeof memory.appendSummary === 'function') {
           const maxChars = Math.max(120, Number(settings.summaryAppendMaxChars) || 600)
           try {
-            summaryChars += String(memory.appendSummary('user', summary, { maxChars }) ?? '').length
+            summaryChars += String(memory.appendSummary('user', summary, { maxChars, sessionId }) ?? '').length
             if (rule.assistantHighlight) {
-              summaryChars += String(memory.appendSummary('self', `你回应：${rule.assistantHighlight}`, { maxChars }) ?? '').length
+              summaryChars += String(
+                memory.appendSummary('self', `你回应：${rule.assistantHighlight}`, { maxChars, sessionId }) ?? '',
+              ).length
             }
           } catch (error) {
             log('consolidate-summary-failed', { sessionId, message: error?.message ?? String(error) })

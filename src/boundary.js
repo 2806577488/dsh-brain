@@ -13,7 +13,7 @@
  * - `self-fallback` / `deny`：显式覆盖上述判定（部署级配置）。
  *
  * Phase 3 的授权（memory_access_grants）从这里扩展：`grantFilter()` 目前恒为 null，
- * 未来的实现只允许在 `readableScope()` 之上增加"用户显式授权"的可见集合，不得放宽私有边界。
+ * 未来的实现只允许在 `boundaryResult()` 之上增加"用户显式授权"的可见集合，不得放宽私有边界。
  */
 
 /** 默认角色（单角色部署的固定角色卡）。 */
@@ -125,13 +125,27 @@ export function isDenied(context) {
 }
 
 /**
- * 可读角色作用域；拒绝时返回 null（调用方必须据此跳过查询，而不是"不过滤"）。
- * @returns {{characterId: string, spaceId: string, mode: string, degraded: boolean}|null}
+ * 权限判定结果 —— **唯一的读取凭据**。
+ *
+ * 调用方必须先检查 `allowed`，之后才能构建查询：
+ * - `allowed: true` 时 `characterId` 一定非空，查询必须用它过滤；
+ * - `allowed: false` 时不得执行任何角色记忆查询（返回空），也不得把"没有过滤条件"当成全角色可见。
+ *
+ * 不再提供"返回 SQL 片段或 null"的接口：null 与"不需要过滤"无法在类型上区分，容易被误用成全库查询。
+ *
+ * @param {object} context `createAccessContext()` 的返回值。
+ * @returns {{allowed: true, characterId: string, spaceId: string, mode: string, degraded: boolean}
+ *   | {allowed: false, reason: string}}
  */
-export function readableScope(context) {
-  if (isDenied(context)) return null
-  if (typeof context.characterId !== 'string' || context.characterId.length === 0) return null
+export function boundaryResult(context) {
+  if (isDenied(context)) {
+    return { allowed: false, reason: context?.reason ?? 'denied' }
+  }
+  if (typeof context.characterId !== 'string' || context.characterId.length === 0) {
+    return { allowed: false, reason: 'missing-character' }
+  }
   return {
+    allowed: true,
     characterId: context.characterId,
     spaceId: context.spaceId ?? spaceIdOf(context.characterId),
     mode: context.mode,
@@ -140,24 +154,10 @@ export function readableScope(context) {
 }
 
 /**
- * 统一的 SQL 角色过滤片段；拒绝时返回 null。
- * 调用方必须区分"null = 拒绝（返回空）"与"不过滤（仅管理面）"。
- *
- * @param {object} context 访问上下文。
- * @param {string} [column] 列名（默认 character_id）。
- * @returns {{sql: string, params: unknown[]}|null}
- */
-export function boundaryFilter(context, column = 'character_id') {
-  const scope = readableScope(context)
-  if (scope === null) return null
-  return { sql: `${column} = ?`, params: [scope.characterId] }
-}
-
-/**
  * Phase 3 授权扩展点：返回跨角色可见的额外过滤片段。
  *
  * Phase 1 恒为 null（只允许自己的认知空间）。未来实现时必须保持：
- * - 仍以 `readableScope()` 的私有边界为下限；
+ * - 仍以 `boundaryResult()` 的私有边界为下限；
  * - 每条授权可撤销、可审计；
  * - 不得因语义相似而放宽。
  *

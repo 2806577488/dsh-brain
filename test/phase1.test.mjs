@@ -20,9 +20,9 @@ import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
 import {
+  boundaryResult,
   createAccessContext,
   isDenied,
-  readableScope,
   resolveIdentityPolicy,
   spaceIdOf,
 } from '../src/boundary.js'
@@ -180,13 +180,14 @@ try {
   check('boundary：建 context / space / 拒绝语义', () => {
     const bound = createAccessContext({ sessionId: 's1', boundCharacterId: 'c-A', policy: 'deny' })
     assert.equal(bound.mode, 'bound')
-    assert.equal(readableScope(bound).characterId, 'c-A')
+    assert.equal(boundaryResult(bound).allowed, true)
+    assert.equal(boundaryResult(bound).characterId, 'c-A')
     assert.equal(bound.spaceId, 'space:c-A')
     assert.equal(isDenied(bound), false)
 
     const denied = createAccessContext({ sessionId: 's2', boundCharacterId: null, policy: 'deny' })
     assert.equal(denied.mode, 'denied')
-    assert.equal(readableScope(denied), null)
+    assert.equal(boundaryResult(denied).allowed, false)
     assert.equal(isDenied(denied), true)
 
     const missing = createAccessContext({ sessionId: '', boundCharacterId: null, policy: 'self-fallback' })
@@ -427,6 +428,102 @@ try {
     ctx.emit('session/event', session, assistantEvent)
     assert.equal(store.get('sess-c'), undefined, '成功后 pending 没清')
     assert.equal(lastSeq, 11)
+  })
+
+  // -------------------------------------------------------------------------
+  // 8. 验收补强：命令面 / 情节 / 未绑定 / 缺绑定写入 / 同会话切角色 / 幂等
+  // -------------------------------------------------------------------------
+  const strictDir = path.join(ROOT, 'strict')
+  const strictCtx = boot({ dir: strictDir })
+  const strictMemory = strictCtx.get('brainMemory')
+  const strictContext = strictCtx.get('brainContext')
+  strictMemory.setCharacter('sess-A', 'c-A')
+  strictMemory.setCharacter('sess-B', 'c-B')
+  strictMemory.rememberTurn({ user: '白鲸项目的里程碑是今天', assistant: '记下', sessionId: 'sess-A', seq: 1 })
+  strictMemory.rememberEpisode({
+    sessionId: 'sess-A',
+    summary: '白鲸项目里程碑复盘',
+    turnIds: [],
+    at: new Date().toISOString(),
+  })
+  strictMemory.appendSummary('user', 'A 的私有摘要：白鲸项目', { characterId: 'c-A' })
+  const brain = strictCtx.commandDefinitions.find((item) => item.name === 'brain')
+  const runBrain = (rawInput, sessionId) => brain.handler({ rawInput, agent: { id: sessionId } })
+
+  await checkAsync('/brain memory <关键词>：A 能搜到、B 搜不到、未绑定拒绝', async () => {
+    const inA = await runBrain('memory 白鲸', 'sess-A')
+    const inB = await runBrain('memory 白鲸', 'sess-B')
+    const inU = await runBrain('memory 白鲸', 'sess-U')
+    assert.ok(inA.text.includes('里程碑'), inA.text)
+    assert.equal(inB.text.includes('里程碑'), false, inB.text)
+    assert.ok(inU.text.includes('没有可确认的角色') || inU.text.includes('拒绝'), inU.text)
+  })
+
+  check('情节检索与摘要按角色隔离', () => {
+    const aEpisodes = strictMemory.recallEpisodes('白鲸项目', {
+      limit: 5,
+      boundary: strictMemory.boundaryFor('sess-A'),
+    })
+    const bEpisodes = strictMemory.recallEpisodes('白鲸项目', {
+      limit: 5,
+      boundary: strictMemory.boundaryFor('sess-B'),
+    })
+    assert.ok(aEpisodes.length >= 1, 'A 没拿到自己的情节')
+    assert.equal(bEpisodes.length, 0, 'B 拿到了 A 的情节')
+    assert.equal(strictMemory.summaries('c-B').user.text, '', 'c-B 继承了 A 的摘要')
+    assert.ok(strictMemory.summaries('c-A').user.text.includes('白鲸'))
+    const aText = strictContext.assemble({ sessionId: 'sess-A', userText: '白鲸项目' }).text
+    const bText = strictContext.assemble({ sessionId: 'sess-B', userText: '白鲸项目' }).text
+    assert.ok(aText.includes('A 的私有摘要'), aText)
+    assert.equal(bText.includes('A 的私有摘要'), false, bText)
+  })
+
+  check('未绑定会话：原文检索被拒绝，不返回全库', () => {
+    const denied = strictMemory.searchTurns('白鲸', {
+      limit: 5,
+      boundary: strictMemory.boundaryFor('sess-U'),
+    })
+    assert.equal(denied.length, 0)
+  })
+
+  await checkAsync('多角色缺绑定写入：进隔离区，不被 DEFAULT self 接管', async () => {
+    const before = strictMemory.counts().turns
+    const quarantineBefore = strictMemory.quarantineCount()
+    const result = strictMemory.rememberTurn({
+      user: '未绑定会话的私密内容',
+      assistant: '不该落库',
+      sessionId: 'sess-U',
+      seq: 9,
+    })
+    assert.equal(result.inserted, 0)
+    assert.equal(result.quarantined, true)
+    assert.equal(strictMemory.counts().turns, before, '未绑定写入落进了某角色')
+    assert.ok(strictMemory.quarantineCount() > quarantineBefore)
+  })
+
+  await checkAsync('同一会话切角色：不继承旧角色的上下文与冷却', async () => {
+    // sess-A 当前是 c-A，先注入一次让旧角色进入冷却。
+    strictContext.assemble({ sessionId: 'sess-A', userText: '白鲸项目' })
+    strictMemory.setCharacter('sess-A', 'c-B')
+    // 切角色后用同一会话 id 写入 c-B 的轮次：用 sess-A 自身。
+    strictMemory.rememberTurn({ user: '虎鲸计划启动', assistant: '好', sessionId: 'sess-A', seq: 2 })
+    const afterSwitch = strictContext.assemble({ sessionId: 'sess-A', userText: '虎鲸计划' })
+    assert.equal(afterSwitch.stats.character, 'c-B')
+    assert.equal(afterSwitch.text.includes('白鲸'), false, '切角色后仍看到旧角色内容')
+    assert.ok(afterSwitch.text.includes('虎鲸'), afterSwitch.text)
+  })
+
+  check('同 (session,seq) 重放幂等：稳定 id、只写一条', () => {
+    const replayDir = path.join(ROOT, 'replay')
+    const replayCtx = boot({ dir: replayDir, withContext: false })
+    const replayMemory = replayCtx.get('brainMemory')
+    replayMemory.setCharacter('sess-R', 'c-R')
+    const first = replayMemory.rememberTurn({ user: '重放内容', assistant: '好', sessionId: 'sess-R', seq: 7 })
+    const second = replayMemory.rememberTurn({ user: '重放内容', assistant: '好', sessionId: 'sess-R', seq: 7 })
+    assert.equal(first.inserted, 1)
+    assert.equal(second.inserted, 0)
+    assert.equal(replayMemory.turns().filter((turn) => turn.sessionId === 'sess-R').length, 1)
+    replayCtx.disposeAll()
   })
 
   console.log(`\n全部通过：${passed} 项`)

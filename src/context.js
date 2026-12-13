@@ -53,7 +53,7 @@ import { detectFactFeedback, USER_PROFILE_LABELS } from './memory.js'
 import { feltForTurn, feltSnapshot, renderFeltLine, normalizeFeltThresholds } from './felt.js'
 import { classifyMessage } from './roles.js'
 import { oneLine } from './store.js'
-import { isDenied, readableScope } from './boundary.js'
+import { boundaryResult, isDenied } from './boundary.js'
 
 /** 注入段的默认名字与排序位置（可用 config.sectionOrder 覆盖）。 */
 export const SECTION_NAME = 'dsh-brain:context'
@@ -322,7 +322,9 @@ export function buildContextText(input) {
   } catch {
     traitsUser = undefined
   }
-  const summaries = memory && typeof memory.summaries === 'function' ? memory.summaries() : undefined
+  // v2.5.0：摘要按当前角色取（拿不到角色时默认角色，但 denied 时 memory 已被上层置空）。
+  const summaries =
+    memory && typeof memory.summaries === 'function' ? memory.summaries(scopedCharacter || 'self') : undefined
   const profile = memory && typeof memory.profile === 'function' ? memory.profile() : undefined
 
   // ---- v2.3.0：实体优先 + 表意识槽位 + 激活扩散 ----
@@ -1030,10 +1032,14 @@ export function createContextService({ ctx, config, log }) {
   const lastRecallBySession = new Map()
   const OBSERVATION_MAX_SESSIONS = 128
   const emptyRecall = () => ({ count: 0, chars: 0, ids: [], sources: [], queryChars: 0, at: null })
-  /** 按会话取冷却状态（懒创建 + 上限淘汰最旧）。 */
-  function recallStateFor(sessionId) {
-    const key = typeof sessionId === 'string' ? sessionId : ''
-    if (key.length === 0) return { round: 0, seen: new Map() }
+  /** v2.5.0：冷却状态键 = 会话 + 角色（同一会话切角色不继承旧角色的冷却）。 */
+  function observationKey(sessionId, characterId) {
+    return `${typeof sessionId === 'string' ? sessionId : ''}\u0000${typeof characterId === 'string' ? characterId : ''}`
+  }
+  /** 按会话+角色取冷却状态（懒创建 + 上限淘汰最旧）。 */
+  function recallStateFor(sessionId, characterId = '') {
+    if (typeof sessionId !== 'string' || sessionId.length === 0) return { round: 0, seen: new Map() }
+    const key = observationKey(sessionId, characterId)
     if (!recallStates.has(key)) {
       recallStates.set(key, { round: 0, seen: new Map() })
       while (recallStates.size > OBSERVATION_MAX_SESSIONS) {
@@ -1045,13 +1051,13 @@ export function createContextService({ ctx, config, log }) {
     return recallStates.get(key)
   }
   /** 按会话读最近注入统计；没有会话时返回空统计（不再回退"最近一次"）。 */
-  function lastRecallOf(sessionId) {
-    const key = typeof sessionId === 'string' ? sessionId : ''
+  function lastRecallOf(sessionId, characterId = '') {
+    const key = observationKey(sessionId, characterId)
     const value = key.length > 0 ? lastRecallBySession.get(key) : undefined
     return value ?? emptyRecall()
   }
-  function rememberRecall(sessionId, stats) {
-    const key = typeof sessionId === 'string' ? sessionId : ''
+  function rememberRecall(sessionId, characterId, stats) {
+    const key = observationKey(sessionId, characterId)
     if (key.length === 0) return
     lastRecallBySession.set(key, stats)
     while (lastRecallBySession.size > OBSERVATION_MAX_SESSIONS) {
@@ -1290,7 +1296,7 @@ export function createContextService({ ctx, config, log }) {
    * @param {string} sessionId 当前会话。
    * @param {object} result buildContextText 的返回值。
    */
-  function noteInjection(memory, sessionId, result) {
+  function noteInjection(memory, sessionId, result, characterId = '') {
     const sources = Array.isArray(result?.stats?.workingMemory?.sources) ? result.stats.workingMemory.sources : []
     if (sources.length === 0) return
     // v2.5.0：没有会话就不记录归因（不再借用"最近活动会话"）。
@@ -1301,7 +1307,12 @@ export function createContextService({ ctx, config, log }) {
       log('recall-injection-failed', { message: error?.message ?? String(error) })
     }
     if (key.length > 0) {
-      pendingInjections.set(key, { items: sources, at: Date.now(), assistantText: '' })
+      pendingInjections.set(observationKey(key, characterId), {
+        items: sources,
+        at: Date.now(),
+        assistantText: '',
+        characterId: typeof characterId === 'string' ? characterId : '',
+      })
     }
   }
 
@@ -1333,9 +1344,20 @@ export function createContextService({ ctx, config, log }) {
   function finalizeInjection(memory, sessionId, nextUserText) {
     const key = typeof sessionId === 'string' ? sessionId : ''
     if (key.length === 0) return
-    const pending = pendingInjections.get(key)
+    // v2.5.0：归因也按会话+角色定位；同一会话切角色后，旧角色的待归因直接丢弃（不继承）。
+    let characterId = ''
+    try {
+      if (memory && typeof memory.characterForSession === 'function') {
+        characterId = memory.characterForSession(key) ?? ''
+      }
+    } catch {
+      characterId = ''
+    }
+    const injectionKey = observationKey(key, characterId)
+    const pending = pendingInjections.get(injectionKey)
     if (pending === undefined) return
-    pendingInjections.delete(key)
+    pendingInjections.delete(injectionKey)
+    if (pending.characterId !== undefined && pending.characterId !== characterId) return
     const info = memory && typeof memory.recallLearning === 'function' ? memory.recallLearning() : { enabled: false }
     if (info.enabled !== true) return
     const items = pending.items
@@ -1427,8 +1449,12 @@ export function createContextService({ ctx, config, log }) {
           if (event?.type === 'assistant/message') {
             // 记下助手回复，等下一轮用户消息到达时再一起归因（单轮最多 1 次 judge）。
             const text = extractMessageText(event.data?.message)
-            const pending = pendingInjections.get(sessionId)
-            if (pending !== undefined && text.length > 0) pending.assistantText = text
+            // pending 按「会话+角色」存；这里按会话前缀匹配到当前角色的那条。
+            if (text.length > 0) {
+              for (const [key, pending] of pendingInjections) {
+                if (key.startsWith(`${sessionId}\u0000`)) pending.assistantText = text
+              }
+            }
             return
           }
           if (event?.type !== 'user/message') return
@@ -1493,8 +1519,8 @@ export function createContextService({ ctx, config, log }) {
       if (memory && typeof memory.boundaryFor === 'function') {
         // v2.5.0（Phase 1）：统一走边界；denied 时 characterId 为空，记忆层不注入。
         boundary = memory.boundaryFor(typeof sessionId === 'string' ? sessionId : '')
-        const scope = readableScope(boundary)
-        characterId = scope === null ? '' : scope.characterId
+        const result = boundaryResult(boundary)
+        characterId = result.allowed ? result.characterId : ''
       } else if (
         memory &&
         typeof memory.characterOf === 'function' &&
@@ -1682,7 +1708,7 @@ export function createContextService({ ctx, config, log }) {
         persona,
         userText,
         recentUserTexts,
-        recallState: recallStateFor(effectiveSession),
+        recallState: recallStateFor(effectiveSession, characterCtx.characterId),
         sessionId: effectiveSession,
         ...characterCtx,
         competenceText: competenceCtx.competenceText,
@@ -1691,7 +1717,7 @@ export function createContextService({ ctx, config, log }) {
         accessMode,
         accessConfiguredMode: configuredAccessMode(),
       })
-      noteInjection(memory, effectiveSession, result)
+      noteInjection(memory, effectiveSession, result, characterCtx.characterId)
       // v2.3.8：累积 shadow 统计（供 auto 判据与 /brain access）。
       noteAccessShadowStats(memory, result)
       // v2.3.4（P0a）：记住本轮注入的事实 —— 下一轮用户文本命中确认/否定词时给它计数。
@@ -1702,7 +1728,7 @@ export function createContextService({ ctx, config, log }) {
           /* 记录失败不影响注入 */
         }
       }
-      rememberRecall(effectiveSession, {
+      rememberRecall(effectiveSession, characterCtx.characterId, {
         count: result.stats.workingMemory.count,
         chars: result.stats.workingMemory.chars,
         ids: result.stats.workingMemory.ids,
@@ -1737,7 +1763,7 @@ export function createContextService({ ctx, config, log }) {
           sections: result.sections.length,
           layers: { memory: Boolean(memory), mood: Boolean(mood), persona: Boolean(persona) },
           latestUserChars: userText.length,
-          workingMemory: lastRecallOf(effectiveSession),
+          workingMemory: lastRecallOf(effectiveSession, characterCtx.characterId),
           stats: result.stats,
         })
       }
@@ -1788,9 +1814,9 @@ export function createContextService({ ctx, config, log }) {
       recentUserTexts,
       recallState:
         advanceState === true
-          ? recallStateFor(sessionId)
-          : typeof sessionId === 'string' && recallStates.has(sessionId)
-            ? recallStates.get(sessionId)
+          ? recallStateFor(sessionId, characterCtx.characterId)
+          : typeof sessionId === 'string' && recallStates.has(observationKey(sessionId, characterCtx.characterId))
+            ? recallStates.get(observationKey(sessionId, characterCtx.characterId))
             : undefined,
       sessionId,
       advanceState,
@@ -1804,7 +1830,7 @@ export function createContextService({ ctx, config, log }) {
     })
     // v2.3.8：预览（advanceState:false）不累积 shadow 统计——否则看一次 /brain 就污染切换判据。
     if (advanceState) noteAccessShadowStats(memory, result)
-    if (advanceState) noteInjection(memory, sessionId, result)
+    if (advanceState) noteInjection(memory, sessionId, result, characterCtx.characterId)
     // v2.3.4（P0a）：只有真实注入（advanceState）才记待反馈事实；预览不污染。
     if (advanceState && memory && typeof memory.markFactsInjected === 'function') {
       try {
@@ -1813,7 +1839,7 @@ export function createContextService({ ctx, config, log }) {
         /* 记录失败不影响注入 */
       }
     }
-    rememberRecall(sessionId, {
+    rememberRecall(sessionId, characterCtx.characterId, {
       count: result.stats.workingMemory.count,
       chars: result.stats.workingMemory.chars,
       ids: result.stats.workingMemory.ids,
@@ -1883,9 +1909,9 @@ export function createContextService({ ctx, config, log }) {
     return consolidator.consolidateNow(sessionId, { reason: 'manual' })
   }
 
-  /** 最近一次工作记忆注入统计（/brain 与 snapshot 用）。 */
-  function lastRecallStats(sessionId = '') {
-    const value = lastRecallOf(sessionId)
+  /** 最近一次工作记忆注入统计（/brain 与 snapshot 用；v2.5.0 按会话+角色取）。 */
+  function lastRecallStats(sessionId = '', characterId = '') {
+    const value = lastRecallOf(sessionId, characterId)
     return { ...value, ids: [...value.ids], sources: [...(value.sources ?? [])] }
   }
 
@@ -2203,7 +2229,9 @@ export function buildCommandDefinition({ ctx, config, log }) {
       const persona = layer(ctx, 'brainPersona')
       const context = layer(ctx, 'brainContext')
 
-      if (command === '' || command === 'status') return overview({ memory, mood, persona, context, config })
+      if (command === '' || command === 'status') {
+        return overview({ memory, mood, persona, context, config, sessionId })
+      }
       // v2.5.0（Phase 1）：降级/健康面必须可见。
       if (command === 'health' || command === '健康' || command === '健康状态') {
         return healthView({ memory, mood, persona, context, sessionId })
@@ -2212,7 +2240,7 @@ export function buildCommandDefinition({ ctx, config, log }) {
         const query = args.slice(1).join(' ').trim()
         return query.length > 0
           ? memorySearchView({ memory, query, sessionId })
-          : memoryView({ memory, context })
+          : memoryView({ memory, context, sessionId })
       }
       if (command === 'recall') {
         const query = args.slice(1).join(' ').trim()
@@ -2302,8 +2330,20 @@ async function consolidateView({ context, sessionId }) {
   return { kind: 'error', text: reason }
 }
 
+/** 命令视图用：按会话解析当前角色（拒绝时返回空串，不猜测）。 */
+function sessionCharacterOf(memory, sessionId) {
+  try {
+    if (memory && typeof memory.characterForSession === 'function' && typeof sessionId === 'string') {
+      return memory.characterForSession(sessionId) ?? ''
+    }
+  } catch {
+    /* 降级为无角色 */
+  }
+  return ''
+}
+
 /** `/brain` 总览。 */
-function overview({ memory, mood, persona, context, config }) {
+function overview({ memory, mood, persona, context, config, sessionId = '' }) {
   const lines = ['DSH 助手大脑']
   if (memory && typeof memory.snapshot === 'function') {
     const snapshot = memory.snapshot()
@@ -2316,7 +2356,7 @@ function overview({ memory, mood, persona, context, config }) {
       `上次整理：${counts.lastConsolidateAt ?? '（还没有）'}`,
     ]
     if (context && typeof context.lastRecallStats === 'function') {
-      const recall = context.lastRecallStats()
+      const recall = context.lastRecallStats(sessionId, sessionCharacterOf(memory, sessionId))
       parts.push(`本轮工作记忆注入：${recall.count} 条 ${recall.chars} 字`)
     }
     lines.push(parts.join(' · '))
@@ -2555,7 +2595,7 @@ function memorySearchView({ memory, query, sessionId }) {
 }
 
 /** `/brain memory`。 */
-function memoryView({ memory, context }) {
+function memoryView({ memory, context, sessionId = '' }) {
   if (!memory || typeof memory.snapshot !== 'function') return { kind: 'error', text: missing('记忆') }
   const snapshot = memory.snapshot()
   const memoryConfig = memory.config ?? {}
@@ -2568,8 +2608,22 @@ function memoryView({ memory, context }) {
           .slice(0, 8)
           .map((fact) => `  - [${fact.kind}] ${oneLine(fact.text, 50)}`)
           .join('\n')
-  lines.push(`用户侧事实：\n${kindList(snapshot.facts.user)}`)
-  lines.push(`助手侧事实：\n${kindList(snapshot.facts.self)}`)
+  // v2.5.0：命令面同样走边界——只列本会话角色的私有事实，避免管理视图变成跨角色泄漏通道。
+  const viewCharacter = sessionCharacterOf(memory, sessionId)
+  const scopedFacts =
+    viewCharacter.length > 0 && typeof memory.facts === 'function'
+      ? { user: memory.facts('user', { characterId: viewCharacter }), self: memory.facts('self', { characterId: viewCharacter }) }
+      : { user: [], self: [] }
+  lines.push(
+    viewCharacter.length > 0
+      ? `本角色（${viewCharacter}）用户侧事实：\n${kindList(scopedFacts.user)}`
+      : '本角色事实：（当前会话没有可确认的角色，已按 fail-closed 隐藏）',
+  )
+  lines.push(
+    viewCharacter.length > 0
+      ? `本角色（${viewCharacter}）助手侧事实：\n${kindList(scopedFacts.self)}`
+      : '本角色助手侧事实：（已隐藏）',
+  )
   // v2.3.2：事实作用域分布（global 跨会话可见；session 只在本会话注入；entity 只在本轮焦点对象时注入）。
   const byScope = snapshot.counts.factsByScope
   if (byScope !== undefined && byScope !== null) {
@@ -2578,14 +2632,22 @@ function memoryView({ memory, context }) {
         `（过滤 ${memoryConfig.factScopeFilter === false ? '关' : '开'}）`,
     )
   }
-  if (snapshot.summaries.user.text.length > 0) lines.push(`用户侧摘要：${oneLine(snapshot.summaries.user.text, 120)}`)
-  if (snapshot.summaries.self.text.length > 0) lines.push(`助手侧摘要：${oneLine(snapshot.summaries.self.text, 120)}`)
+  // v2.5.0：摘要同样按角色取，命令面不展示其他角色。
+  const viewSummaries =
+    viewCharacter.length > 0 && typeof memory.summaries === 'function'
+      ? memory.summaries(viewCharacter)
+      : { user: { text: '' }, self: { text: '' } }
+  if (viewSummaries.user.text.length > 0) lines.push(`本角色用户侧摘要：${oneLine(viewSummaries.user.text, 120)}`)
+  if (viewSummaries.self.text.length > 0) lines.push(`本角色助手侧摘要：${oneLine(viewSummaries.self.text, 120)}`)
   // 情节记忆：后台消化产出的小摘要（原文仍在 memory_turns，这里只是指针摘要）。
   const counts = snapshot.counts
   lines.push(
     `长期记忆：已整理 ${counts.consolidated ?? 0} 轮 / 待整理 ${counts.unconsolidated ?? 0} 轮，情节 ${counts.episodes ?? 0} 条`,
   )
-  const episodes = Array.isArray(snapshot.episodes) ? snapshot.episodes : []
+  const episodes =
+    viewCharacter.length > 0 && typeof memory.episodes === 'function'
+      ? memory.episodes(12, { characterId: viewCharacter })
+      : []
   if (episodes.length === 0) {
     lines.push('情节记忆：（空）')
   } else {
@@ -2595,7 +2657,7 @@ function memoryView({ memory, context }) {
     }
   }
   if (context && typeof context.lastRecallStats === 'function') {
-    const recall = context.lastRecallStats()
+    const recall = context.lastRecallStats(sessionId, sessionCharacterOf(memory, sessionId))
     lines.push(`本轮工作记忆：注入 ${recall.count} 条 ${recall.chars} 字${recall.ids.length > 0 ? `（${recall.ids.join(', ')}）` : ''}`)
   }
   lines.push(

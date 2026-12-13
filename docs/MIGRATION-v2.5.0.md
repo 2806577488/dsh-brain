@@ -10,14 +10,16 @@
 2. 为 `characters` 与 `session_character` 中出现的每个角色建 `space:<character_id>`；
 3. 重建 `mood_state / persona_traits / persona_baseline`（加 `character_id`），
    `mood_history` 补列；
-4. 处理无法确认归属的数据（见下表）；
-5. `schema_version` 13 → 14。
+4. 重建 `memory_summaries`（摘要按角色；旧快照里仍是 `side` 主键的库会由幂等补迁移处理）；
+5. 处理无法确认归属的数据（见下表）；
+6. `schema_version` 13 → 14。
 
 ## 旧数据归属规则
 
 | 数据 | 单角色部署 | 多角色部署 |
 |---|---|---|
 | 旧情绪 / 人格（无 `character_id`） | 归默认角色 `self`，行为连续 | 进 `memory_quarantine`，任何角色都不继承 |
+| 旧滚动摘要（无 `character_id`） | 归 `self` | 进隔离区（含私人内容，不继承） |
 | 残留 `global` 事实 | 进隔离区（v2.3.5 起本就不再注入） | 进隔离区 |
 | 空 `character_id` 的轮次/事实/情节/实体 | 进隔离区 | 进隔离区 |
 
@@ -51,10 +53,16 @@ SELECT source_table, reason, COUNT(*) FROM memory_quarantine GROUP BY source_tab
 | 事实上限 | 所有角色共享一个池 | 每角色独立；`maxFactsTotal` 为可选的全局硬上限 |
 | 采集落库失败 | 删 pending + 推水位（丢消息） | 保留 pending + 不推水位（可重放） |
 | 初始化失败 | 静默半初始化 | `health()=unavailable`、不订阅采集、fail-closed |
+| 运行时缺 `character_id` 写入 | 数据库默认归 `self` | 拒绝写入；多角色进隔离区；单角色由代码适配层显式回退并记日志 |
+| `/brain search|memory <词>` | 全库检索 | 按当前会话角色过滤；未绑定拒绝 |
 
 单角色部署默认行为保持不变；升级后无需改配置。
 
 ## 回滚
 
 数据库格式向前兼容：v2.4.0 代码打开 schema 14 库时会忽略新表/新列（`CREATE TABLE IF NOT EXISTS`
-与按列名查询）。若要回滚插件版本，直接换回 v2.4.0 即可；隔离区数据会保留但不会被旧代码读取。
+与按列名查询）。隔离区数据会保留但不会被旧代码读取。
+
+**安全提示：回滚兼容 ≠ 回滚后仍然安全。** v2.4.0 本身存在跨角色检索与全局会话状态问题。
+多角色环境回滚到 v2.4.0 时，**不能承诺角色记忆隔离**；必要时应同时禁用记忆检索
+（把 `dsh-context` 行 `enabled: false`，或整体停用 `dsh-memory`），待升级回 v2.5.0 后再恢复。
