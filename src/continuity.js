@@ -2257,6 +2257,11 @@ export function createContinuityStore({
     if (statements === null) {
       return { ok: false, scanned: 0, migrated: 0, skipped: 0, reason: 'storage-unavailable', errors: [] }
     }
+    // v3.8.5（S8）：迁移结果必须经过领域校验；没有 registry 时 fail-closed，
+    // 不允许把未校验的数据写回。
+    if (extensionValidator === null) {
+      return { ok: false, scanned: 0, migrated: 0, skipped: 0, reason: 'validator-missing', errors: [] }
+    }
     const where = ['character_id = ?', 'schema_version < ?']
     const params = [scope, version]
     const targetDomain = cleanId(domainKey)

@@ -1,5 +1,11 @@
 # 变更记录
 
+## v3.8.5 — S7/S8 收口
+
+- 旧库去重注释改为按 MIN(rowid) 保留；continuity 扩展迁移器无 registry 时
+  fail-closed（validator-missing），不写未校验数据。
+- 全量 38 个入口通过。
+
 ## v3.8.4 — S6：实体层默认关闭医疗
 
 - `entities.js` 的 `domainsOf()` 缺省改为 `medical:false`；通用低层调用不再默认

@@ -718,7 +718,7 @@ function applySql(db, statements) {
  * v3.8.1（R-S1）：`shared_knowledge` 的 (grant_id, 资源类型, 资源 id) 唯一约束。
  *
  * 同进程靠「先查后插」保证幂等，但两个进程并发交付同一 grant 会各插一条。
- * 加约束前先按同样键去重（保留最早一行），否则旧库建索引会失败；
+ * 加约束前先按同样键去重（按 MIN(rowid) 保留一行），否则旧库建索引会失败；
  * 去重与建索引都失败时只记日志，不阻塞打开（读取侧仍按 active 过滤）。
  *
  * @param {import('node:sqlite').DatabaseSync} db 核心连接。
