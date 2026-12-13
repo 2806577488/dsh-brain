@@ -1,9 +1,9 @@
 # Phase 3 交付证据
 
-**当前阶段：** 3.1（认知主体）+ 3.2（人格/关系）+ 3.3（授权/共享）
-**代码版本：** v3.2.0（schema 14 增量）
-**设计：** [DESIGN-phase3-cognition.md](DESIGN-phase3-cognition.md) / [DESIGN-phase3-evolution.md](DESIGN-phase3-evolution.md) / [DESIGN-phase3-sharing.md](DESIGN-phase3-sharing.md)
-**迁移：** [MIGRATION-phase3-1.md](MIGRATION-phase3-1.md) / [MIGRATION-phase3-2.md](MIGRATION-phase3-2.md) / [MIGRATION-phase3-3.md](MIGRATION-phase3-3.md)
+**当前阶段：** Phase 3 完成（3.1 认知 / 3.2 人格关系 / 3.3 授权共享 / 3.4 知识交流）
+**代码版本：** v3.3.0（schema 14 增量）
+**设计：** [DESIGN-phase3-cognition.md](DESIGN-phase3-cognition.md) / [DESIGN-phase3-evolution.md](DESIGN-phase3-evolution.md) / [DESIGN-phase3-sharing.md](DESIGN-phase3-sharing.md) / [DESIGN-phase3-exchange.md](DESIGN-phase3-exchange.md)
+**迁移：** [MIGRATION-phase3-1.md](MIGRATION-phase3-1.md) / [MIGRATION-phase3-2.md](MIGRATION-phase3-2.md) / [MIGRATION-phase3-3.md](MIGRATION-phase3-3.md) / [MIGRATION-phase3-4.md](MIGRATION-phase3-4.md)
 
 ---
 
@@ -54,9 +54,24 @@
 
 ---
 
+## 1.7 Phase 3.4 交付（v3.3.0）
+
+| 要求 | 实现 |
+|---|---|
+| Knowledge Exchange | 接收角色评估共享知识（accepted/questioned/rejected），形成独立 belief |
+| 来源标记 | `beliefs.source_type='shared_knowledge'` + `shared_knowledge_id` |
+| 不冒充亲历 | 共享内容不写入 observations（亲历）/episodes，不写 persona_baseline |
+| 重新评估 | 授权撤销/共享撤销/过期 → 相关 belief 进入 challenged，保留历史 |
+| Context Composer | `composeCognitiveContext()` 返回带来源标签的完整结构；shared 二次校验 grant |
+| 边界 | 全部经 Boundary；接收者不能伪造，未绑定拒绝 |
+
+测试：`test/phase3-4.test.mjs` 10 项；输出 [evidence/phase3-4.txt](evidence/phase3-4.txt)。
+
+---
+
 ## 2. 测试
 
-### 全量（24 个入口，串行）
+### 全量（25 个入口，串行）
 
 ```text
 PASS test\access-auto.test.mjs
@@ -65,14 +80,15 @@ PASS test\phase2-4.test.mjs
 PASS test\phase3-1.test.mjs
 PASS test\phase3-2.test.mjs
 PASS test\phase3-3.test.mjs
+PASS test\phase3-4.test.mjs
 PASS test\role.test.mjs
 PASS test\scope.test.mjs
 PASS test\smoke.mjs
 PASS test\e2e.mjs
-TOTAL=24 FAIL=0
+TOTAL=25 FAIL=0
 ```
 
-完整列表：[evidence/full-suite-phase3-3.txt](evidence/full-suite-phase3-3.txt)。
+完整列表：[evidence/full-suite-phase3-4.txt](evidence/full-suite-phase3-4.txt)。
 
 ### Phase 3.1（11 项）
 
@@ -133,6 +149,24 @@ ok 13 - 未绑定会话：授权与共享知识全部拒绝
 
 完整输出：[evidence/phase3-3.txt](evidence/phase3-3.txt)。
 
+### Phase 3.4（10 项）
+
+```text
+ok 1  - 接收角色可独立评估共享知识（重复评估更新，不重复记录）
+ok 2  - 基于共享知识形成接收角色自己的 belief，来源标记 shared_knowledge
+ok 3  - 共享知识不会被写成接收角色的亲身观察/经历
+ok 4  - Context Composer：带来源标签，包含共享知识及其评估
+ok 5  - Context Composer：A 看不到 B 的共享知识
+ok 6  - 撤销授权：B 的相关观点进入 challenged，历史记录原因
+ok 7  - 接收角色主动撤销共享知识：相关观点重新评估
+ok 8  - 共享知识过期后重新评估：观点 challenged
+ok 9  - 接收者校验：C 不能评估或转化 B 的共享知识
+ok 10 - 未绑定会话：评估/转化/重新评估/Composer 全部拒绝
+全部通过：10 项
+```
+
+完整输出：[evidence/phase3-4.txt](evidence/phase3-4.txt)。
+
 ---
 
 ## 3. 迁移实测（旧 v2.9.0 库）
@@ -179,6 +213,21 @@ reopen_shared=1
 
 完整输出：[evidence/sharing-migration.txt](evidence/sharing-migration.txt)。
 
+### 3.4：旧 v3.2.0 库 beliefs 补列/评估表
+
+```text
+beliefs_source_type=true
+beliefs_shared_id=true
+assessments_table=true
+assessment=accepted
+belief_source=shared_knowledge
+after_revoke=challenged
+reopen_beliefs=1
+reopen_source=shared_knowledge
+```
+
+完整输出：[evidence/exchange-migration.txt](evidence/exchange-migration.txt)。
+
 ---
 
 ## 4. 关键约束
@@ -195,9 +244,19 @@ reopen_shared=1
 | 关系变化 | 按角色独立，写历史；情绪不自动改人格 |
 | 授权 | 默认拒绝；只有 active、未过期、资源匹配的 grant 可交付 |
 | 共享 | 内容快照 + 来源；撤销 grant 级联 shared revoked；未来资源不自动共享 |
+| 知识交流 | 共享内容只能形成接收角色自己的 belief（source=shared_knowledge），不能写成亲历 |
+| 重新评估 | 撤销/过期/纠错 → belief challenged，历史保留；Composer 排除失效 shared |
 
 ---
 
-## 5. 下一步
+## 5. Phase 3 完成说明
 
-- **3.4**：Knowledge Exchange、独立评估、Context Composer 完整升级。
+Phase 3 的四个子阶段已全部交付：
+
+- 3.1 独立认知主体；
+- 3.2 人格与关系演化；
+- 3.3 受控跨角色授权与 Shared Knowledge；
+- 3.4 知识交流、独立评估、Context Composer。
+
+未实现（按文档明确排除）：多智能体自主协作、无限制自动共享、人格完全自主重写、
+无限制后台认知循环、外部知识图谱。

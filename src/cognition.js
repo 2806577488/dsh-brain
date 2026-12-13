@@ -13,6 +13,7 @@ import { shortId } from './store.js'
 export const OBSERVATION_TYPES = Object.freeze(['fact', 'behavior', 'outcome', 'inference', 'observation'])
 export const OBSERVATION_SOURCES = Object.freeze(['user_said', 'model_inference', 'shared_knowledge', 'system'])
 export const BELIEF_STATUSES = Object.freeze(['active', 'challenged', 'revised', 'superseded'])
+export const BELIEF_SOURCES = Object.freeze(['self_inference', 'self_observation', 'shared_knowledge', 'user_stated'])
 
 const clamp01 = (value, fallback = 0.5) => {
   const number = Number(value)
@@ -80,8 +81,8 @@ export function createCognitionStore({ db, log, now = () => new Date().toISOStri
   const insertBelief = db.prepare(
     `INSERT INTO beliefs(
        id, character_id, subject_type, subject_id, proposition, confidence, status,
-       evidence_refs, source_turn_id, created_at, updated_at)
-     VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       evidence_refs, source_type, shared_knowledge_id, source_turn_id, created_at, updated_at)
+     VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   )
   const updateBeliefStmt = db.prepare(
     `UPDATE beliefs SET confidence = ?, status = ?, evidence_refs = ?, updated_at = ?
@@ -137,6 +138,8 @@ export function createCognitionStore({ db, log, now = () => new Date().toISOStri
       confidence: Number(row.confidence) || 0,
       status: row.status,
       evidenceRefs: parseRefs(row.evidence_refs),
+      sourceType: row.source_type ?? 'self_inference',
+      sharedKnowledgeId: row.shared_knowledge_id ?? null,
       sourceTurnId: row.source_turn_id,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
@@ -281,6 +284,8 @@ export function createCognitionStore({ db, log, now = () => new Date().toISOStri
     proposition,
     confidence = 0.5,
     evidenceRefs = [],
+    sourceType = 'self_inference',
+    sharedKnowledgeId,
     sourceTurnId,
   } = {}) {
     const scope = String(characterId ?? '').trim()
@@ -302,6 +307,8 @@ export function createCognitionStore({ db, log, now = () => new Date().toISOStri
       clamp01(confidence, 0.5),
       'active',
       JSON.stringify(refs),
+      BELIEF_SOURCES.includes(sourceType) ? sourceType : 'self_inference',
+      typeof sharedKnowledgeId === 'string' && sharedKnowledgeId.length > 0 ? sharedKnowledgeId : null,
       typeof sourceTurnId === 'string' && sourceTurnId.length > 0 ? sourceTurnId : null,
       at,
       at,
@@ -367,6 +374,21 @@ export function createCognitionStore({ db, log, now = () => new Date().toISOStri
       sourceTurnId: row.source_turn_id,
       at: row.at,
     }))
+  }
+
+  /** 由某条共享知识形成的观点（Phase 3.4；撤销/过期时用于重新评估）。 */
+  function beliefsBySharedKnowledge(characterId, sharedKnowledgeId, { limit = 50 } = {}) {
+    const scope = String(characterId ?? '').trim()
+    const key = String(sharedKnowledgeId ?? '').trim()
+    if (scope.length === 0 || key.length === 0) return []
+    return db
+      .prepare(
+        `SELECT * FROM beliefs WHERE character_id = ? AND shared_knowledge_id = ?
+          ORDER BY updated_at DESC LIMIT ?`,
+      )
+      .all(scope, key, Math.max(1, Number(limit) || 50))
+      .map(rowToBelief)
+      .filter(Boolean)
   }
 
   function applyBeliefChange(
@@ -496,6 +518,7 @@ export function createCognitionStore({ db, log, now = () => new Date().toISOStri
     challengeBelief,
     supersedeBelief,
     beliefHistory,
+    beliefsBySharedKnowledge,
     buildCognitiveContext,
   }
 }

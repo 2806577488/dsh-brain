@@ -30,11 +30,21 @@ $node = 'C:\Users\Administrator\.dsh\dsh-runtimes\dsh-next-primary-runtime\depen
 & $node test\phase3-1.test.mjs     # 11 项：v3.0.0 Phase 3.1 认知档案/观察/观点
 & $node test\phase3-2.test.mjs     # 11 项：v3.1.0 Phase 3.2 人格演化/关系
 & $node test\phase3-3.test.mjs     # 13 项：v3.2.0 Phase 3.3 跨角色授权/共享
+& $node test\phase3-4.test.mjs     # 10 项：v3.3.0 Phase 3.4 知识交流/Composer
 & $node test\mood-fix-check.mjs   # 情绪回归探针
 & $node tools\verify-learning.mjs # 召回自学习端到端
 ```
 
 全部跑完都是退出码 0（`e2e.mjs` 在 v2.3.1 修好了收尾的 EPERM）。
+
+## v3.3.0 回归（`test/phase3-4.test.mjs`；schema 14 增量）
+
+- **知识交流**：评估共享知识（幂等更新）；形成接收角色自己的 belief，
+  `source_type=shared_knowledge`、`shared_knowledge_id`。
+- **不冒充亲历**：共享内容不写入 observation/episode。
+- **重新评估**：撤销 grant、撤销 shared、过期 → 相关 belief challenged，历史保留。
+- **Composer**：来源标签完整；A 看不到 B 的共享知识；撤销后不注入。
+- **隔离**：C 不能评估/转化 B 的共享知识；未绑定拒绝。
 
 ## v3.2.0 回归（`test/phase3-3.test.mjs`；schema 14 增量）
 

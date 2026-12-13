@@ -1,0 +1,8 @@
+﻿beliefs_source_type=true
+beliefs_shared_id=true
+assessments_table=true
+assessment=accepted
+belief_source=shared_knowledge
+after_revoke=challenged
+reopen_beliefs=1
+reopen_source=shared_knowledge

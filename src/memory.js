@@ -1034,6 +1034,28 @@ export function createMemoryService({ ctx, config, log, dir }) {
     return null
   }
 
+  /**
+   * Phase 3.4：共享知识失效（授权撤销/共享撤销/过期）时，
+   * 把接收角色基于它形成的观点标记为 challenged（保留历史，不删除）。
+   */
+  function reevaluateSharedBeliefs(shared, reason) {
+    const cognition = cognitionStore()
+    if (cognition === null || shared === null) return []
+    const beliefs = cognition.beliefsBySharedKnowledge(shared.recipientCharacterId, shared.id)
+    const changed = []
+    for (const belief of beliefs) {
+      if (belief.status === 'superseded') continue
+      const updated = cognition.challengeBelief(belief.id, {
+        characterId: shared.recipientCharacterId,
+        evidenceRefs: [shared.id],
+        reason,
+        sourceTurnId: null,
+      })
+      if (updated !== null) changed.push(updated)
+    }
+    return changed
+  }
+
   /** 把无法归属的数据放进隔离区（绝不抛；失败只记日志）。 */
   function quarantineRow(sourceTable, sourceId, payload, reason) {
     if (handle === undefined) return false
@@ -4135,9 +4157,14 @@ export function createMemoryService({ ctx, config, log, dir }) {
       const store = sharingStore()
       if (!store) return null
       const characterId = entityCharacterOf(options)
-      return characterId === null
-        ? null
-        : store.revokeGrant(grantId, { actorCharacterId: characterId, reason: options.reason })
+      if (characterId === null) return null
+      const revoked = store.revokeGrant(grantId, { actorCharacterId: characterId, reason: options.reason })
+      if (revoked !== null) {
+        for (const shared of store.sharedByGrant(revoked.id)) {
+          if (shared.status === 'revoked') reevaluateSharedBeliefs(shared, 'grant-revoked')
+        }
+      }
+      return revoked
     },
     sharedKnowledgeDeliver(grantId, options = {}) {
       const store = sharingStore()
@@ -4183,9 +4210,136 @@ export function createMemoryService({ ctx, config, log, dir }) {
       const store = sharingStore()
       if (!store) return null
       const recipient = entityCharacterOf(options)
-      return recipient === null
-        ? null
-        : store.revokeSharedKnowledge(sharedKnowledgeId, { actorCharacterId: recipient, reason: options.reason })
+      if (recipient === null) return null
+      const revoked = store.revokeSharedKnowledge(sharedKnowledgeId, {
+        actorCharacterId: recipient,
+        reason: options.reason,
+      })
+      if (revoked !== null) reevaluateSharedBeliefs(revoked, 'shared-revoked')
+      return revoked
+    },
+    /**
+     * v3.3.0（Phase 3.4）：Knowledge Exchange。
+     * 接收角色评估共享知识，并可基于它形成自己的 belief（来源标记 shared_knowledge）。
+     * 共享内容不能写成接收角色的 observation/experience。
+     */
+    sharedKnowledgeAssess(sharedKnowledgeId, input = {}, options = {}) {
+      const store = sharingStore()
+      if (!store) return null
+      const recipient = entityCharacterOf(options)
+      if (recipient === null) return null
+      return store.assessSharedKnowledge({
+        sharedKnowledgeId,
+        recipientCharacterId: recipient,
+        assessment: input.assessment,
+        confidence: input.confidence,
+        note: input.note,
+      })
+    },
+    knowledgeExchangeToBelief(sharedKnowledgeId, input = {}, options = {}) {
+      const store = sharingStore()
+      const cognition = cognitionStore()
+      if (!store || !cognition) return null
+      const recipient = entityCharacterOf(options)
+      if (recipient === null) return null
+      const shared = store.getSharedKnowledge(sharedKnowledgeId)
+      if (shared === null || shared.recipientCharacterId !== recipient || shared.status !== 'active') return null
+      return cognition.createBelief({
+        characterId: recipient,
+        subjectType: input.subjectType ?? 'shared_knowledge',
+        subjectId: input.subjectId ?? shared.id,
+        proposition:
+          input.proposition ??
+          `来自 ${shared.sourceCharacterId} 的共享知识：${shared.content}`,
+        confidence: input.confidence ?? shared.confidence,
+        evidenceRefs: [shared.id],
+        sourceType: 'shared_knowledge',
+        sharedKnowledgeId: shared.id,
+      })
+    },
+    sharedKnowledgeReevaluate(sharedKnowledgeId, options = {}) {
+      const store = sharingStore()
+      if (!store) return null
+      const recipient = entityCharacterOf(options)
+      if (recipient === null) return null
+      const shared = store.getSharedKnowledge(sharedKnowledgeId)
+      if (shared === null || shared.recipientCharacterId !== recipient) return null
+      const beliefs = reevaluateSharedBeliefs(shared, options.reason ?? 'manual-reevaluation')
+      return { shared, beliefs }
+    },
+    /**
+     * v3.3.0（Phase 3.4）：Context Composer。
+     * 返回带来源标签的结构化认知上下文；共享知识再次校验 grant，不拼接自然语言。
+     */
+    composeCognitiveContext(options = {}) {
+      const characterId = entityCharacterOf(options)
+      if (characterId === null) return null
+      const cognition = cognitionStore()
+      if (cognition === null) return null
+      const evolution = evolutionStore()
+      const sharing = sharingStore()
+      const limit = Math.max(1, Number(options.limit) || 8)
+      const profile = cognition.getProfile(characterId)
+      const persona = evolution
+        ? {
+            traits: evolution.getTraits({ characterId, side: 'self' }),
+            baseline: evolution.getBaseline({ characterId }),
+          }
+        : null
+      const moodRow = handle.db
+        .prepare("SELECT valence, energy, affection, status FROM mood_state WHERE character_id = ? AND side = 'self'")
+        .get(characterId)
+      const mood = moodRow
+        ? { valence: Number(moodRow.valence), energy: Number(moodRow.energy), affection: Number(moodRow.affection), status: moodRow.status }
+        : null
+      const relationships = evolution ? evolution.listRelationships({ characterId, limit }) : []
+      let entity = null
+      if (typeof options.entityId === 'string' && options.entityId.length > 0) {
+        entity = service.entities()?.get(options.entityId, { characterId }) ?? null
+      }
+      let episode = null
+      if (typeof options.episodeId === 'string' && options.episodeId.length > 0) {
+        episode = episodeStore()?.get(options.episodeId, { characterId }) ?? null
+      }
+      const observations = cognition.listObservations(characterId, {
+        entityId: options.entityId,
+        episodeId: options.episodeId,
+        limit,
+      })
+      const beliefs = cognition.listBeliefs(characterId, {
+        subjectType: typeof options.entityId === 'string' ? 'entity' : undefined,
+        subjectId: options.entityId,
+        limit,
+      })
+      const sharedKnowledge = []
+      if (sharing !== null) {
+        for (const shared of sharing.listSharedKnowledge(characterId, { status: 'active', limit })) {
+          const check = sharing.validateGrant({
+            grantId: shared.grantId,
+            recipientCharacterId: characterId,
+            resourceType: shared.sourceResourceType,
+            resourceId: shared.sourceResourceId ?? undefined,
+          })
+          if (!check.active) continue
+          sharedKnowledge.push({
+            ...shared,
+            assessment: sharing.getAssessment(shared.id, { recipientCharacterId: characterId }),
+            sourceTag: 'SHARED_KNOWLEDGE',
+          })
+        }
+      }
+      return {
+        characterId,
+        profile: profile === null ? null : { ...profile, sourceTag: 'SELF_PROFILE' },
+        persona: persona === null ? null : { ...persona, sourceTag: 'SELF_PERSONA' },
+        mood: mood === null ? null : { ...mood, sourceTag: 'SELF_MOOD' },
+        relationships: relationships.map((item) => ({ ...item, sourceTag: 'SELF_RELATIONSHIP' })),
+        entity: entity === null ? null : { ...entity, sourceTag: 'ENTITY' },
+        episode: episode === null ? null : { ...episode, sourceTag: 'SELF_EPISODE' },
+        observations: observations.map((item) => ({ ...item, sourceTag: 'SELF_OBSERVATION' })),
+        beliefs: beliefs.map((item) => ({ ...item, sourceTag: 'SELF_BELIEF' })),
+        sharedKnowledge,
+      }
     },
     /**
      * v2.3.0 表意识槽位 + 激活扩散：本轮在说谁。

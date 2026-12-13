@@ -1,5 +1,20 @@
 # 变更记录
 
+## v3.3.0 — Phase 3.4：知识交流与 Context Composer（schema 14 增量）
+
+> 设计见 `docs/DESIGN-phase3-exchange.md`，迁移见 `docs/MIGRATION-phase3-4.md`。
+> Phase 3 的四个子阶段到此完成。
+
+- `beliefs` 补 `source_type` 与 `shared_knowledge_id`：区分自我推断/观察/用户陈述/
+  共享知识，共享来源可追溯。
+- 新增 `shared_knowledge_assessments`：接收角色对共享知识的独立评估
+  （accepted/questioned/rejected），重复评估更新。
+- `knowledgeExchangeToBelief()`：基于共享知识形成接收角色自己的观点，不能写成亲历。
+- 撤销授权/共享知识/过期 → 相关 belief 进入 challenged（写 belief_changes）。
+- `composeCognitiveContext()`：按来源标签组装 profile/persona/mood/relationship/
+  entity/episode/observation/belief/sharedKnowledge；shared 再次校验 grant。
+- 测试：`test/phase3-4.test.mjs` 10 项；全量入口 24 → 25，全部通过。
+
 ## v3.2.0 — Phase 3.3：受控跨角色授权与 Shared Knowledge（schema 14 增量）
 
 > 设计见 `docs/DESIGN-phase3-sharing.md`，迁移见 `docs/MIGRATION-phase3-3.md`。

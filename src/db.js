@@ -484,6 +484,8 @@ const SCHEMA_SQL = [
      confidence REAL NOT NULL DEFAULT 0.5,
      status TEXT NOT NULL DEFAULT 'active',
      evidence_refs TEXT NOT NULL DEFAULT '[]',
+     source_type TEXT NOT NULL DEFAULT 'self_inference',
+     shared_knowledge_id TEXT,
      source_turn_id TEXT,
      created_at TEXT NOT NULL,
      updated_at TEXT NOT NULL
@@ -586,6 +588,18 @@ const SCHEMA_SQL = [
      confidence REAL NOT NULL DEFAULT 0.5,
      revoked_at TEXT,
      expires_at TEXT
+   )`,
+  // v3.3.0（Phase 3.4）：接收角色对共享知识的独立评估。
+  `CREATE TABLE IF NOT EXISTS shared_knowledge_assessments (
+     assessment_id TEXT PRIMARY KEY,
+     shared_knowledge_id TEXT NOT NULL,
+     recipient_character_id TEXT NOT NULL,
+     assessment TEXT NOT NULL,
+     confidence REAL NOT NULL DEFAULT 0.5,
+     note TEXT,
+     created_at TEXT NOT NULL,
+     updated_at TEXT NOT NULL,
+     UNIQUE(recipient_character_id, shared_knowledge_id)
    )`,
   // v2.3.0：表意识槽位（"眼下在说谁"）。
   //
@@ -723,6 +737,9 @@ const INDEX_SQL = [
   'CREATE INDEX IF NOT EXISTS idx_access_grants_recipient ON memory_access_grants(recipient_character_id, status)',
   'CREATE INDEX IF NOT EXISTS idx_shared_knowledge_recipient ON shared_knowledge(recipient_character_id, status)',
   'CREATE INDEX IF NOT EXISTS idx_shared_knowledge_grant ON shared_knowledge(grant_id)',
+  // v3.3.0（Phase 3.4）：观点按共享知识来源反查；评估按接收者。
+  'CREATE INDEX IF NOT EXISTS idx_beliefs_shared ON beliefs(character_id, shared_knowledge_id)',
+  'CREATE INDEX IF NOT EXISTS idx_shared_assessments_recipient ON shared_knowledge_assessments(recipient_character_id, updated_at DESC)',
   // v2.3.6（P0.6）：护栏日志按时间/会话回放。
   'CREATE INDEX IF NOT EXISTS idx_guardrail_log_at ON guardrail_log(at DESC)',
   'CREATE INDEX IF NOT EXISTS idx_guardrail_log_session ON guardrail_log(session_id, at DESC)',
@@ -787,6 +804,9 @@ function ensureSchema(db, meta) {
   // v2.6.0（Phase 2.1）：实体状态与合并审计。
   ensureColumn(db, 'entities', 'status', "status TEXT NOT NULL DEFAULT 'active'")
   ensureColumn(db, 'entities', 'merged_into', 'merged_into TEXT')
+  // v3.3.0（Phase 3.4）：观点来源标记（共享知识不能伪装成亲身经历）。
+  ensureColumn(db, 'beliefs', 'source_type', "source_type TEXT NOT NULL DEFAULT 'self_inference'")
+  ensureColumn(db, 'beliefs', 'shared_knowledge_id', 'shared_knowledge_id TEXT')
   // v2.3.4（心智回路 P0a）：置信度来源与确认/否定计数。旧库幂等补列，
   // 旧行按 `consolidated` / 0 / 0 处理（conf = 0.5 = 未知，不假装有数字）。
   ensureColumn(db, 'memory_facts', 'source_kind', "source_kind TEXT NOT NULL DEFAULT 'consolidated'")

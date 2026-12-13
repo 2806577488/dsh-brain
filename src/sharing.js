@@ -18,6 +18,7 @@ export const GRANT_SCOPES = Object.freeze([
 export const GRANT_PERMISSIONS = Object.freeze(['read', 'receive', 'reference'])
 export const GRANT_STATUSES = Object.freeze(['pending', 'active', 'revoked', 'expired'])
 export const GRANT_RESOURCE_TYPES = Object.freeze(['memory_fact', 'episode', 'observation', 'entity', 'curated'])
+export const SHARED_ASSESSMENTS = Object.freeze(['accepted', 'questioned', 'rejected'])
 export const FORBIDDEN_SCOPES = Object.freeze([
   'all_memory',
   'all_episodes',
@@ -97,6 +98,23 @@ export function createSharingStore({ db, log, now = () => new Date().toISOString
     `SELECT * FROM shared_knowledge WHERE recipient_character_id = ? AND (? = 'all' OR status = ?)
       ORDER BY received_at DESC LIMIT ?`,
   )
+  const selectAssessment = db.prepare(
+    'SELECT * FROM shared_knowledge_assessments WHERE recipient_character_id = ? AND shared_knowledge_id = ?',
+  )
+  const upsertAssessment = db.prepare(
+    `INSERT INTO shared_knowledge_assessments(
+       assessment_id, shared_knowledge_id, recipient_character_id, assessment, confidence, note, created_at, updated_at)
+     VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(recipient_character_id, shared_knowledge_id) DO UPDATE SET
+       assessment = excluded.assessment,
+       confidence = excluded.confidence,
+       note = excluded.note,
+       updated_at = excluded.updated_at`,
+  )
+  const selectAssessments = db.prepare(
+    'SELECT * FROM shared_knowledge_assessments WHERE recipient_character_id = ? ORDER BY updated_at DESC LIMIT ?',
+  )
+  const selectSharedByGrant = db.prepare('SELECT * FROM shared_knowledge WHERE grant_id = ? ORDER BY received_at DESC')
 
   function rowToGrant(row) {
     if (!row) return null
@@ -373,6 +391,69 @@ export function createSharingStore({ db, log, now = () => new Date().toISOString
       .filter(Boolean)
   }
 
+  function rowToAssessment(row) {
+    if (!row) return null
+    return {
+      id: row.assessment_id,
+      sharedKnowledgeId: row.shared_knowledge_id,
+      recipientCharacterId: row.recipient_character_id,
+      assessment: row.assessment,
+      confidence: Number(row.confidence) || 0,
+      note: row.note,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    }
+  }
+
+  /**
+   * 接收角色对共享知识做独立评估（accepted / questioned / rejected）。
+   * 只允许接收者本人评估 active 的共享知识；同一共享知识重复评估更新记录。
+   */
+  function assessSharedKnowledge({
+    sharedKnowledgeId,
+    recipientCharacterId,
+    assessment,
+    confidence = 0.5,
+    note,
+  } = {}) {
+    const shared = getSharedKnowledge(sharedKnowledgeId)
+    if (!shared) return null
+    if (String(recipientCharacterId ?? '') !== shared.recipientCharacterId) return null
+    if (shared.status !== 'active') return null
+    if (!SHARED_ASSESSMENTS.includes(assessment)) return null
+    const at = now()
+    upsertAssessment.run(
+      shortId('assess'),
+      shared.id,
+      shared.recipientCharacterId,
+      assessment,
+      clamp01(confidence, 0.5),
+      typeof note === 'string' && note.length > 0 ? note.slice(0, 400) : null,
+      at,
+      at,
+    )
+    log?.('shared-knowledge-assessed', {
+      id: shared.id,
+      recipient: shared.recipientCharacterId,
+      assessment,
+    })
+    return rowToAssessment(selectAssessment.get(shared.recipientCharacterId, shared.id))
+  }
+
+  function getAssessment(sharedKnowledgeId, { recipientCharacterId } = {}) {
+    return rowToAssessment(selectAssessment.get(String(recipientCharacterId ?? ''), String(sharedKnowledgeId ?? '')))
+  }
+
+  function listAssessments(recipientCharacterId, { limit = 50 } = {}) {
+    const scope = String(recipientCharacterId ?? '').trim()
+    if (scope.length === 0) return []
+    return selectAssessments.all(scope, Math.max(1, Number(limit) || 50)).map(rowToAssessment).filter(Boolean)
+  }
+
+  function sharedByGrant(grantId) {
+    return selectSharedByGrant.all(String(grantId ?? '')).map(rowToShared).filter(Boolean)
+  }
+
   /** 接收角色可以主动撤销已接收的共享知识（源记录不受影响）。 */
   function revokeSharedKnowledge(sharedKnowledgeId, { actorCharacterId, reason } = {}) {
     const shared = getSharedKnowledge(sharedKnowledgeId)
@@ -396,6 +477,10 @@ export function createSharingStore({ db, log, now = () => new Date().toISOString
     createSharedKnowledge,
     getSharedKnowledge,
     listSharedKnowledge,
+    assessSharedKnowledge,
+    getAssessment,
+    listAssessments,
+    sharedByGrant,
     revokeSharedKnowledge,
   }
 }

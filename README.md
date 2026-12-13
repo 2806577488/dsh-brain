@@ -15,6 +15,21 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v3.3.0：Phase 3.4 知识交流与 Context Composer（schema 14 增量）
+
+> 设计：[docs/DESIGN-phase3-exchange.md](docs/DESIGN-phase3-exchange.md)；
+> 迁移：[docs/MIGRATION-phase3-4.md](docs/MIGRATION-phase3-4.md)。
+
+- **Knowledge Exchange**：接收角色评估共享知识（accepted / questioned / rejected），
+  形成自己的 `belief`（`source_type='shared_knowledge'`）。
+- **不冒充亲历**：共享内容不写入接收角色的 observation/episode/persona_baseline。
+- **重新评估**：授权撤销、共享撤销、过期 → 相关 belief 进入 `challenged`，保留历史。
+- **Context Composer**：`composeCognitiveContext()` 返回带来源标签的
+  profile/persona/mood/relationship/entity/episode/observation/belief/sharedKnowledge；
+  共享知识再次校验 grant。
+- **测试**：`test/phase3-4.test.mjs`（10 项）；全量入口增至 25 个。
+- **Phase 3 完成**：3.1–3.4 四个子阶段全部交付。
+
 ## v3.2.0：Phase 3.3 受控跨角色授权与 Shared Knowledge（schema 14 增量）
 
 > 设计：[docs/DESIGN-phase3-sharing.md](docs/DESIGN-phase3-sharing.md)；
