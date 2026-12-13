@@ -834,6 +834,15 @@ function ensureSchema(db, meta) {
   ensureFactCharacterUniqueness(db, meta.log)
   // Phase 2.1：实体别名 / 角色认知的幂等补迁移。
   migrateEntityPhase2(db, meta.log)
+  // v3.3.4（复核 B5）：已迁移过的旧库也要把 migration 别名置信度补齐到 0.85，
+  // 否则存量用户的别名会永久停留在 candidate。
+  try {
+    db.prepare(
+      "UPDATE entity_aliases SET confidence = 0.85 WHERE source = 'migration' AND confidence < 0.85",
+    ).run()
+  } catch {
+    /* 旧库缺表时忽略（SCHEMA 会创建） */
+  }
   // 迁移失败时的兜底：保证下面的索引引用的列一定存在（旧代码仍按默认 self 工作）。
   ensureColumn(db, 'mood_history', 'character_id', "character_id TEXT NOT NULL DEFAULT 'self'")
   // 索引在补列之后创建：v2.3.5 的角色索引引用了上面才补出来的 `character_id`。

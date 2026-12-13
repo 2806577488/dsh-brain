@@ -211,7 +211,7 @@ export function createSharingStore({ db, log, now = () => new Date().toISOString
     const cleanResourceId =
       typeof resourceId === 'string' && resourceId.trim().length > 0 ? resourceId.trim() : null
     if (scope !== 'curated_summary' && cleanResourceId === null) return null
-    const initialStatus =
+    let initialStatus =
       status === 'pending' ? 'pending' : status === 'active' || status === undefined ? 'active' : null
     if (initialStatus === null) return null
     // v3.3.2（审查 M6）：非法 expiresAt 不得创建“永不过期”的授权。
@@ -219,6 +219,16 @@ export function createSharingStore({ db, log, now = () => new Date().toISOString
     if (typeof expiresAt === 'string' && expiresAt.trim().length > 0) {
       if (!Number.isFinite(Date.parse(expiresAt.trim()))) return null
       cleanExpiresAt = expiresAt.trim()
+    }
+    // v3.3.4（复核 C24）：创建即过期的 active grant 直接标 expired，
+    // 不再短暂显示为 active；pending 保留以便 activate 时拒绝。
+    if (
+      initialStatus === 'active' &&
+      cleanExpiresAt !== null &&
+      Number.isFinite(Date.parse(cleanExpiresAt)) &&
+      Date.now() >= Date.parse(cleanExpiresAt)
+    ) {
+      initialStatus = 'expired'
     }
     const id = shortId('grant')
     try {
@@ -402,7 +412,8 @@ export function createSharingStore({ db, log, now = () => new Date().toISOString
     const max = Math.max(1, Number(limit) || 50)
     // v3.3.2（审查 M2）：status 用 rowToShared 的动态结果过滤，
     // 否则懒过期（DB active + expires_at 过期）无法按 expired 查到。
-    const rows = selectSharedForRecipient.all(scope, 'all', 'all', Math.max(max * 4, max))
+    // LIMIT -1：先取全部候选再按动态状态过滤，避免小 limit 截断懒过期项。
+    const rows = selectSharedForRecipient.all(scope, 'all', 'all', -1)
     const mapped = rows.map(rowToShared).filter(Boolean)
     return (filter === 'all' ? mapped : mapped.filter((item) => item.status === filter)).slice(0, max)
   }

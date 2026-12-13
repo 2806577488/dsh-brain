@@ -34,11 +34,22 @@ $node = 'C:\Users\Administrator\.dsh\dsh-runtimes\dsh-next-primary-runtime\depen
 & $node test\phase3-5.test.mjs     # 9 项：v3.3.1 H1/H2 安全回归
 & $node test\phase3-6.test.mjs     # 14 项：v3.3.2 M1–M7 / 部分 L 修复回归
 & $node test\phase2-5.test.mjs     # 10 项：v3.3.3 Phase 2 审查修复回归
+& $node test\review-followup.test.mjs # 11 项：v3.3.4 复核跟进回归
 & $node test\mood-fix-check.mjs   # 情绪回归探针
 & $node tools\verify-learning.mjs # 召回自学习端到端
 ```
 
 全部跑完都是退出码 0（`e2e.mjs` 在 v2.3.1 修好了收尾的 EPERM）。
+
+## v3.3.4 复核跟进（`test/review-followup.test.mjs`）
+
+- `entityApplyExtraction` 未绑定/显式 characterId 拒绝；正常 session 可用。
+- `entityIngest` 混合会话拆分，A/B 不互相写入。
+- observation 共享来源/未知来源拒绝；setPrivateSummary 归档拒绝。
+- 「该/其」接回焦点，「其他/其中」不触发。
+- merged 患者病例落 active 目标；过去 expiresAt 创建即 expired。
+- M3 reevaluate 失败回滚、重试补历史；M5 来源一致性与 grant 校验。
+- matchAliases 英文词边界。
 
 ## v3.3.3 修复回归（`test/phase2-5.test.mjs`）
 

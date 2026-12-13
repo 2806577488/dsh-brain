@@ -104,7 +104,7 @@ export function rankEntityResolution({
 
   // v3.3.2（审查 Phase 2 M1）：exact 已判 ambiguous 时，焦点/提及不得把它
   // 升级成 resolved；保留全部候选交给调用方追问。
-  if (exact?.status === 'ambiguous' && matches.length > 1) {
+  if (exact?.status === 'ambiguous' && matches.length > 0) {
     return {
       status: 'ambiguous',
       matches: matches.slice(0, Math.max(1, Number(limit) || 5)),

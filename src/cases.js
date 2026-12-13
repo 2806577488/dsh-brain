@@ -87,7 +87,7 @@ export function assessCaseContinuity({
 
 export function createCaseStore({ db, log, now = () => new Date().toISOString() }) {
   const selectOne = db.prepare('SELECT * FROM cases WHERE id = ? AND character_id = ?')
-  const selectPatient = db.prepare('SELECT id, kind, status FROM entities WHERE id = ? AND character_id = ?')
+  const selectPatient = db.prepare('SELECT id, kind, status, merged_into FROM entities WHERE id = ? AND character_id = ?')
   const selectOpenByPatient = db.prepare(
     "SELECT * FROM cases WHERE character_id = ? AND patient_entity_id = ? AND status IN ('candidate','open') ORDER BY created_at DESC",
   )
@@ -182,7 +182,14 @@ export function createCaseStore({ db, log, now = () => new Date().toISOString() 
 
   function patientById(patientEntityId, characterId) {
     const row = selectPatient.get(String(patientEntityId), characterId)
-    return row !== undefined && row.kind === 'patient' && row.status === 'active' ? row : null
+    if (row === undefined || row.kind !== 'patient') return null
+    if (row.status === 'active') return row
+    // v3.3.4（复核 B6）：merged 患者沿 merged_into 落到 active 目标。
+    if (row.status === 'merged' && typeof row.merged_into === 'string' && row.merged_into.length > 0) {
+      const target = selectPatient.get(row.merged_into, characterId)
+      return target !== undefined && target.kind === 'patient' && target.status === 'active' ? target : null
+    }
+    return null
   }
 
   function create({
@@ -198,7 +205,8 @@ export function createCaseStore({ db, log, now = () => new Date().toISOString() 
     const scope = String(characterId ?? '').trim()
     if (scope.length === 0) return null
     const patientId = String(patientEntityId ?? '').trim()
-    if (patientById(patientId, scope) === null) return null
+    const patient = patientById(patientId, scope)
+    if (patient === null) return null
     const initialStatus = CASE_STATUSES.includes(status) ? status : 'candidate'
     const at = now()
     const id = shortId('case')
@@ -206,7 +214,7 @@ export function createCaseStore({ db, log, now = () => new Date().toISOString() 
       insertCase.run(
         id,
         scope,
-        patientId,
+        patient.id,
         oneLine(title, 80),
         initialStatus,
         JSON.stringify(normalizeHints(hints)),
@@ -410,11 +418,13 @@ export function createCaseStore({ db, log, now = () => new Date().toISOString() 
   } = {}) {
     const scope = String(characterId ?? '').trim()
     if (scope.length === 0) return { status: 'denied', reason: 'missing-character' }
-    if (patientById(String(patientEntityId ?? ''), scope) === null) {
+    const patient = patientById(String(patientEntityId ?? ''), scope)
+    if (patient === null) {
       return { status: 'denied', reason: 'unknown-patient' }
     }
+    const patientKey = patient.id
     const openCases = selectOpenByPatient
-      .all(scope, String(patientEntityId))
+      .all(scope, patientKey)
       .map(rowToCase)
       .filter(Boolean)
     const decision = assessCaseContinuity({
@@ -432,7 +442,7 @@ export function createCaseStore({ db, log, now = () => new Date().toISOString() 
     }
     const created = create({
       characterId: scope,
-      patientEntityId,
+      patientEntityId: patientKey,
       title,
       status: 'candidate',
       hints: { symptoms, medications },

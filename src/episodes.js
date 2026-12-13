@@ -239,6 +239,9 @@ export function createEpisodeStore({ db, log, now = () => new Date().toISOString
         }
       }
       log?.('episode-create-failed', { message: error?.message ?? String(error) })
+      // v3.3.4（复核 N4）：在调用方事务内失败时向上抛，让外层统一回滚，
+      // 避免“主表已写、事件/参与者缺失”的半成品。
+      if (!ownsTx) throw error
       return null
     }
     log?.('episode-created', { id, characterId: scope, type, status: initialStatus, sourceTurnId: turnId })

@@ -170,10 +170,9 @@ try {
       .handle()
       .prepare("UPDATE entities SET status = 'merged', merged_into = ? WHERE id = ?")
       .run(target.id, mergedPatient.id)
-    assert.equal(
-      memory.caseCreate({ patientEntityId: mergedPatient.id, title: '不应创建' }, { sessionId: 's1' }),
-      null,
-    )
+    const mergedCase = memory.caseCreate({ patientEntityId: mergedPatient.id, title: '合并患者病例' }, { sessionId: 's1' })
+    assert.ok(mergedCase !== null)
+    assert.equal(mergedCase.patientEntityId, target.id)
   })
 
   check('M7：同一 turn 跨病例的 encounter 幂等冲突返回 null', () => {

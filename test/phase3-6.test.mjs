@@ -130,8 +130,7 @@ try {
       { content: '共享内容伪装观察', sourceType: 'shared_knowledge' },
       { sessionId: 's2' },
     )
-    assert.ok(observation !== null)
-    assert.notEqual(observation.sourceType, 'shared_knowledge')
+    assert.equal(observation, null)
   })
 
   check('M3：belief 主状态与变化历史同事务（历史写入失败则整体回滚）', () => {

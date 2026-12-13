@@ -1,0 +1,12 @@
+﻿ok 1 - entityApplyExtraction：未绑定/显式 characterId 拒绝，正常 session 可用
+ok 2 - entityIngest：混合会话按 session 拆批，不跨角色写错
+ok 3 - observation：shared_knowledge 来源被拒绝而不是改写
+ok 4 - setPrivateSummary：归档实体拒绝写入
+ok 5 - M2：该/其可接回焦点，其他/其中不触发
+ok 6 - M6：merged 患者建病例落到 active 目标
+ok 7 - M2：expired 列表不再被小 limit 截断；过去 expiresAt 创建即 expired
+ok 8 - M3：reevaluate 历史写入失败回滚；重试可补历史
+ok 9 - M5：belief 来源不一致（self_inference + sharedId）被拒绝
+ok 10 - M5：评估/交换路径也校验 grant 撤销
+ok 11 - C1：matchAliases 英文词边界，Tom 不命中 Tomcat
+全部通过：11 项

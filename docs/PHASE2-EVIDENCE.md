@@ -93,7 +93,7 @@
 
 ## 3. 全量测试
 
-28 个入口串行执行：
+29 个入口串行执行：
 
 ```text
 PASS test\access-auto.test.mjs
@@ -120,14 +120,15 @@ PASS test\phase3-3.test.mjs
 PASS test\phase3-4.test.mjs
 PASS test\phase3-5.test.mjs
 PASS test\phase3-6.test.mjs
+PASS test\review-followup.test.mjs
 PASS test\role.test.mjs
 PASS test\scope.test.mjs
 PASS test\smoke.mjs
 PASS test\e2e.mjs
-TOTAL=28 FAIL=0
+TOTAL=29 FAIL=0
 ```
 
-完整列表：[evidence/full-suite-phase2-5.txt](evidence/full-suite-phase2-5.txt)。
+完整列表：[evidence/full-suite-followup.txt](evidence/full-suite-followup.txt)。
 
 ---
 

@@ -724,7 +724,9 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
   /** 写当前角色自己的认知摘要（不是实体共享属性）。 */
   function setPrivateSummary(entityId, text, options = {}) {
     const scoped = characterIdOf(options)
-    if (!get(entityId, { characterId: scoped })) return null
+    const entity = get(entityId, { characterId: scoped })
+    // v3.3.4（复核 B8）：归档/合并实体不再接收私有认知摘要。
+    if (!entity || entity.status !== 'active') return null
     const knowledge = knowledgeOf(entityId, { characterId: scoped })
     const at = now()
     upsertKnowledgeStmt.run(
@@ -895,10 +897,25 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
     const scoped = characterIdOf(options)
     const source = String(text ?? '')
     if (source.trim().length === 0) return []
+    // v3.3.4（复核 C1）：归一化后匹配，并给英文/数字别名加词边界，
+    // 避免 Tom 命中 Tomcat；中文仍允许子串（小王/小王子属已知取舍）。
+    const normalizedSource = normalizeEntityAlias(source)
+    const alnum = /[a-z0-9]/i
+    const hit = (aliasText) => {
+      const needle = normalizeEntityAlias(aliasText)
+      if (needle.length < 2) return false
+      const index = normalizedSource.indexOf(needle)
+      if (index < 0) return false
+      const before = index > 0 ? normalizedSource[index - 1] : ''
+      const after = index + needle.length < normalizedSource.length ? normalizedSource[index + needle.length] : ''
+      if (alnum.test(needle[0]) && alnum.test(before)) return false
+      if (alnum.test(needle[needle.length - 1]) && alnum.test(after)) return false
+      return true
+    }
     const hits = []
     for (const row of selectAllAliasesStmt.all(scoped)) {
       const alias = rowToAlias(row)
-      if (alias.text.length < 2 || !source.includes(alias.text)) continue
+      if (!hit(alias.text)) continue
       const entity = get(row.entity_id, { characterId: scoped })
       if (!entity || entity.status !== 'active') continue
       hits.push({ entity, alias })

@@ -102,3 +102,26 @@
 
 新增测试：`test/phase3-6.test.mjs`（14 项）；全量 27 个入口通过。
 仍未修复：Phase 2 S1/S2/M1/M4 等（见 `_review/phase2-review.md`）。
+
+---
+
+## v3.3.4：复核跟进（M3/M5/M2/C24 等）
+
+| 复核项 | 修复 |
+|---|---|
+| M3 reevaluate 半写 | `reevaluateSharedBeliefs` 每条 challenge 用 `inTransaction`；失败只回滚该条并记录，撤销/显式 re-evaluate 可重试补历史 |
+| M3 重试不补 | 撤销路径不再因 `before.status==='revoked'` 跳过；reevaluate 自身幂等（已 challenged 且 refs 含 shared 则跳过） |
+| M5 observation 改写 | 未知来源（含 `shared_knowledge`）直接拒绝，不再回退为 `user_said` |
+| M5 来源不一致 | `sourceType='shared_knowledge'` 必须带 sharedKnowledgeId；反之带 id 必须标 shared |
+| M5 交换路径 grant | `sharedKnowledgeAssess` / `knowledgeExchangeToBelief` 交付前校验 grant |
+| M2 列表截断 | `listSharedKnowledge` 取全部候选再按动态状态过滤 |
+| C24 过去 expiresAt | 创建即标 `expired`，不再短暂 active |
+| C1 旧入口越权 | `entityApplyExtraction` 改用严格 `entityCharacterOf`；consolidator 传 sessionId |
+
+新增测试：`test/review-followup.test.mjs`（11 项）；全量 29 个入口通过。
+
+仍未修复（记录）：
+- H1 同类旧入口的 `scopeFromOptions`/`characterIdOf`（Phase 1 事实路径）；
+- `boundaryFor`/`createAccessContext` 同进程工厂可伪造（威胁模型待确认）；
+- recipient 列表脱敏、唯一约束、ensureColumn 静默失败、entity_facts 角色过滤、
+  reset 人格边界、审计列表 content、curated 幂等、统一时钟、测试缺口。

@@ -15,6 +15,22 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v3.3.4：审查复核跟进（B1/B2/B4-B6/B8、C1/C3-C8、C24）
+
+> 复核报告：`_review/phase2-conformance.md`、`_review/phase3-conformance.md`。
+
+- `entityApplyExtraction` 改用严格 Boundary；`entityIngest` 按 session 拆批，
+  不再把混合批次写到第一个会话的角色。
+- `entityList`/`entityResolve`/`entityApplyExtraction` 在 consolidator 传 `sessionId`，
+  多角色部署不再静默禁用 LLM 实体抽取。
+- 指代正则恢复「该/其」并用排除词防止「其他/其中」误触发。
+- 迁移别名置信度对已迁移存量库补到 0.85。
+- merged 患者建病例落到 active 目标；`setPrivateSummary` 拒绝归档实体。
+- `matchAliases` 英文/数字词边界（Tom 不再命中 Tomcat）。
+- M3 重新评估按条事务化，失败可重试；M5 拒绝 observation 共享来源与来源不一致；
+  M5 评估/交换前校验 grant；M2 列表不再因 limit 截断；过去 `expiresAt` 创建即 expired。
+- **测试**：`test/review-followup.test.mjs`（11 项）；全量入口增至 29 个。
+
 ## v3.3.3：Phase 2 审查修复（S1/S2、M1/M2/M4-M8、L2）
 
 > 来源：`_review/phase2-review.md`；说明：

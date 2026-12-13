@@ -212,6 +212,14 @@ export function createCognitionStore({ db, log, now = () => new Date().toISOStri
     const text = oneLine(content, 400)
     if (scope.length === 0 || text.length === 0) return null
     const observationType = OBSERVATION_TYPES.includes(type) ? type : 'observation'
+    // v3.3.4（复核 C5）：不允许把共享内容静默改写成用户陈述；未知来源直接拒绝。
+    if (
+      typeof sourceType === 'string' &&
+      sourceType.length > 0 &&
+      !OBSERVATION_SOURCES.includes(sourceType)
+    ) {
+      return null
+    }
     const source = OBSERVATION_SOURCES.includes(sourceType) ? sourceType : 'user_said'
     const turnId = typeof sourceTurnId === 'string' && sourceTurnId.trim().length > 0 ? sourceTurnId.trim() : null
     if (turnId !== null) {

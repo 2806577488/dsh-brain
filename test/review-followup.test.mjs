@@ -1,0 +1,212 @@
+/**
+ * 复核跟进回归：Phase 2/3 审查残余项（v3.3.4）。
+ *
+ *   node test/review-followup.test.mjs
+ */
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+import { closeAllDatabases } from '../src/db.js'
+import * as memoryPlugin from '../src/plugins/memory.js'
+
+let passed = 0
+function check(name, fn) {
+  fn()
+  passed += 1
+  console.log(`ok ${passed} - ${name}`)
+}
+
+function createFakeCtx() {
+  const services = new Map()
+  const disposers = []
+  const ctx = {
+    get: (name) => services.get(name),
+    provide: (name, value) => {
+      services.set(name, value)
+      return () => services.delete(name)
+    },
+    effect: (fn) => {
+      const dispose = fn()
+      if (typeof dispose === 'function') disposers.push(dispose)
+      return dispose
+    },
+    on: () => () => {},
+    inject: () => {},
+    disposeAll() {
+      while (disposers.length > 0) {
+        try {
+          disposers.pop()?.()
+        } catch {
+          /* ignore */
+        }
+      }
+      services.clear()
+    },
+  }
+  return ctx
+}
+
+function boot(dir) {
+  const ctx = createFakeCtx()
+  memoryPlugin.apply(ctx, { dataDir: dir })
+  return ctx
+}
+
+const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-brain-followup-'))
+
+try {
+  const ctx = boot(path.join(ROOT, 'live'))
+  const memory = ctx.get('brainMemory')
+  memory.setCharacter('s1', 'c-A')
+  memory.setCharacter('s2', 'c-B')
+  const store = memory.entities()
+
+  check('entityApplyExtraction：未绑定/显式 characterId 拒绝，正常 session 可用', () => {
+    const entity = store.upsert({ kind: 'patient', name: '患者甲', characterId: 'c-A' })
+    store.addFact(entity.id, { text: '旧事实', characterId: 'c-A' })
+    assert.equal(memory.entityApplyExtraction('患者甲', [{ kind: '备注', text: '未绑定' }], { characterId: 'c-A' }), 0)
+    assert.equal(memory.entityApplyExtraction('患者甲', [{ kind: '备注', text: '未绑定' }], { sessionId: 'sess-U' }), 0)
+    const applied = memory.entityApplyExtraction(
+      '患者甲',
+      [{ kind: '备注', text: '正常会话写入' }],
+      { sessionId: 's1' },
+    )
+    assert.equal(applied, 1)
+  })
+
+  check('entityIngest：混合会话按 session 拆批，不跨角色写错', () => {
+    memory.entityIngest(
+      [
+        { id: 't-a', sessionId: 's1', at: '2026-01-01T00:00:00.000Z', user: '患者张三主诉头痛', assistant: '好' },
+        { id: 't-b', sessionId: 's2', at: '2026-01-02T00:00:00.000Z', user: '患者王五主诉腰痛', assistant: '好' },
+      ],
+      {},
+    )
+    const aNames = memory.entityList(50, { sessionId: 's1' }).map((item) => item.name)
+    const bNames = memory.entityList(50, { sessionId: 's2' }).map((item) => item.name)
+    assert.ok(aNames.includes('张三') && !aNames.includes('王五'), JSON.stringify(aNames))
+    assert.ok(bNames.includes('王五') && !bNames.includes('张三'), JSON.stringify(bNames))
+  })
+
+  check('observation：shared_knowledge 来源被拒绝而不是改写', () => {
+    assert.equal(
+      memory.observationCreate({ content: '共享伪装', sourceType: 'shared_knowledge' }, { sessionId: 's2' }),
+      null,
+    )
+    assert.equal(
+      memory.observationCreate({ content: '未知来源', sourceType: 'unknown' }, { sessionId: 's2' }),
+      null,
+    )
+  })
+
+  check('setPrivateSummary：归档实体拒绝写入', () => {
+    const archived = store.upsert({ kind: 'patient', name: '归档患者', characterId: 'c-A' })
+    memory.handle().prepare("UPDATE entities SET status = 'archived' WHERE id = ?").run(archived.id)
+    assert.equal(store.setPrivateSummary(archived.id, '不应写入', { characterId: 'c-A' }), null)
+  })
+
+  check('M2：该/其可接回焦点，其他/其中不触发', () => {
+    store.upsert({ kind: 'patient', name: '患者乙', characterId: 'c-A' })
+    memory.entityResolveForTurn({ sessionId: 's1', text: '患者乙今天复诊' })
+    const pronoun = memory.resolveTurnEntities('该患者今天怎么样', { sessionId: 's1' })
+    assert.equal(pronoun.status, 'resolved', JSON.stringify(pronoun))
+    assert.equal(memory.resolveTurnEntities('其他患者也有类似症状', { sessionId: 's1' }).status !== 'resolved', true)
+  })
+
+  check('M6：merged 患者建病例落到 active 目标', () => {
+    const target = store.upsert({ kind: 'patient', name: '目标甲', characterId: 'c-A' })
+    const merged = store.upsert({ kind: 'patient', name: '合并甲', characterId: 'c-A' })
+    memory
+      .handle()
+      .prepare("UPDATE entities SET status = 'merged', merged_into = ? WHERE id = ?")
+      .run(target.id, merged.id)
+    const created = memory.caseCreate({ patientEntityId: merged.id, title: '合并病例' }, { sessionId: 's1' })
+    assert.ok(created !== null)
+    assert.equal(created.patientEntityId, target.id)
+    assert.equal(memory.caseForPatient(target.id, { sessionId: 's1' }).length, 1)
+  })
+
+  check('M2：expired 列表不再被小 limit 截断；过去 expiresAt 创建即 expired', () => {
+    const fact = memory.upsertFact({ side: 'user', text: '过期事实', kind: 'other', characterId: 'c-A' }).fact
+    const expired = memory.accessGrantCreate(
+      { recipientCharacterId: 'c-B', resourceType: 'memory_fact', resourceId: fact.id, expiresAt: '2020-01-01T00:00:00.000Z' },
+      { sessionId: 's1' },
+    )
+    assert.equal(expired.status, 'expired')
+    const sharedExpired = memory.sharedKnowledgeDeliver(expired.id, { sessionId: 's2' })
+    assert.equal(sharedExpired, null)
+    assert.equal(
+      memory.sharedKnowledgeList({ sessionId: 's2', status: 'expired', limit: 1 }).length,
+      0,
+      '创建即过期不产生 shared',
+    )
+  })
+
+  check('M3：reevaluate 历史写入失败回滚；重试可补历史', () => {
+    const fact = memory.upsertFact({ side: 'user', text: '事务事实', kind: 'other', characterId: 'c-A' }).fact
+    const grant = memory.accessGrantCreate(
+      { recipientCharacterId: 'c-B', resourceType: 'memory_fact', resourceId: fact.id, scope: 'single_resource' },
+      { sessionId: 's1' },
+    )
+    const shared = memory.sharedKnowledgeDeliver(grant.id, { sessionId: 's2' })
+    const belief = memory.knowledgeExchangeToBelief(shared.id, { proposition: '事务观点' }, { sessionId: 's2' })
+    const db = memory.handle().db
+    db.exec(
+      "CREATE TRIGGER fail_reeval BEFORE INSERT ON belief_changes BEGIN SELECT RAISE(ABORT, 'forced'); END",
+    )
+    memory.accessGrantRevoke(grant.id, { sessionId: 's1' })
+    const afterFail = memory.beliefList({ sessionId: 's2' }).find((item) => item.id === belief.id)
+    assert.equal(afterFail.status, 'active', '失败后主状态被部分修改')
+    assert.equal(memory.beliefHistory(belief.id, { sessionId: 's2' }).length, 1)
+    db.exec('DROP TRIGGER fail_reeval')
+    memory.accessGrantRevoke(grant.id, { sessionId: 's1' })
+    const afterRetry = memory.beliefList({ sessionId: 's2' }).find((item) => item.id === belief.id)
+    assert.equal(afterRetry.status, 'challenged')
+    assert.equal(memory.beliefHistory(belief.id, { sessionId: 's2' }).length, 2)
+  })
+
+  check('M5：belief 来源不一致（self_inference + sharedId）被拒绝', () => {
+    const fact = memory.upsertFact({ side: 'user', text: '来源一致性', kind: 'other', characterId: 'c-A' }).fact
+    const grant = memory.accessGrantCreate(
+      { recipientCharacterId: 'c-B', resourceType: 'memory_fact', resourceId: fact.id, scope: 'single_resource' },
+      { sessionId: 's1' },
+    )
+    const shared = memory.sharedKnowledgeDeliver(grant.id, { sessionId: 's2' })
+    assert.equal(
+      memory.beliefCreate(
+        { proposition: '不一致来源', sourceType: 'self_inference', sharedKnowledgeId: shared.id },
+        { sessionId: 's2' },
+      ),
+      null,
+    )
+  })
+
+  check('M5：评估/交换路径也校验 grant 撤销', () => {
+    const fact = memory.upsertFact({ side: 'user', text: '撤销后评估', kind: 'other', characterId: 'c-A' }).fact
+    const grant = memory.accessGrantCreate(
+      { recipientCharacterId: 'c-B', resourceType: 'memory_fact', resourceId: fact.id, scope: 'single_resource' },
+      { sessionId: 's1' },
+    )
+    const shared = memory.sharedKnowledgeDeliver(grant.id, { sessionId: 's2' })
+    memory.accessGrantRevoke(grant.id, { sessionId: 's1' })
+    assert.equal(memory.sharedKnowledgeAssess(shared.id, { assessment: 'accepted' }, { sessionId: 's2' }), null)
+    assert.equal(memory.knowledgeExchangeToBelief(shared.id, { proposition: '撤销后观点' }, { sessionId: 's2' }), null)
+  })
+
+  check('C1：matchAliases 英文词边界，Tom 不命中 Tomcat', () => {
+    const entity = store.upsert({ kind: 'person', name: '汤姆', characterId: 'c-A' })
+    store.addAlias(entity.id, { text: 'Tom', confidence: 0.9, characterId: 'c-A' })
+    const hits = store.matchAliases('Tomcat 今天怎么样', { characterId: 'c-A' })
+    assert.equal(hits.length, 0)
+    assert.equal(store.matchAliases('Tom 今天怎么样', { characterId: 'c-A' }).length, 1)
+  })
+
+  ctx.disposeAll()
+  closeAllDatabases()
+  console.log(`\n全部通过：${passed} 项`)
+} finally {
+  closeAllDatabases()
+  fs.rmSync(ROOT, { recursive: true, force: true })
+}

@@ -326,14 +326,14 @@ export function createConsolidator({ ctx, config, log }) {
     if (String(config?.entityExtractMode ?? 'rule') !== 'llm') return
     if (entityExtractBusy) return
     if (!memory || typeof memory.entityList !== 'function' || typeof memory.entityResolve !== 'function') return
-    const roster = memory.entityList(50)
+    const roster = memory.entityList(50, { sessionId })
     if (!Array.isArray(roster) || roster.length === 0) return
     const names = roster.map((entity) => entity.name).filter((name) => typeof name === 'string' && name.length > 0)
     if (names.length === 0) return
     const mentioned = new Set()
     for (const turn of Array.isArray(turns) ? turns : []) {
       const text = `${turn.user ?? ''}\n${turn.assistant ?? ''}`
-      for (const entity of memory.entityResolve(text, 5)) {
+      for (const entity of memory.entityResolve(text, 5, { sessionId })) {
         if (names.includes(entity.name)) mentioned.add(entity.name)
       }
     }
@@ -359,7 +359,7 @@ export function createConsolidator({ ctx, config, log }) {
         let applied = 0
         for (const item of parsed) {
           if (!targets.includes(item.name)) continue
-          applied += Number(memory.entityApplyExtraction?.(item.name, item.facts)) || 0
+          applied += Number(memory.entityApplyExtraction?.(item.name, item.facts, { sessionId })) || 0
         }
         log('entity-extract-done', { targets: targets.length, parsed: parsed.length, applied })
       })

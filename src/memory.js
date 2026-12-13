@@ -1058,13 +1058,25 @@ export function createMemoryService({ ctx, config, log, dir }) {
       if (belief.status === 'superseded') continue
       // v3.3.2（审查 M1）：重复撤销/重试不应重复 challenge。
       if (belief.status === 'challenged' && belief.evidenceRefs.includes(shared.id)) continue
-      const updated = cognition.challengeBelief(belief.id, {
-        characterId: shared.recipientCharacterId,
-        evidenceRefs: [shared.id],
-        reason,
-        sourceTurnId: null,
-      })
-      if (updated !== null) changed.push(updated)
+      try {
+        // v3.3.4（复核 N4）：challenge 与 belief_changes 同事务；失败只回滚该条，
+        // 调用方（再次撤销/显式 re-evaluate）可以重试补历史。
+        const updated = inTransaction(() =>
+          cognition.challengeBelief(belief.id, {
+            characterId: shared.recipientCharacterId,
+            evidenceRefs: [shared.id],
+            reason,
+            sourceTurnId: null,
+          }),
+        )
+        if (updated !== null) changed.push(updated)
+      } catch (error) {
+        log('shared-reevaluate-failed', {
+          sharedKnowledgeId: shared.id,
+          beliefId: belief.id,
+          message: error?.message ?? String(error),
+        })
+      }
     }
     return changed
   }
@@ -3652,12 +3664,30 @@ export function createMemoryService({ ctx, config, log, dir }) {
       const store = service.entities()
       if (!store) return { entities: 0, links: 0 }
       try {
-        const firstSession = Array.isArray(turns)
-          ? turns.find((turn) => typeof turn?.sessionId === 'string' && turn.sessionId.length > 0)?.sessionId
-          : undefined
-        const characterId = entityCharacterOf({ sessionId: options.sessionId ?? firstSession })
-        if (characterId === null) return { entities: 0, links: 0 }
-        return store.ingestTurns(turns, { characterId })
+        // v3.3.4（复核 B2）：按 turn 的 sessionId 拆批，避免混合批次把
+        // 其它会话/角色的实体全部写到第一个会话的角色下。
+        const list = Array.isArray(turns) ? turns : []
+        const groups = new Map()
+        for (const turn of list) {
+          const sessionId =
+            typeof turn?.sessionId === 'string' && turn.sessionId.length > 0
+              ? turn.sessionId
+              : typeof options.sessionId === 'string'
+                ? options.sessionId
+                : ''
+          if (!groups.has(sessionId)) groups.set(sessionId, [])
+          groups.get(sessionId).push(turn)
+        }
+        let entities = 0
+        let links = 0
+        for (const [sessionId, batch] of groups) {
+          const characterId = entityCharacterOf({ sessionId })
+          if (characterId === null) continue
+          const result = store.ingestTurns(batch, { characterId })
+          entities += Number(result?.entities) || 0
+          links += Number(result?.links) || 0
+        }
+        return { entities, links }
       } catch (error) {
         log('entity-ingest-failed', { message: error?.message ?? String(error) })
         return { entities: 0, links: 0 }
@@ -3735,6 +3765,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
         return store.create({ ...input, characterId })
       } catch (error) {
         log('episode-create-failed', { message: error?.message ?? String(error) })
+        if (handle !== undefined && handle.inTransaction) throw error
         return null
       }
     },
@@ -3804,7 +3835,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
       // v3.3.2（审查 Phase 2 M2）：指代词必须在句首或标点/空白之后，
       // 避免「其他」「其中」这类普通词打开焦点门控。
       const hasAnaphora =
-        /(?:^|[，。！？；：、\s])(?:他|她|它|他们|她们|它们|这个|那个|这位|那位|上面|刚才|之前|上次|后来)/u.test(
+        /(?:^|[，。！？；：、\s])(?:他(?!人)|她|它|他们|她们|它们|这个|那个|这位|那位|该|其(?!他|中|它|余)|上面|刚才|之前|上次|后来)/u.test(
           query,
         )
       const focused =
@@ -3996,10 +4027,12 @@ export function createMemoryService({ ctx, config, log, dir }) {
       if (characterId === null) return null
       // v3.3.2（审查 L6）：引用必须属于当前角色，避免挂到不存在的实体/Episode。
       if (typeof input.entityId === 'string' && input.entityId.length > 0) {
-        if (service.entities()?.get(input.entityId, { characterId }) === null) return null
+        const entityStore = service.entities()
+        if (!entityStore || entityStore.get(input.entityId, { characterId }) === null) return null
       }
       if (typeof input.episodeId === 'string' && input.episodeId.length > 0) {
-        if (episodeStore()?.get(input.episodeId, { characterId }) === null) return null
+        const episodeRegistry = episodeStore()
+        if (!episodeRegistry || episodeRegistry.get(input.episodeId, { characterId }) === null) return null
       }
       return store.createObservation({ ...input, characterId })
     },
@@ -4028,6 +4061,9 @@ export function createMemoryService({ ctx, config, log, dir }) {
         typeof input.sharedKnowledgeId === 'string' && input.sharedKnowledgeId.length > 0
           ? input.sharedKnowledgeId
           : null
+      // v3.3.4（复核 C6）：来源与 id 必须一致，不能 self_inference + 他人 shared。
+      if (sharedId !== null && input.sourceType !== 'shared_knowledge') return null
+      if (input.sourceType === 'shared_knowledge' && sharedId === null) return null
       if (input.sourceType === 'shared_knowledge' || sharedId !== null) {
         const sharing = sharingStore()
         if (sharing === null || sharedId === null) return null
@@ -4217,9 +4253,8 @@ export function createMemoryService({ ctx, config, log, dir }) {
       if (!store) return null
       const characterId = entityCharacterOf(options)
       if (characterId === null) return null
-      const before = store.getGrant(grantId)
       const revoked = store.revokeGrant(grantId, { actorCharacterId: characterId, reason: options.reason })
-      if (revoked !== null && before !== null && before.status !== 'revoked') {
+      if (revoked !== null) {
         for (const shared of store.sharedByGrant(revoked.id)) {
           if (shared.status === 'revoked') reevaluateSharedBeliefs(shared, 'grant-revoked')
         }
@@ -4280,12 +4315,11 @@ export function createMemoryService({ ctx, config, log, dir }) {
       if (!store) return null
       const recipient = entityCharacterOf(options)
       if (recipient === null) return null
-      const before = store.getSharedKnowledge(sharedKnowledgeId)
       const revoked = store.revokeSharedKnowledge(sharedKnowledgeId, {
         actorCharacterId: recipient,
         reason: options.reason,
       })
-      if (revoked !== null && before !== null && before.status !== 'revoked') {
+      if (revoked !== null) {
         reevaluateSharedBeliefs(revoked, 'shared-revoked')
       }
       return revoked
@@ -4300,6 +4334,15 @@ export function createMemoryService({ ctx, config, log, dir }) {
       if (!store) return null
       const recipient = entityCharacterOf(options)
       if (recipient === null) return null
+      const shared = store.getSharedKnowledge(sharedKnowledgeId)
+      if (shared === null || shared.recipientCharacterId !== recipient || shared.status !== 'active') return null
+      const check = store.validateGrant({
+        grantId: shared.grantId,
+        recipientCharacterId: recipient,
+        resourceType: shared.sourceResourceType,
+        resourceId: shared.sourceResourceId ?? undefined,
+      })
+      if (!check.active) return null
       return store.assessSharedKnowledge({
         sharedKnowledgeId,
         recipientCharacterId: recipient,
@@ -4316,6 +4359,13 @@ export function createMemoryService({ ctx, config, log, dir }) {
       if (recipient === null) return null
       const shared = store.getSharedKnowledge(sharedKnowledgeId)
       if (shared === null || shared.recipientCharacterId !== recipient || shared.status !== 'active') return null
+      const check = store.validateGrant({
+        grantId: shared.grantId,
+        recipientCharacterId: recipient,
+        resourceType: shared.sourceResourceType,
+        resourceId: shared.sourceResourceId ?? undefined,
+      })
+      if (!check.active) return null
       return inTransaction(() =>
         cognition.createBelief({
           characterId: recipient,
@@ -4460,7 +4510,8 @@ export function createMemoryService({ ctx, config, log, dir }) {
      */
     entityApplyExtraction(name, items, options = {}) {
       const store = service.entities()
-      return store ? store.applyExtraction(name, items, { characterId: characterIdOf(options) }) : 0
+      const characterId = entityCharacterOf(options)
+      return store && characterId !== null ? store.applyExtraction(name, items, { characterId }) : 0
     },
     getLastSeq,
     setLastSeq,

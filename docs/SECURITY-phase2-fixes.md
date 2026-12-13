@@ -80,3 +80,28 @@
 - L8：Phase 2 证据文档入口数量滞后（本轮已更新为 28）。
 
 Phase 2 的边界与数据一致性主问题已修复；低危项建议随后续小版本处理。
+
+---
+
+## v3.3.4：复核跟进
+
+| 复核项 | 修复 |
+|---|---|
+| B1 `entityApplyExtraction` 越权 | 改用严格 `entityCharacterOf`；未绑定/显式 characterId 返回 0 |
+| B2 `entityIngest` 混合批次 | 按 turn 的 sessionId 拆批；每个会话独立解析角色 |
+| E2 consolidator 多角色失效 | `entityList`/`entityResolve`/`entityApplyExtraction` 传 `sessionId` |
+| B4 「该/其」回归 | 指代正则恢复「该/其」，用 `其(?!他|中|它|余)`、`他(?!人)` 排除普通词 |
+| B5 存量迁移不回填 | 每次打开补 `UPDATE entity_aliases ... confidence=0.85 WHERE source='migration'` |
+| B6 merged 患者建病例 | `patientById` 沿 `merged_into` 落 active 目标；病例绑定目标 |
+| B8 `setPrivateSummary` 漏校验 | 要求实体 active |
+| C1 `matchAliases` 无边界 | 归一化 + 英文/数字词边界；Tom 不再命中 Tomcat |
+| B3 kind 过滤边界 | `exact=ambiguous` 即使过滤后单候选也保持 ambiguous |
+| N6 entities 为空放行 | 观察引用校验要求 store 存在 |
+
+新增测试：`test/review-followup.test.mjs`（11 项）；全量 29 个入口通过。
+
+仍未修复（低危/架构）：
+- L1/L3/L4/L5/L6/L7；
+- `findByName` 多别名仍静默取第一个（C1 剩余）；
+- H1 同类旧入口 `characterIdOf`、boundary 工厂可伪造；
+- 文档若干处（D1–D13）需要随版本同步。

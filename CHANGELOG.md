@@ -1,5 +1,20 @@
 # 变更记录
 
+## v3.3.4 — 审查复核跟进（Phase 2/3 残余缺陷）
+
+> 复核：`_review/phase2-conformance.md`、`_review/phase3-conformance.md`。
+
+- Phase 2：`entityApplyExtraction` 严格 Boundary；`entityIngest` 按 session 拆批；
+  consolidator 传 sessionId；「该/其」指代恢复并排除「其他/其中」；
+  存量迁移别名补 0.85；merged 患者病例落目标；`setPrivateSummary` 要求 active；
+  `matchAliases` 英文/数字词边界。
+- Phase 3：M3 reevaluate 按条事务化并可重试；M5 observation 共享来源直接拒绝、
+  来源与 id 必须一致、评估/交换前校验 grant；M2 列表取全部候选；
+  过去 `expiresAt` 创建即 expired。
+- 测试：`test/review-followup.test.mjs` 11 项；全量入口 28 → 29，全部通过。
+- 未修：L1/L3–L7、findByName 多别名、旧 `characterIdOf` 入口、boundary 工厂
+  （同进程威胁模型）、文档若干处。
+
 ## v3.3.3 — Phase 2 审查修复（S1/S2、M1/M2/M4-M8、L2）
 
 > 来源：`_review/phase2-review.md`；说明：`docs/SECURITY-phase2-fixes.md`。
