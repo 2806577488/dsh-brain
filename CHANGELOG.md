@@ -1,5 +1,17 @@
 # 变更记录
 
+## v3.3.5 — 最终复核新缺陷修复（N1–N4、U12–U14）
+
+- N1：指代正则「该」加白名单、「其」排除实/次，修复「其实/其次/该怎么做」误触发。
+- N2：迁移别名回填只改默认 0.5，不覆盖人工降权。
+- N3：含小数点的版本号别名不做去标点模糊命中。
+- N4：`caseList`/`caseForPatient` 读取侧沿 `merged_into` 落到 active 目标。
+- U13：`beliefUpdate` 只改 evidenceRefs 也会合并落库。
+- U14：`confidence:null` 视为未提供，保留旧置信度。
+- U12：非 active 的 shared 审计记录 content 置空。
+- N7：shared 列表候选上限 10000。
+- 测试：`review-followup` 17 项；全量入口 29，全部通过。
+
 ## v3.3.4 — 审查复核跟进（Phase 2/3 残余缺陷）
 
 > 复核：`_review/phase2-conformance.md`、`_review/phase3-conformance.md`。

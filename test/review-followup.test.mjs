@@ -203,6 +203,70 @@ try {
     assert.equal(store.matchAliases('Tom 今天怎么样', { characterId: 'c-A' }).length, 1)
   })
 
+  check('N1：「其实/其次/该怎么做」不再触发焦点，「该患者」仍可', () => {
+    memory.entityResolveForTurn({ sessionId: 's1', text: '患者乙今天复诊' })
+    assert.notEqual(memory.resolveTurnEntities('其实我觉得还好', { sessionId: 's1' }).status, 'resolved')
+    assert.notEqual(memory.resolveTurnEntities('其次再看情况', { sessionId: 's1' }).status, 'resolved')
+    assert.notEqual(memory.resolveTurnEntities('该怎么做', { sessionId: 's1' }).status, 'resolved')
+    assert.equal(memory.resolveTurnEntities('该患者今天怎么样', { sessionId: 's1' }).status, 'resolved')
+  })
+
+  check('N3：版本号别名 1.0 不命中文本 10', () => {
+    const version = store.upsert({ kind: 'project', name: '版本对象', characterId: 'c-A' })
+    store.addAlias(version.id, { text: '1.0', confidence: 0.9, characterId: 'c-A' })
+    assert.equal(store.matchAliases('10 版本发布', { characterId: 'c-A' }).length, 0)
+  })
+
+  check('N4：merged 患者读取侧也解析到 active 目标', () => {
+    const target = store.upsert({ kind: 'patient', name: '目标乙', characterId: 'c-A' })
+    const merged = store.upsert({ kind: 'patient', name: '合并乙', characterId: 'c-A' })
+    memory
+      .handle()
+      .prepare("UPDATE entities SET status = 'merged', merged_into = ? WHERE id = ?")
+      .run(target.id, merged.id)
+    memory.caseCreate({ patientEntityId: merged.id, title: '读取侧病例' }, { sessionId: 's1' })
+    assert.equal(memory.caseForPatient(merged.id, { sessionId: 's1' }).length, 1)
+  })
+
+  check('U13：beliefUpdate 只改 evidenceRefs 也会落库（合并）', () => {
+    const belief = memory.beliefCreate(
+      { proposition: '证据更新观点', evidenceRefs: ['old-1'] },
+      { sessionId: 's2' },
+    )
+    const updated = memory.beliefUpdate(belief.id, { evidenceRefs: ['new-1'] }, { sessionId: 's2' })
+    assert.ok(updated.evidenceRefs.includes('old-1'))
+    assert.ok(updated.evidenceRefs.includes('new-1'))
+  })
+
+  check('U14：评估 confidence=null 保留旧值', () => {
+    const f = memory.upsertFact({ side: 'user', text: '评估置信度', kind: 'other', characterId: 'c-A' }).fact
+    const g = memory.accessGrantCreate(
+      { recipientCharacterId: 'c-B', resourceType: 'memory_fact', resourceId: f.id, scope: 'single_resource' },
+      { sessionId: 's1' },
+    )
+    const s = memory.sharedKnowledgeDeliver(g.id, { sessionId: 's2' })
+    memory.sharedKnowledgeAssess(s.id, { assessment: 'accepted', confidence: 0.7, note: '保留' }, { sessionId: 's2' })
+    const updated = memory.sharedKnowledgeAssess(
+      s.id,
+      { assessment: 'questioned', confidence: null },
+      { sessionId: 's2' },
+    )
+    assert.equal(updated.confidence, 0.7)
+    assert.equal(updated.note, '保留')
+  })
+
+  check('U12：撤销后的审计记录不再返回 content', () => {
+    const f = memory.upsertFact({ side: 'user', text: '审计内容', kind: 'other', characterId: 'c-A' }).fact
+    const g = memory.accessGrantCreate(
+      { recipientCharacterId: 'c-B', resourceType: 'memory_fact', resourceId: f.id, scope: 'single_resource' },
+      { sessionId: 's1' },
+    )
+    const s = memory.sharedKnowledgeDeliver(g.id, { sessionId: 's2' })
+    memory.sharedKnowledgeRevoke(s.id, { sessionId: 's2' })
+    const revoked = memory.sharedKnowledgeList({ sessionId: 's2', status: 'revoked' }).find((item) => item.id === s.id)
+    assert.equal(revoked.content, '')
+  })
+
   ctx.disposeAll()
   closeAllDatabases()
   console.log(`\n全部通过：${passed} 项`)

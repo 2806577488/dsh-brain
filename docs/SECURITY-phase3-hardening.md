@@ -125,3 +125,18 @@
 - `boundaryFor`/`createAccessContext` 同进程工厂可伪造（威胁模型待确认）；
 - recipient 列表脱敏、唯一约束、ensureColumn 静默失败、entity_facts 角色过滤、
   reset 人格边界、审计列表 content、curated 幂等、统一时钟、测试缺口。
+
+---
+
+## v3.3.5：最终复核新缺陷修复
+
+| 复核项 | 修复 |
+|---|---|
+| U13 `beliefUpdate` 只改 refs 被早退 | 早退条件纳入 refs 变化；新 refs 合并落库 |
+| U14 `confidence:null` 被 clamp 0 | null 视为“未提供”，保留旧置信度 |
+| U12 审计列表返回 content | 非 active 的 shared 在 `rowToShared` 中 content 置空 |
+| N7 `LIMIT -1` 无界 | 候选上限 10000；极端数据需分页 |
+
+仍未关闭：U1 旧读取入口（`scopeFromOptions`/`characterIdOf`/`recentTurns`）、
+U2 boundary 工厂暴露、U8 唯一约束、U9 迁移极端失败、U10 entity_facts、
+U11 reset 人格边界、U15 recipient 存在性、U3 统一时钟等。

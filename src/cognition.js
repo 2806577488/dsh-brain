@@ -449,13 +449,16 @@ export function createCognitionStore({ db, log, now = () => new Date().toISOStri
     if (belief.status === 'superseded' || status === 'superseded') return null
     const targetStatus = BELIEF_STATUSES.includes(status) ? status : belief.status
     const targetConfidence = confidence === undefined ? belief.confidence : clamp01(confidence, belief.confidence)
-    if (targetStatus === belief.status && targetConfidence === belief.confidence) return belief
+    // v3.3.5（复核 U13）：只改 evidenceRefs 时也必须落库，不能被早退吞掉。
+    const mergedRefs = [...new Set([...(belief.evidenceRefs ?? []), ...parseRefs(evidenceRefs)])]
+    const refsChanged = mergedRefs.length !== (belief.evidenceRefs ?? []).length
+    if (targetStatus === belief.status && targetConfidence === belief.confidence && !refsChanged) return belief
     const at = now()
     const changeType = targetStatus === 'challenged' ? 'challenged' : targetStatus === 'revised' ? 'revised' : 'updated'
     return applyBeliefChange(belief, {
       confidence: targetConfidence,
       status: targetStatus,
-      evidenceRefs,
+      evidenceRefs: mergedRefs,
       reason,
       changeType,
       sourceTurnId,

@@ -902,6 +902,8 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
     const normalizedSource = normalizeEntityAlias(source)
     const alnum = /[a-z0-9]/i
     const hit = (aliasText) => {
+      // 含小数点的版本号别名不在去标点后的文本里做模糊命中（1.0 ≠ 10）。
+      if (/[.．]/.test(aliasText) && !source.includes(aliasText)) return false
       const needle = normalizeEntityAlias(aliasText)
       if (needle.length < 2) return false
       const index = normalizedSource.indexOf(needle)

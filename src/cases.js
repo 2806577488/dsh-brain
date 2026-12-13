@@ -239,8 +239,11 @@ export function createCaseStore({ db, log, now = () => new Date().toISOString() 
     const where = ['character_id = ?']
     const params = [scope]
     if (typeof patientEntityId === 'string' && patientEntityId.length > 0) {
+      // v3.3.5（复核 N4）：读取侧也沿 merged_into 解析到 active 目标。
+      const patient = patientById(patientEntityId, scope)
+      const patientKey = patient !== null ? patient.id : patientEntityId
       where.push('patient_entity_id = ?')
-      params.push(patientEntityId)
+      params.push(patientKey)
     }
     if (typeof status === 'string' && CASE_STATUSES.includes(status)) {
       where.push('status = ?')

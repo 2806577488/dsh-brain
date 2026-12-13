@@ -142,6 +142,7 @@ export function createSharingStore({ db, log, now = () => new Date().toISOString
       row.expires_at.length > 0 &&
       Number.isFinite(Date.parse(row.expires_at)) &&
       Date.now() > Date.parse(row.expires_at)
+    const effectiveStatus = row.status === 'active' && expired ? 'expired' : row.status
     return {
       id: row.shared_knowledge_id,
       recipientCharacterId: row.recipient_character_id,
@@ -149,10 +150,11 @@ export function createSharingStore({ db, log, now = () => new Date().toISOString
       sourceResourceType: row.source_resource_type,
       sourceResourceId: row.source_resource_id,
       grantId: row.grant_id,
-      content: row.content,
+      // v3.3.5（复核 U12）：非 active 的审计记录不再返回 content。
+      content: effectiveStatus === 'active' ? row.content : '',
       provenance: parseJson(row.provenance, {}),
       receivedAt: row.received_at,
-      status: row.status === 'active' && expired ? 'expired' : row.status,
+      status: effectiveStatus,
       confidence: Number(row.confidence) || 0,
       revokedAt: row.revoked_at,
       expiresAt: row.expires_at,
@@ -413,7 +415,8 @@ export function createSharingStore({ db, log, now = () => new Date().toISOString
     // v3.3.2（审查 M2）：status 用 rowToShared 的动态结果过滤，
     // 否则懒过期（DB active + expires_at 过期）无法按 expired 查到。
     // LIMIT -1：先取全部候选再按动态状态过滤，避免小 limit 截断懒过期项。
-    const rows = selectSharedForRecipient.all(scope, 'all', 'all', -1)
+    // 上限保护：避免单次 list 无界加载；超过上限的极端数据需要分页。
+    const rows = selectSharedForRecipient.all(scope, 'all', 'all', 10000)
     const mapped = rows.map(rowToShared).filter(Boolean)
     return (filter === 'all' ? mapped : mapped.filter((item) => item.status === filter)).slice(0, max)
   }
@@ -451,7 +454,9 @@ export function createSharingStore({ db, log, now = () => new Date().toISOString
     // v3.3.2（审查 L1）：部分更新时保留旧的置信度/备注，不静默清空。
     const existing = rowToAssessment(selectAssessment.get(shared.recipientCharacterId, shared.id))
     const nextConfidence =
-      confidence === undefined ? (existing?.confidence ?? 0.5) : clamp01(confidence, existing?.confidence ?? 0.5)
+      confidence === undefined || confidence === null
+        ? (existing?.confidence ?? 0.5)
+        : clamp01(confidence, existing?.confidence ?? 0.5)
     const nextNote =
       note === undefined
         ? (existing?.note ?? null)

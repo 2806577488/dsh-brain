@@ -9,4 +9,10 @@ ok 8 - M3：reevaluate 历史写入失败回滚；重试可补历史
 ok 9 - M5：belief 来源不一致（self_inference + sharedId）被拒绝
 ok 10 - M5：评估/交换路径也校验 grant 撤销
 ok 11 - C1：matchAliases 英文词边界，Tom 不命中 Tomcat
-全部通过：11 项
+ok 12 - N1：「其实/其次/该怎么做」不再触发焦点，「该患者」仍可
+ok 13 - N3：版本号别名 1.0 不命中文本 10
+ok 14 - N4：merged 患者读取侧也解析到 active 目标
+ok 15 - U13：beliefUpdate 只改 evidenceRefs 也会落库（合并）
+ok 16 - U14：评估 confidence=null 保留旧值
+ok 17 - U12：撤销后的审计记录不再返回 content
+全部通过：17 项

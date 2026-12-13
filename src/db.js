@@ -838,7 +838,8 @@ function ensureSchema(db, meta) {
   // 否则存量用户的别名会永久停留在 candidate。
   try {
     db.prepare(
-      "UPDATE entity_aliases SET confidence = 0.85 WHERE source = 'migration' AND confidence < 0.85",
+      // 只回填迁移默认值 0.5，不覆盖人工降权后的其它置信度。
+      "UPDATE entity_aliases SET confidence = 0.85 WHERE source = 'migration' AND ABS(confidence - 0.5) < 0.001",
     ).run()
   } catch {
     /* 旧库缺表时忽略（SCHEMA 会创建） */

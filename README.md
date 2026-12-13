@@ -15,6 +15,16 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v3.3.5：最终复核新缺陷修复（N1–N4、U12–U14）
+
+- 「其实/其次/该怎么做」不再触发焦点；「该患者」仍可。
+- 迁移别名回填只改默认 0.5，不覆盖人工降权。
+- 版本号别名 `1.0` 不再命中 `10`。
+- merged 患者读取侧（`caseList`/`caseForPatient`）也落到 active 目标。
+- `beliefUpdate` 只改 evidenceRefs 也会合并落库；`confidence:null` 保留旧值。
+- 撤销后的 shared 审计记录不再返回 content；shared 列表候选上限 10000。
+- **测试**：`review-followup` 增至 17 项；全量 29 个入口通过。
+
 ## v3.3.4：审查复核跟进（B1/B2/B4-B6/B8、C1/C3-C8、C24）
 
 > 复核报告：`_review/phase2-conformance.md`、`_review/phase3-conformance.md`。
