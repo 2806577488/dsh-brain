@@ -1,5 +1,12 @@
 # 变更记录
 
+## v3.7.1 — Phase 2 残余与 Phase 3 API 补齐
+
+- consolidator 的实体抽取提示词传入 `domains`，医疗关闭时不再走医患提示词。
+- 新增 `cognitiveProfileRebuild`、`accessGrantRequest`、`accessGrantValidate`；
+  重建档案用观察/观点派生。
+- 全量 37 个入口通过。
+
 ## v3.7.0 — Phase 4.3 领域注册 / 4.4 上下文接线
 
 - Domain Registry：software_project/general_task/technical_issue/personal_goal/general_event；

@@ -4234,6 +4234,20 @@ export function createMemoryService({ ctx, config, log, dir }) {
       const characterId = entityCharacterOf(options)
       return characterId === null ? null : store.updateProfile({ characterId, summary, reason: options.reason })
     },
+    cognitiveProfileRebuild(options = {}) {
+      const store = cognitionStore()
+      if (!store) return null
+      const characterId = entityCharacterOf(options)
+      if (characterId === null) return null
+      const observations = store.listObservations(characterId, { limit: 20 })
+      const beliefs = store.listBeliefs(characterId, { limit: 20 })
+      const summary = [
+        ...observations.slice(0, 8).map((item) => `观察：${oneLine(item.content, 80)}`),
+        ...beliefs.slice(0, 4).map((item) => `观点：${oneLine(item.proposition, 80)}`),
+      ].join('；')
+      if (summary.length === 0) return store.getProfile(characterId)
+      return store.updateProfile({ characterId, summary, reason: options.reason ?? 'rebuild' })
+    },
     cognitiveProfileHistory(options = {}) {
       const store = cognitionStore()
       if (!store) return []
@@ -4504,6 +4518,21 @@ export function createMemoryService({ ctx, config, log, dir }) {
       return store.approveGrant(grantId, {
         ticket: options.ticket ?? options.approvalTicket,
         reason: options.reason,
+      })
+    },
+    accessGrantRequest(input = {}, options = {}) {
+      return service.accessGrantCreate(input, options)
+    },
+    accessGrantValidate(grantId, options = {}) {
+      const store = sharingStore()
+      if (!store) return null
+      const characterId = entityCharacterOf(options)
+      if (characterId === null) return null
+      return store.validateGrant({
+        grantId,
+        recipientCharacterId: characterId,
+        resourceType: options.resourceType,
+        resourceId: options.resourceId,
       })
     },
     accessGrantRevoke(grantId, options = {}) {

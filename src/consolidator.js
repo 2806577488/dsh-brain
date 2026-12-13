@@ -343,7 +343,11 @@ export function createConsolidator({ ctx, config, log }) {
     entityExtractBusy = true
     Promise.resolve()
       .then(async () => {
-        const request = buildEntityExtractMessages({ turns: turns.slice(-12), names: targets })
+        const request = buildEntityExtractMessages({
+          turns: turns.slice(-12),
+          names: targets,
+          domains: config?.domains,
+        })
         const text = await completeText(ctx, {
           config,
           system: request.system,

@@ -20,6 +20,11 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v3.7.1：Phase 2 残余与 Phase 3 API 补齐
+
+- 实体抽取提示词按 domains 门禁；新增 cognitiveProfileRebuild / accessGrantRequest / accessGrantValidate。
+- 全量 37 个入口通过。
+
 ## v3.7.0：Phase 4.3 领域注册 / 4.4 上下文接线
 
 - Domain Registry 与扩展校验；Resolver/事项上下文接入 prompt；全量 37 个入口通过。
