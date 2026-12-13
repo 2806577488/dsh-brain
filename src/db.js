@@ -456,6 +456,7 @@ const SCHEMA_SQL = [
   // v3.0.0（Phase 3.1）：认知主体——档案 / 观察 / 观点 / 变化历史。
   // 全部按 character_id 独立；不建立全局 Profile，也不允许跨角色读取。
   `CREATE TABLE IF NOT EXISTS cognitive_profiles (
+     profile_id TEXT,
      character_id TEXT PRIMARY KEY,
      profile_version INTEGER NOT NULL DEFAULT 1,
      cognitive_summary TEXT NOT NULL DEFAULT '',
@@ -807,6 +808,14 @@ function ensureSchema(db, meta) {
   // v3.3.0（Phase 3.4）：观点来源标记（共享知识不能伪装成亲身经历）。
   ensureColumn(db, 'beliefs', 'source_type', "source_type TEXT NOT NULL DEFAULT 'self_inference'")
   ensureColumn(db, 'beliefs', 'shared_knowledge_id', 'shared_knowledge_id TEXT')
+  // v3.4.0（规范 5.3）：人格特征补齐证据元数据。
+  ensureColumn(db, 'persona_traits', 'trait_id', 'trait_id TEXT')
+  ensureColumn(db, 'persona_traits', 'confidence', 'confidence REAL NOT NULL DEFAULT 0.5')
+  ensureColumn(db, 'persona_traits', 'evidence_count', 'evidence_count INTEGER NOT NULL DEFAULT 1')
+  ensureColumn(db, 'persona_traits', 'last_evidence_at', 'last_evidence_at TEXT')
+  // v3.4.0（规范 5.1）：认知档案补 profile_id。
+  ensureColumn(db, 'cognitive_profiles', 'profile_id', 'profile_id TEXT')
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_cognitive_profiles_profile_id ON cognitive_profiles(profile_id) WHERE profile_id IS NOT NULL')
   // v2.3.4（心智回路 P0a）：置信度来源与确认/否定计数。旧库幂等补列，
   // 旧行按 `consolidated` / 0 / 0 处理（conf = 0.5 = 未知，不假装有数字）。
   ensureColumn(db, 'memory_facts', 'source_kind', "source_kind TEXT NOT NULL DEFAULT 'consolidated'")

@@ -251,6 +251,57 @@ function workingBudgetOf(config, moodState, traitsUser) {
  * @param {string} [input.hardSafetyText] v2.3.6：命中硬安全时的"必须提示"约束（已渲染）。
  * @returns {{text: string, sections: string[], stats: object}}
  */
+/** v3.4.0（规范第九节）：把认知上下文渲染成带来源标签的短段落。 */
+function renderCognitiveContext(composed) {
+  if (!composed) return ''
+  const lines = []
+  const maxChars = 1000
+  const push = (line) => {
+    if (lines.join('\n').length + line.length + 1 > maxChars) return
+    lines.push(line)
+  }
+  const profileSummary = composed.profile?.summary ?? composed.profile?.cognitiveSummary
+  if (profileSummary) {
+    push(`[SELF_MEMORY] 认知档案：${oneLine(profileSummary, 160)}`)
+  }
+  const traits = composed.persona?.traits?.traits ?? composed.persona?.traits
+  if (traits && typeof traits === 'object' && Object.keys(traits).length > 0) {
+    const entries = Object.entries(traits).filter(([, value]) => Number.isFinite(Number(value)))
+    push(
+      `[SELF_MEMORY] 人格倾向：${entries
+        .slice(0, 4)
+        .map(([key, value]) => `${key}=${Number(value).toFixed(2)}`)
+        .join(' / ')}`,
+    )
+  }
+  if (composed.mood) {
+    push(
+      `[SELF_MEMORY] 当前状态：valence=${Number(composed.mood.valence).toFixed(2)} energy=${Number(composed.mood.energy).toFixed(2)}`,
+    )
+  }
+  for (const relationship of (composed.relationships ?? []).slice(0, 2)) {
+    const relationType = relationship.relationshipType ?? relationship.relationship_type ?? relationship.type ?? '关系'
+    const state = { ...(relationship.state ?? {}) }
+    delete state._lastTurn
+    push(
+      `[SELF_MEMORY] 与${relationship.targetType}:${relationship.targetId} 的${relationType}：${JSON.stringify(state)}`,
+    )
+  }
+  if (composed.episode) push(`[SELF_EXPERIENCE] 相关经历：${oneLine(composed.episode.summary ?? '', 120)}`)
+  for (const observation of (composed.observations ?? []).slice(0, 3)) {
+    push(`[SELF_OBSERVATION] ${oneLine(observation.content, 100)}`)
+  }
+  for (const belief of (composed.beliefs ?? []).slice(0, 3)) {
+    push(`[${belief.sourceTag ?? 'SELF_BELIEF'}] ${oneLine(belief.proposition, 100)}`)
+  }
+  for (const shared of (composed.sharedKnowledge ?? []).slice(0, 3)) {
+    push(
+      `[SHARED_KNOWLEDGE] 来自 ${shared.sourceCharacterId} 的共享知识：${oneLine(shared.content, 100)}`,
+    )
+  }
+  return lines.slice(0, 10).join('\n')
+}
+
 export function buildContextText(input) {
   const {
     config = {},
@@ -819,6 +870,23 @@ export function buildContextText(input) {
   if (normalizedSafetyText.length > 0) parts.push({ kind: 'hardSafety', text: normalizedSafetyText, ids: [] })
   // v2.3.0：实体优先（本轮提到的对象档案）放在最前面 —— 预算不够时最后丢它。
   if (entitySection.length > 0) parts.push({ kind: 'entity', text: entitySection, ids: [] })
+  // v3.4.0（规范第九节）：把角色认知上下文接入运行时组装（失败不影响 prompt）。
+  let cognitiveSection = ''
+  try {
+    if (memory && typeof memory.composeCognitiveContext === 'function') {
+      const entityId = entityProfiles.map((item) => item?.id).find((id) => typeof id === 'string' && id.length > 0)
+      cognitiveSection = renderCognitiveContext(
+        memory.composeCognitiveContext({
+          sessionId: typeof input?.sessionId === 'string' ? input.sessionId : undefined,
+          ...(entityId ? { entityId } : {}),
+          limit: 6,
+        }),
+      )
+    }
+  } catch {
+    cognitiveSection = ''
+  }
+  if (cognitiveSection.length > 0) parts.push({ kind: 'cognitive', text: cognitiveSection, ids: [] })
   const workItems = included.work
   if (workItems.length > 0) {
     parts.push({

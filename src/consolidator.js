@@ -633,6 +633,14 @@ export function createConsolidator({ ctx, config, log }) {
       } catch (error) {
         log('entity-ingest-failed', { sessionId, message: error?.message ?? String(error) })
       }
+      // v3.4.0（规范第七节/3.6）：睡眠期把本轮转成观察/观点/关系，再更新认知档案。
+      try {
+        if (typeof memory.cognitiveIngest === 'function') {
+          memory.cognitiveIngest({ turns }, { sessionId })
+        }
+      } catch (error) {
+        log('cognitive-ingest-failed', { sessionId, message: error?.message ?? String(error) })
+      }
 
       // v2.2.0：睡眠期顺带维护「我是谁」（不 await：模型慢，不能拖住整理）。
       maybeUpdateCharacter(memory, turns, sessionId)

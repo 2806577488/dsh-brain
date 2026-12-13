@@ -15,6 +15,14 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v3.4.0：Phase 3 规范核心缺口修复
+
+- Experience Integrator：整理时自动形成观察/观点/关系/档案（幂等）。
+- Context Composer 接入运行时 prompt，来源标签按规范统一。
+- 人格自动变化写 `persona_changes`；traits 补证据元数据。
+- curated_summary 可交付；共享 provenance 补发生时间/原始类型；观察支持 task_result/external。
+- 测试：`phase3-spec` 7 项；全量 30 个入口通过。
+
 ## v3.3.9：Phase 2/3 审查可修项收口
 
 - upsert 只按规范名合并（C1）；无 id/seq 轮次用内容指纹幂等（L3）；

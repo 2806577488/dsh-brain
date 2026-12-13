@@ -1,5 +1,15 @@
 # 变更记录
 
+## v3.4.0 — Phase 3 规范核心缺口修复
+
+- 新增 `cognitiveIngest`（Experience Integrator）：整理轮次时自动生成观察、观点、关系与认知档案，按 sourceTurnId 幂等。
+- Context Composer 接入 `context.js` 运行时 prompt，按规范输出 SELF_MEMORY/SELF_OBSERVATION/SELF_EXPERIENCE/SELF_BELIEF/MODEL_INFERENCE/SHARED_KNOWLEDGE 标签。
+- persona 自动 collect 变化写入 `persona_changes`（reason=auto-collect），不再只覆盖当前值。
+- `persona_traits` 补 trait_id/confidence/evidence_count/last_evidence_at；`cognitive_profiles` 补 profile_id。
+- `curated_summary` 授权可交付授权时固化的有限内容；共享 provenance 补原始类型/发生时间/置信度。
+- 观察来源支持 task_result/external；关系更新按 sourceTurnId 幂等。
+- 新增 `test/phase3-spec.test.mjs`（7 项）；全量 30 个入口通过。
+
 ## v3.3.9 — Phase 2/3 审查可修项收口
 
 - C1：`upsert` 改用 `findByCanonicalName`，不再按别名静默合并多实体。

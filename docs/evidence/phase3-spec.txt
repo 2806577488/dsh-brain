@@ -1,0 +1,8 @@
+﻿ok 1 - Experience Integrator：消息整理后自动形成观察/观点/关系/档案
+ok 2 - Experience Integrator：同一 sourceTurnId 重放幂等
+ok 3 - 观察来源支持 task_result / external
+ok 4 - Context Composer 接入运行时 prompt，带来源标签
+ok 5 - 人格自动演化也写变化历史
+ok 6 - curated_summary 授权可以交付固化内容
+ok 7 - 关系更新用 sourceTurnId 幂等
+全部通过：7 项

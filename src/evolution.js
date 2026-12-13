@@ -296,6 +296,7 @@ export function createEvolutionStore({ db, log, now = () => new Date().toISOStri
     confidence = 0.5,
     reason = 'interaction',
     evidenceRefs = [],
+    sourceTurnId,
   } = {}) {
     const scope = String(characterId ?? '').trim()
     const type = String(targetType ?? '').trim()
@@ -307,7 +308,16 @@ export function createEvolutionStore({ db, log, now = () => new Date().toISOStri
     const at = now()
     const existing = rowToRelationship(selectRelationship.get(scope, type, key, relType))
     if (existing) {
+      // v3.4.0（规范 11.2）：同一来源轮次重复整合不重复更新关系。
+      if (
+        typeof sourceTurnId === 'string' &&
+        sourceTurnId.length > 0 &&
+        existing.state?._lastTurn === sourceTurnId
+      ) {
+        return existing
+      }
       const merged = { ...existing.state, ...nextState }
+      if (typeof sourceTurnId === 'string' && sourceTurnId.length > 0) merged._lastTurn = sourceTurnId
       updateRelationshipStmt.run(JSON.stringify(merged), clamp01(confidence, existing.confidence), at, existing.id, scope)
       insertRelationshipHistory.run(
         shortId('rhist'),
@@ -323,6 +333,7 @@ export function createEvolutionStore({ db, log, now = () => new Date().toISOStri
       return rowToRelationship(selectRelationshipById.get(existing.id, scope))
     }
     const id = shortId('rel')
+    if (typeof sourceTurnId === 'string' && sourceTurnId.length > 0) nextState._lastTurn = sourceTurnId
     insertRelationship.run(
       id,
       scope,

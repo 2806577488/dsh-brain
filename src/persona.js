@@ -298,12 +298,49 @@ export function createPersonaService({ config, log, dir }) {
   /** 写一侧倾向（事务内，UPSERT）。 */
   function writeTraits(side, traits, updatedAt, characterId = 'self') {
     if (handle === undefined) return
+    const previous = new Map(
+      handle
+        .prepare('SELECT trait, value FROM persona_traits WHERE character_id = ? AND side = ?')
+        .all(String(characterId ?? 'self'), side)
+        .map((row) => [row.trait, Number(row.value)]),
+    )
     const statement = handle.prepare(
-      `INSERT INTO persona_traits(character_id, side, trait, value, updated_at) VALUES(?, ?, ?, ?, ?)
-       ON CONFLICT(character_id, side, trait) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+      `INSERT INTO persona_traits(character_id, side, trait, value, updated_at, trait_id, confidence, evidence_count, last_evidence_at)
+       VALUES(?, ?, ?, ?, ?, ?, 0.5, 1, ?)
+       ON CONFLICT(character_id, side, trait) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at,
+         confidence = excluded.confidence, evidence_count = persona_traits.evidence_count + 1,
+         last_evidence_at = excluded.last_evidence_at`,
+    )
+    // v3.4.0（规范 3.2/13.2-C）：自动人格变化也必须留历史，不能只覆盖当前值。
+    const history = handle.prepare(
+      `INSERT INTO persona_changes(id, character_id, side, trait, old_value, new_value, status, reason, evidence_refs, confidence, created_at, approved_at, applied_at)
+       VALUES(?, ?, ?, ?, ?, ?, 'applied', 'auto-collect', '[]', 0.5, ?, ?, ?)`,
     )
     for (const [trait, value] of Object.entries(traits)) {
-      statement.run(String(characterId ?? 'self'), side, trait, clamp01(value, 0.05), updatedAt)
+      const next = clamp01(value, 0.05)
+      const before = previous.has(trait) ? previous.get(trait) : null
+      statement.run(
+        String(characterId ?? 'self'),
+        side,
+        trait,
+        next,
+        updatedAt,
+        `${characterId}:${side}:${trait}`,
+        updatedAt,
+      )
+      if (before === null || Math.abs(next - before) > 1e-6) {
+        history.run(
+          `pchg-${characterId}-${side}-${trait}-${Date.parse(updatedAt) || Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          String(characterId ?? 'self'),
+          side,
+          trait,
+          before,
+          next,
+          updatedAt,
+          updatedAt,
+          updatedAt,
+        )
+      }
     }
   }
 

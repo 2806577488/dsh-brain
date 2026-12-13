@@ -109,9 +109,11 @@ try {
     memory.cognitiveProfileUpdate('B 的认知档案', { sessionId: 's2' })
     const context = memory.composeCognitiveContext({ sessionId: 's2' })
     assert.equal(context.characterId, 'c-B')
-    assert.equal(context.profile.sourceTag, 'SELF_PROFILE')
+    assert.equal(context.profile.sourceTag, 'SELF_MEMORY')
     assert.ok(context.observations.every((item) => item.sourceTag === 'SELF_OBSERVATION'))
-    assert.ok(context.beliefs.every((item) => item.sourceTag === 'SELF_BELIEF'))
+    assert.ok(
+      context.beliefs.every((item) => ['SELF_BELIEF', 'SHARED_KNOWLEDGE', 'MODEL_INFERENCE'].includes(item.sourceTag)),
+    )
     assert.equal(context.sharedKnowledge.length, 1)
     assert.equal(context.sharedKnowledge[0].sourceTag, 'SHARED_KNOWLEDGE')
     assert.equal(context.sharedKnowledge[0].assessment.assessment, 'accepted')

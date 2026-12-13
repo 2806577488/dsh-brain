@@ -13,7 +13,14 @@ import { shortId } from './store.js'
 export const OBSERVATION_TYPES = Object.freeze(['fact', 'behavior', 'outcome', 'inference', 'observation'])
 // v3.3.2（审查 M5/L13）：共享内容不得写成接收角色的观察（亲历）；
 // 共享知识只能通过 shared_knowledge → belief（source_type=shared_knowledge）进入认知。
-export const OBSERVATION_SOURCES = Object.freeze(['user_said', 'model_inference', 'system'])
+export const OBSERVATION_SOURCES = Object.freeze([
+  'user_said',
+  'model_inference',
+  'system',
+  // v3.4.0（规范 3.4）：任务执行结果 / 外部数据也是合法观察来源。
+  'task_result',
+  'external',
+])
 export const BELIEF_STATUSES = Object.freeze(['active', 'challenged', 'revised', 'superseded'])
 export const BELIEF_SOURCES = Object.freeze(['self_inference', 'self_observation', 'shared_knowledge', 'user_stated'])
 
@@ -44,9 +51,10 @@ const parseRefs = (value) => {
 export function createCognitionStore({ db, log, now = () => new Date().toISOString() }) {
   const selectProfile = db.prepare('SELECT * FROM cognitive_profiles WHERE character_id = ?')
   const upsertProfile = db.prepare(
-    `INSERT INTO cognitive_profiles(character_id, profile_version, cognitive_summary, updated_at)
-     VALUES(?, 1, ?, ?)
+    `INSERT INTO cognitive_profiles(profile_id, character_id, profile_version, cognitive_summary, updated_at)
+     VALUES(?, ?, 1, ?, ?)
      ON CONFLICT(character_id) DO UPDATE SET
+       profile_id = excluded.profile_id,
        profile_version = profile_version + 1,
        cognitive_summary = excluded.cognitive_summary,
        updated_at = excluded.updated_at`,
@@ -104,6 +112,7 @@ export function createCognitionStore({ db, log, now = () => new Date().toISOStri
   function rowToProfile(row) {
     if (!row) return null
     return {
+      profileId: row.profile_id ?? null,
       characterId: row.character_id,
       version: Number(row.profile_version) || 0,
       summary: row.cognitive_summary ?? '',
@@ -162,7 +171,7 @@ export function createCognitionStore({ db, log, now = () => new Date().toISOStri
     const at = now()
     db.exec('BEGIN IMMEDIATE')
     try {
-      upsertProfile.run(scope, text, at)
+      upsertProfile.run(`profile-${scope}`, scope, text, at)
       const profile = rowToProfile(selectProfile.get(scope))
       insertProfileEvent.run(shortId('cpe'), scope, profile.version, text, String(reason), at)
       db.exec('COMMIT')

@@ -213,6 +213,10 @@ export function createSharingStore({ db, log, now = () => new Date().toISOString
     const cleanResourceId =
       typeof resourceId === 'string' && resourceId.trim().length > 0 ? resourceId.trim() : null
     if (scope !== 'curated_summary' && cleanResourceId === null) return null
+    // v3.4.0（规范 6.2）：curated_summary 必须携带授权时固化的有限内容。
+    if (scope === 'curated_summary') {
+      if (typeof metadata?.content !== 'string' || metadata.content.trim().length === 0) return null
+    }
     let initialStatus =
       status === 'pending' ? 'pending' : status === 'active' || status === undefined ? 'active' : null
     if (initialStatus === null) return null

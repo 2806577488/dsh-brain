@@ -22,9 +22,10 @@ PASS test\phase3-3.test.mjs
 PASS test\phase3-4.test.mjs
 PASS test\phase3-5.test.mjs
 PASS test\phase3-6.test.mjs
+PASS test\phase3-spec.test.mjs
 PASS test\review-followup.test.mjs
 PASS test\role.test.mjs
 PASS test\scope.test.mjs
 PASS test\smoke.mjs
 PASS test\e2e.mjs
-TOTAL=29 FAIL=0
+TOTAL=30 FAIL=0

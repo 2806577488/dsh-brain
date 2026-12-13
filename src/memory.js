@@ -91,6 +91,16 @@ function fingerprintOf(value) {
   return (hash >>> 0).toString(36)
 }
 
+/** v3.4.0（规范 7.1/3.3）：从用户话语提取可形成观点的候选，保留“推断”来源。 */
+function beliefCandidatesOf(text) {
+  const value = String(text ?? '')
+  const out = []
+  const preference = value.match(/(?:我|本人)(?:比较|更|很|挺)?(?:喜欢|偏好|习惯|通常|总是|经常)[^。！？!?；;\n]{2,40}/u)
+  if (preference) out.push(`用户可能${preference[0].replace(/^(?:我|本人)/u, '')}`)
+  if (/压力|焦虑|担心|疲惫|累/u.test(value)) out.push('用户近期可能需要更从容的任务安排')
+  return [...new Set(out)]
+}
+
 /** 事实的两侧。 */
 export const FACT_SIDES = Object.freeze(['user', 'self'])
 
@@ -1032,10 +1042,15 @@ export function createMemoryService({ ctx, config, log, dir }) {
     const owner = grant.ownerCharacterId
     if (grant.resourceType === 'memory_fact') {
       const row = handle.db
-        .prepare('SELECT text, kind, side FROM memory_facts WHERE id = ? AND character_id = ?')
+        .prepare('SELECT text, kind, side, created_at FROM memory_facts WHERE id = ? AND character_id = ?')
         .get(grant.resourceId, owner)
       if (!row) return null
-      return { text: `[事实/${row.side}] ${row.text}`, confidence: 0.5 }
+      return {
+        text: `[事实/${row.side}] ${row.text}`,
+        confidence: 0.5,
+        originalType: 'memory_fact',
+        occurredAt: row.created_at ?? null,
+      }
     }
     if (grant.resourceType === 'episode') {
       const row = handle.db
@@ -1047,18 +1062,22 @@ export function createMemoryService({ ctx, config, log, dir }) {
       return {
         text: `[经历] ${row.title}：${row.summary}（${row.started_at ?? ''} ~ ${row.ended_at ?? ''}）`,
         confidence: Number(row.confidence) || 0.5,
+        originalType: 'episode',
+        occurredAt: row.started_at ?? row.ended_at ?? null,
       }
     }
     if (grant.resourceType === 'observation') {
       const row = handle.db
         .prepare(
-          'SELECT content, observation_type, source_type, confidence FROM observations WHERE id = ? AND character_id = ?',
+          'SELECT content, observation_type, source_type, confidence, observed_at FROM observations WHERE id = ? AND character_id = ?',
         )
         .get(grant.resourceId, owner)
       if (!row) return null
       return {
         text: `[观察] ${row.content}（类型 ${row.observation_type}，来源 ${row.source_type}）`,
         confidence: Number(row.confidence) || 0.5,
+        originalType: 'observation',
+        occurredAt: row.observed_at ?? null,
       }
     }
     if (grant.resourceType === 'entity') {
@@ -1073,6 +1092,17 @@ export function createMemoryService({ ctx, config, log, dir }) {
       return {
         text: `[实体] ${row.name}（${row.kind}）${facts.length > 0 ? `；要点：${facts.join('；')}` : ''}`,
         confidence: 0.5,
+      }
+    }
+    // v3.4.0（规范 6.2/5.9）：curated_summary 使用授权时固化下来的有限摘要。
+    if (grant.scope === 'curated_summary') {
+      const content = grant.metadata?.content
+      if (typeof content !== 'string' || content.trim().length === 0) return null
+      return {
+        text: `[整理摘要] ${content.trim()}`,
+        confidence: Number(grant.metadata?.confidence ?? 0.5),
+        originalType: 'curated_summary',
+        occurredAt: null,
       }
     }
     return null
@@ -4320,7 +4350,13 @@ export function createMemoryService({ ctx, config, log, dir }) {
         recipientCharacterId: recipient,
         content: content.text,
         confidence: content.confidence,
-        provenance: { scope: grant.scope },
+        provenance: {
+          scope: grant.scope,
+          originalType: content.originalType ?? grant.resourceType,
+          sourceResourceId: grant.resourceId ?? null,
+          occurredAt: content.occurredAt ?? null,
+          confidence: content.confidence ?? 0.5,
+        },
       })
     },
     sharedKnowledgeList(options = {}) {
@@ -4430,6 +4466,91 @@ export function createMemoryService({ ctx, config, log, dir }) {
       return { shared, beliefs }
     },
     /**
+     * v3.4.0（规范第三节 3.6 / 第七节）：Experience Integrator。
+     * 由 consolidator 在轮次整理后调用；幂等（sourceTurnId），不把推断写成用户事实。
+     */
+    cognitiveIngest(input = {}, options = {}) {
+      const characterId = entityCharacterOf(options)
+      if (characterId === null) return { observations: 0, beliefs: 0, relationships: 0 }
+      const cognition = cognitionStore()
+      if (cognition === null) return { observations: 0, beliefs: 0, relationships: 0 }
+      const evolution = evolutionStore()
+      const turns = Array.isArray(input.turns) ? input.turns : []
+      let observations = 0
+      let beliefs = 0
+      let relationships = 0
+      for (const turn of turns) {
+        if (!turn || turn.origin === 'system') continue
+        const text = String(turn.user ?? '').trim()
+        if (text.length === 0) continue
+        const sourceTurnId =
+          typeof turn.id === 'string' && turn.id.length > 0
+            ? turn.id
+            : fingerprintOf(`${turn.sessionId ?? options.sessionId ?? ''}|${turn.at ?? ''}|${text}`)
+        const beforeObservations = cognition.listObservations(characterId, { limit: 200 })
+        const observationExists = beforeObservations.some(
+          (item) => item.sourceTurnId === sourceTurnId && item.content === oneLine(text, 400),
+        )
+        const observation = cognition.createObservation({
+          characterId,
+          content: text,
+          type: 'fact',
+          sourceType: 'user_said',
+          sourceTurnId,
+          observedAt: typeof turn.at === 'string' ? turn.at : undefined,
+          confidence: 0.6,
+        })
+        if (observation !== null && !observationExists) observations += 1
+        if (observation !== null) {
+          for (const proposition of beliefCandidatesOf(text)) {
+            const before = cognition.listBeliefs(characterId, { limit: 200 })
+            const belief = cognition.createBelief({
+              characterId,
+              subjectType: 'user',
+              subjectId: 'user',
+              proposition,
+              confidence: 0.45,
+              evidenceRefs: [observation.id],
+              sourceType: 'self_inference',
+              sourceTurnId,
+            })
+            if (belief !== null && !before.some((item) => item.id === belief.id)) beliefs += 1
+          }
+          if (evolution !== null && !observationExists) {
+            const current = evolution.getRelationship({
+              characterId,
+              targetType: 'user',
+              targetId: 'user',
+              relationshipType: 'familiarity',
+            })
+            const familiarity = Math.min(1, Number(current?.state?.familiarity ?? 0.2) + 0.01)
+            const updated = evolution.upsertRelationship({
+              characterId,
+              targetType: 'user',
+              targetId: 'user',
+              relationshipType: 'familiarity',
+              state: { familiarity },
+              confidence: 0.5,
+              reason: 'observation',
+              evidenceRefs: [observation.id],
+              sourceTurnId,
+            })
+            if (updated !== null) relationships += 1
+          }
+        }
+      }
+      if (observations > 0 || beliefs > 0) {
+        const profile = cognition.getProfile(characterId)
+        const latest = cognition.listObservations(characterId, { limit: 3 })
+        const summary = latest
+          .map((item) => oneLine(item.content, 60))
+          .filter((item) => item.length > 0)
+          .join('；')
+        if (summary.length > 0) cognition.updateProfile({ characterId, summary, reason: 'experience-integration' })
+      }
+      return { observations, beliefs, relationships }
+    },
+    /**
      * v3.3.0（Phase 3.4）：Context Composer。
      * 返回带来源标签的结构化认知上下文；共享知识再次校验 grant，不拼接自然语言。
      */
@@ -4493,14 +4614,23 @@ export function createMemoryService({ ctx, config, log, dir }) {
       }
       return {
         characterId,
-        profile: profile === null ? null : { ...profile, sourceTag: 'SELF_PROFILE' },
-        persona: persona === null ? null : { ...persona, sourceTag: 'SELF_PERSONA' },
-        mood: mood === null ? null : { ...mood, sourceTag: 'SELF_MOOD' },
-        relationships: relationships.map((item) => ({ ...item, sourceTag: 'SELF_RELATIONSHIP' })),
-        entity: entity === null ? null : { ...entity, sourceTag: 'ENTITY' },
-        episode: episode === null ? null : { ...episode, sourceTag: 'SELF_EPISODE' },
+        // v3.4.0（规范第九节）：统一为规范定义的来源标签。
+        profile: profile === null ? null : { ...profile, sourceTag: 'SELF_MEMORY' },
+        persona: persona === null ? null : { ...persona, sourceTag: 'SELF_MEMORY' },
+        mood: mood === null ? null : { ...mood, sourceTag: 'SELF_MEMORY' },
+        relationships: relationships.map((item) => ({ ...item, sourceTag: 'SELF_MEMORY' })),
+        entity: entity === null ? null : { ...entity, sourceTag: 'SELF_MEMORY' },
+        episode: episode === null ? null : { ...episode, sourceTag: 'SELF_EXPERIENCE' },
         observations: observations.map((item) => ({ ...item, sourceTag: 'SELF_OBSERVATION' })),
-        beliefs: beliefs.map((item) => ({ ...item, sourceTag: 'SELF_BELIEF' })),
+        beliefs: beliefs.map((item) => ({
+          ...item,
+          sourceTag:
+            item.sourceType === 'shared_knowledge'
+              ? 'SHARED_KNOWLEDGE'
+              : item.sourceType === 'self_inference'
+                ? 'MODEL_INFERENCE'
+                : 'SELF_BELIEF',
+        })),
         sharedKnowledge,
       }
     },
