@@ -42,14 +42,23 @@ export function apply(ctx, rawConfig) {
   }
 
   const service = createMemoryService({ ctx, config, log, dir })
+  let initFailed = false
   try {
     service.init()
   } catch (error) {
+    initFailed = true
+    service.markDegraded('init-failed')
     log('init-failed', { message: error?.message ?? String(error) })
   }
 
   if (!provideLayer(ctx, 'brainMemory', service, log)) {
     service.close()
+    return
+  }
+
+  // v2.5.0（Phase 1 / D3）：初始化失败仍提供 health 面，但不订阅采集、不读写任何角色记忆。
+  if (initFailed) {
+    log('layer-degraded', { layer: 'memory', reason: 'init-failed', status: service.health() })
     return
   }
 

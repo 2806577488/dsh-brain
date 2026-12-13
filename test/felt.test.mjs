@@ -213,9 +213,9 @@ try {
   const liveCtx = boot({ dir: path.join(ROOT, 'live') })
   const memory = liveCtx.get('brainMemory')
   const handle = memory.handle()
-  check('schema 13：experience 表 + memory_episodes.felt 列 + 索引', () => {
-    assert.equal(handle.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()?.value, '13')
-    assert.equal(handle.prepare('PRAGMA user_version').get()?.user_version, 13)
+  check('schema 14：experience 表 + memory_episodes.felt 列 + 索引', () => {
+    assert.equal(handle.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()?.value, '14')
+    assert.equal(handle.prepare('PRAGMA user_version').get()?.user_version, 14)
     const tables = handle.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((row) => row.name)
     assert.ok(tables.includes('experience'))
     const columns = handle.prepare('PRAGMA table_info(memory_episodes)').all().map((row) => row.name)

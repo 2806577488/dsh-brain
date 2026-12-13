@@ -171,10 +171,10 @@ try {
   const liveCtx = boot({ dir: liveDir })
   const memory = liveCtx.get('brainMemory')
   const handle = memory.handle()
-  check('schema 13：meta / user_version / 三列都在', () => {
+  check('schema 14：meta / user_version / 三列都在', () => {
     const version = handle.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()?.value
-    assert.equal(version, '13', `meta.schema_version=${version}`)
-    assert.equal(handle.prepare('PRAGMA user_version').get()?.user_version, 13)
+    assert.equal(version, '14', `meta.schema_version=${version}`)
+    assert.equal(handle.prepare('PRAGMA user_version').get()?.user_version, 14)
     const columns = handle.prepare('PRAGMA table_info(memory_facts)').all().map((row) => row.name)
     for (const column of ['source_kind', 'n_plus', 'n_minus']) {
       assert.ok(columns.includes(column), `memory_facts 缺列 ${column}`)
@@ -226,7 +226,7 @@ try {
     assert.equal(rows[0].conf, 0.5, `conf=${rows[0].conf}`)
     assert.equal(
       legacyMemory.handle().prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()?.value,
-      '13',
+      '14',
     )
   })
   legacyCtx.disposeAll()

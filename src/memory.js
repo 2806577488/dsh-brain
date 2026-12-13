@@ -18,7 +18,23 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
-import { acquireDatabase, FACT_SCOPE_KINDS, getMetaValue, normalizeForDb, seedRecallFeatures, setMeta } from './db.js'
+import {
+  acquireDatabase,
+  FACT_SCOPE_KINDS,
+  getMetaValue,
+  normalizeForDb,
+  SCHEMA_VERSION,
+  seedRecallFeatures,
+  setMeta,
+} from './db.js'
+import {
+  createAccessContext,
+  describeBoundary,
+  isDenied,
+  readableScope,
+  resolveIdentityPolicy,
+  spaceIdOf,
+} from './boundary.js'
 import {
   DEFAULT_COMPETENCE_DOMAIN,
   createCompetenceStore,
@@ -708,6 +724,52 @@ export function createMemoryService({ ctx, config, log, dir }) {
   let extracting = false
   let summarizing = false
   let collectorStatsProvider = null
+  /** v2.5.0（Phase 1）：初始化/迁移失败的降级原因（health 可见）。 */
+  let degradedReason = null
+  /** 标记本层降级（插件入口在 init 失败时调用）。 */
+  function markDegraded(reason) {
+    degradedReason = String(reason ?? 'degraded')
+  }
+  /** 健康状态（fail-closed 观测面；/brain health 与测试用）。 */
+  function health() {
+    const reasons = []
+    let status = 'ok'
+    if (handle === undefined) {
+      return {
+        layer: 'memory',
+        status: 'unavailable',
+        schemaVersion: null,
+        expectedSchema: SCHEMA_VERSION,
+        identityPolicy: 'deny',
+        quarantine: 0,
+        reasons: ['db-unavailable', ...(degradedReason === null ? [] : [degradedReason])],
+        dbFile,
+      }
+    }
+    if (!loaded) reasons.push('not-loaded')
+    try {
+      const schemaVersion = String(getMetaValue(handle, 'schema_version') ?? '')
+      if (String(getMetaValue(handle, 'schema_migration_failed') ?? '') === String(SCHEMA_VERSION)) {
+        reasons.push('migration-pending')
+      } else if (schemaVersion !== String(SCHEMA_VERSION)) {
+        reasons.push('schema-outdated')
+      }
+    } catch {
+      reasons.push('schema-unreadable')
+    }
+    if (degradedReason !== null) reasons.push(degradedReason)
+    if (reasons.length > 0) status = 'degraded'
+    return {
+      layer: 'memory',
+      status,
+      schemaVersion: Number(getMetaValue(handle, 'schema_version')) || null,
+      expectedSchema: SCHEMA_VERSION,
+      identityPolicy: identityPolicyNow(),
+      quarantine: quarantineCount(),
+      reasons,
+      dbFile,
+    }
+  }
   /** v2.3.4（P0a）：上一轮真正注入过的事实 id（下一轮用户文本用来做确认/否定计数）。 */
   let lastInjectedFacts = []
   /** v2.3.6（P0.6）：能力档案仓库（用户级；懒创建同 DB 连接）。 */
@@ -783,6 +845,97 @@ export function createMemoryService({ ctx, config, log, dir }) {
       .run(key, next, ownerId, at)
     log('session-character', { sessionId: key, characterId: next })
     return { sessionId: key, characterId: next, ownerId }
+  }
+
+  // -------------------------------------------------------------------------
+  // v2.5.0（Phase 1）：访问边界（与 access.js 的检索打分严格分离）
+  // -------------------------------------------------------------------------
+
+  /**
+   * 当前部署实际生效的身份策略。
+   * `auto`：只有"确实只有一个角色"时才允许无绑定会话回退 `self`；否则 deny。
+   */
+  function identityPolicyNow() {
+    if (handle === undefined) return 'deny'
+    let characterCount = 0
+    let foreignBindings = 0
+    try {
+      characterCount = Number(handle.prepare('SELECT COUNT(*) AS c FROM characters').get()?.c) || 0
+    } catch {
+      characterCount = 0
+    }
+    try {
+      foreignBindings =
+        Number(
+          handle
+            .prepare(
+              "SELECT COUNT(*) AS c FROM session_character WHERE character_id IS NOT NULL AND character_id <> '' AND character_id <> 'self'",
+            )
+            .get()?.c,
+        ) || 0
+    } catch {
+      foreignBindings = 0
+    }
+    return resolveIdentityPolicy({
+      configured: config?.identityPolicy,
+      // 还没有角色卡时默认角色仍然存在，按单角色处理。
+      characterCount: Math.max(1, characterCount),
+      foreignBindings,
+    })
+  }
+
+  /**
+   * 解析一次请求的访问上下文（唯一入口）。
+   * 绝不用"最近活动会话"或其他会话的绑定回退；会话缺失/多角色未绑定 → denied。
+   */
+  function boundaryFor(sessionId) {
+    if (handle === undefined) {
+      return createAccessContext({ sessionId, policy: 'deny', reason: 'memory-unavailable' })
+    }
+    const row = sessionCharacterRow(sessionId)
+    const bound = typeof row?.character_id === 'string' && row.character_id.length > 0 ? row.character_id : null
+    return createAccessContext({ sessionId, boundCharacterId: bound, policy: identityPolicyNow() })
+  }
+
+  /** 采集/写路径用：可写角色 id；denied 返回 null（调用方必须放弃写入）。 */
+  function characterForSession(sessionId) {
+    const scope = readableScope(boundaryFor(sessionId))
+    return scope === null ? null : scope.characterId
+  }
+
+  /** 把无法归属的数据放进隔离区（绝不抛；失败只记日志）。 */
+  function quarantineRow(sourceTable, sourceId, payload, reason) {
+    if (handle === undefined) return false
+    try {
+      handle
+        .prepare(
+          `INSERT INTO memory_quarantine(id, source_table, source_id, payload, reason, schema_from, created_at)
+           VALUES(?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          shortId('q'),
+          String(sourceTable ?? 'unknown'),
+          sourceId === undefined || sourceId === null ? null : String(sourceId),
+          JSON.stringify(payload ?? null),
+          String(reason ?? 'unknown'),
+          SCHEMA_VERSION,
+          new Date().toISOString(),
+        )
+      return true
+    } catch (error) {
+      log('quarantine-failed', { table: sourceTable, reason, message: error?.message ?? String(error) })
+      return false
+    }
+  }
+
+  /** 隔离区计数（`/brain health` 与测试用）。 */
+  function quarantineCount() {
+    if (handle === undefined) return 0
+    try {
+      return Number(handle.prepare('SELECT COUNT(*) AS c FROM memory_quarantine').get()?.c) || 0
+    } catch {
+      return 0
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -1128,7 +1281,13 @@ export function createMemoryService({ ctx, config, log, dir }) {
         .get(sessionId, turn)
       if (exists !== undefined) return { inserted: 0, ids: [] }
     }
-    const characterId = characterOf(sessionId)
+    const characterId =
+      sessionId !== null
+        ? characterForSession(sessionId)
+        : identityPolicyNow() === 'self-fallback'
+          ? DEFAULT_CHARACTER_ID
+          : null
+    if (characterId === null) return { inserted: 0, ids: [], characterId: null }
     const at = typeof input.at === 'string' && Number.isFinite(Date.parse(input.at)) ? input.at : new Date().toISOString()
     const ids = []
     for (const item of labels) {
@@ -1148,6 +1307,10 @@ export function createMemoryService({ ctx, config, log, dir }) {
     if (handle === undefined || limit <= 0) return []
     const where = []
     const params = []
+    if (typeof options?.sessionId === 'string' && options.sessionId.length > 0) {
+      where.push('session_id = ?')
+      params.push(options.sessionId)
+    }
     if (typeof options?.characterId === 'string' && options.characterId.length > 0) {
       where.push('character_id = ?')
       params.push(options.characterId)
@@ -1340,6 +1503,10 @@ export function createMemoryService({ ctx, config, log, dir }) {
 
   /** 记录一轮（采集器回调；事务内写轮次 + relation 事实 + 裁剪 + 采集序号）。 */
   function rememberTurn(turn) {
+    if (handle === undefined || !loaded) {
+      log('memory-write-unavailable', { sessionId: turn?.sessionId ?? null })
+      return { entry: undefined, evicted: 0, turns: 0, inserted: 0, unavailable: true }
+    }
     const entry = {
       id: shortId('turn'),
       at: typeof turn.at === 'string' ? turn.at : new Date().toISOString(),
@@ -1352,7 +1519,19 @@ export function createMemoryService({ ctx, config, log, dir }) {
       origin: turn.origin === 'system' ? 'system' : turn.origin === 'assistant' ? 'assistant' : 'user',
     }
     // v2.3.5（P0.5）：写入时从会话绑定取角色。
-    const characterId = characterOf(entry.sessionId)
+    // v2.5.0（Phase 1）：走统一边界；无法确认归属的写入进隔离区，绝不回退到别的角色。
+    const boundary = boundaryFor(entry.sessionId)
+    const writeScope = readableScope(boundary)
+    if (writeScope === null) {
+      quarantineRow('memory_turns', entry.id, entry, boundary.reason)
+      log('memory-write-denied', {
+        table: 'memory_turns',
+        sessionId: entry.sessionId,
+        ...describeBoundary(boundary),
+      })
+      return { entry: undefined, evicted: 0, turns: counts().turns, inserted: 0, quarantined: true }
+    }
+    const characterId = writeScope.characterId
     let inserted = 0
     let evicted = 0
     handle.transaction(() => {
@@ -1560,6 +1739,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
    * @param {{scopeKind?: string, scopeId?: string, characterId?: string}} [options]
    */
   function facts(side, options = {}) {
+    if (handle === undefined) return side === undefined ? { user: [], self: [] } : []
     if (side === undefined) return { user: facts('user', options), self: facts('self', options) }
     if (!FACT_SIDES.includes(side)) return []
     const scopeKind = typeof options?.scopeKind === 'string' && options.scopeKind.length > 0 ? options.scopeKind : ''
@@ -1591,7 +1771,10 @@ export function createMemoryService({ ctx, config, log, dir }) {
    *   `filterEnabled: false` 退回 v2.3.1 的"全池"行为（排障/滚动升级用）。
    */
   function factsForPrompt(side, query, limit, scope) {
+    if (handle === undefined) return []
     if (!FACT_SIDES.includes(side)) return []
+    // v2.5.0（Phase 1）：拒绝上下文不读任何角色事实（fail-closed）。
+    if (scope?.boundary !== undefined && scope.boundary !== null && isDenied(scope.boundary)) return []
     const hasScope = scope !== undefined && scope !== null
     // v2.3.5：角色优先取显式 `characterId`；否则由会话绑定推（会话属于哪张卡）；
     // 没给会话时按默认单角色 'self'（旧行为）。
@@ -1620,7 +1803,16 @@ export function createMemoryService({ ctx, config, log, dir }) {
     let added = 0
     let merged = 0
     let evicted = 0
-    const rows = facts(side)
+    // v2.5.0（Phase 1）：**按角色**加载事实池；淘汰也只能发生在当前角色的池子里。
+    // 旧实现 `facts(side)` 是"所有角色一个池"，A 写满会把 B 的事实淘汰掉（P1-1）。
+    const rowsByCharacter = new Map()
+    const touched = new Set()
+    const rowsFor = (characterId) => {
+      if (!rowsByCharacter.has(characterId)) {
+        rowsByCharacter.set(characterId, facts(side, { characterId }))
+      }
+      return rowsByCharacter.get(characterId)
+    }
     const now = new Date().toISOString()
     for (const item of incoming) {
       // v2.3.1：相似度用**未截断原文**比较，先判断是不是同一条，再决定入库写截断文本；
@@ -1648,6 +1840,8 @@ export function createMemoryService({ ctx, config, log, dir }) {
           : typeof options.characterId === 'string' && options.characterId.length > 0
             ? options.characterId
             : DEFAULT_CHARACTER_ID
+      const rows = rowsFor(characterId)
+      touched.add(characterId)
       const key = scopeKeyOf(scope.scopeKind, scope.scopeId)
       const match = rows.find(
         (row) =>
@@ -1667,6 +1861,15 @@ export function createMemoryService({ ctx, config, log, dir }) {
         Object.assign(match, { text: nextText, weight: nextWeight, hits: nextHits })
         merged += 1
         continue
+      }
+      // v2.5.0（Phase 1 / D2）：全局硬上限只压缩/拒绝**当前角色**的新写入，
+      // 绝不跨角色淘汰（那会把别的角色的记忆"挤掉"）。
+      if (config.maxFactsTotal > 0) {
+        const total = Number(handle.prepare('SELECT COUNT(*) AS c FROM memory_facts WHERE side = ?').get(side)?.c) || 0
+        if (total >= config.maxFactsTotal) {
+          log('fact-cap-refused', { side, total, cap: config.maxFactsTotal, characterId })
+          continue
+        }
       }
       const fact = {
         id: shortId('fact'),
@@ -1689,8 +1892,10 @@ export function createMemoryService({ ctx, config, log, dir }) {
         // UNIQUE(side, scope_kind, scope_id, norm) 忽略：同一作用域里已有归一化相同的一条，
         // 按「合并」计（不动文本、hits + 1），不计入 added —— 避免日志和实际库不一致。
         const existing = handle
-          .prepare('SELECT * FROM memory_facts WHERE side = ? AND scope_kind = ? AND scope_id = ? AND norm = ?')
-          .get(side, scope.scopeKind, scope.scopeId, normalizeFactText(text))
+          .prepare(
+            'SELECT * FROM memory_facts WHERE side = ? AND scope_kind = ? AND scope_id = ? AND norm = ? AND character_id = ?',
+          )
+          .get(side, scope.scopeKind, scope.scopeId, normalizeFactText(text), characterId)
         if (existing !== undefined) {
           handle
             .prepare('UPDATE memory_facts SET hits = hits + 1, weight = ?, last_seen_at = ? WHERE id = ?')
@@ -1702,20 +1907,25 @@ export function createMemoryService({ ctx, config, log, dir }) {
       rows.push(fact)
       added += 1
     }
-    // 每侧上限：按保留分数淘汰。
-    while (rows.length > config.maxFactsPerSide) {
-      let worst = 0
-      let worstScore = Number.POSITIVE_INFINITY
-      rows.forEach((row, index) => {
-        const score = factKeepScore(row, Date.now())
-        if (score < worstScore) {
-          worstScore = score
-          worst = index
-        }
-      })
-      const [removed] = rows.splice(worst, 1)
-      handle.prepare('DELETE FROM memory_facts WHERE id = ?').run(removed.id)
-      evicted += 1
+    // 每角色上限：按保留分数淘汰（绝不跨角色；P1-1）。
+    for (const characterId of touched) {
+      const rows = rowsFor(characterId)
+      while (rows.length > config.maxFactsPerSide) {
+        let worst = 0
+        let worstScore = Number.POSITIVE_INFINITY
+        rows.forEach((row, index) => {
+          const score = factKeepScore(row, Date.now())
+          if (score < worstScore) {
+            worstScore = score
+            worst = index
+          }
+        })
+        const [removed] = rows.splice(worst, 1)
+        handle
+          .prepare('DELETE FROM memory_facts WHERE id = ? AND character_id = ?')
+          .run(removed.id, characterId)
+        evicted += 1
+      }
     }
     return { added, merged, evicted }
   }
@@ -1878,13 +2088,20 @@ export function createMemoryService({ ctx, config, log, dir }) {
   /**
    * 上一轮文本（给上下文层算相关度）。
    * @param {number} limit 条数。
-   * @param {{characterId?: string}} [options]
+   * @param {{sessionId?: string, characterId?: string}} [options]
    *   v2.3.5：按角色过滤（不传 = 旧行为，全角色）。
    */
   function recentTurns(limit, options = {}) {
+    if (handle === undefined) return []
     if (limit <= 0) return []
+    if (options?.boundary !== undefined && options.boundary !== null && isDenied(options.boundary)) return []
     const where = []
     const params = []
+    // v2.5.0（Phase 1）：按会话过滤，避免"最近轮次"跨会话。
+    if (typeof options?.sessionId === 'string' && options.sessionId.length > 0) {
+      where.push('session_id = ?')
+      params.push(options.sessionId)
+    }
     if (typeof options?.characterId === 'string' && options.characterId.length > 0) {
       where.push('character_id = ?')
       params.push(options.characterId)
@@ -1944,8 +2161,10 @@ export function createMemoryService({ ctx, config, log, dir }) {
    * @returns {Array<object & {score: number}>}
    */
   function searchTurns(query, options = {}) {
+    if (handle === undefined) return []
     const limit = options.limit ?? 5
     if (limit <= 0) return []
+    if (options?.boundary !== undefined && options.boundary !== null && isDenied(options.boundary)) return []
     const queryGrams = bigrams(normalizeFactText(query))
     if (queryGrams.size === 0) return []
     const where = []
@@ -2097,8 +2316,10 @@ export function createMemoryService({ ctx, config, log, dir }) {
    * @returns {Array<object & {score: number, relevance: number, topicOverlap: number, snippet: string}>}
    */
   function recallOriginals(query, options = {}) {
+    if (handle === undefined) return []
     const limit = options.limit ?? 4
     if (limit <= 0) return []
+    if (options?.boundary !== undefined && options.boundary !== null && isDenied(options.boundary)) return []
     const queryGrams = bigrams(normalizeFactText(query))
     if (queryGrams.size === 0) return []
     // 拉丁词/数字（如 8720）不参与中文 bigram，但作为独立 term 也应有学习权重。
@@ -2247,7 +2468,15 @@ export function createMemoryService({ ctx, config, log, dir }) {
     const characterId =
       typeof input?.characterId === 'string' && input.characterId.length > 0
         ? input.characterId
-        : characterOf(sessionId)
+        : sessionId !== null
+          ? characterForSession(sessionId)
+          : identityPolicyNow() === 'self-fallback'
+            ? DEFAULT_CHARACTER_ID
+            : null
+    if (characterId === null) {
+      quarantineRow('memory_episodes', input?.id ?? null, { summary, sessionId }, 'denied-session-episode')
+      return { inserted: 0, episodeId: null, quarantined: true }
+    }
     const entry = {
       id: typeof input?.id === 'string' && input.id.length > 0 ? input.id : shortId('ep'),
       sessionId,
@@ -2309,8 +2538,10 @@ export function createMemoryService({ ctx, config, log, dir }) {
    * @returns {Array<object & {score: number}>} 按分数从高到低；相关度为 0 的不返回。
    */
   function recallEpisodes(query, options = {}) {
+    if (handle === undefined) return []
     const limit = options.limit ?? 4
     if (limit <= 0) return []
+    if (options?.boundary !== undefined && options.boundary !== null && isDenied(options.boundary)) return []
     const now = options.now ?? Date.now()
     const queryGrams = bigrams(normalizeFactText(query))
     if (queryGrams.size === 0) return []
@@ -2546,7 +2777,22 @@ export function createMemoryService({ ctx, config, log, dir }) {
       for (const turn of list) {
         const sessionId = typeof turn?.sessionId === 'string' && turn.sessionId.length > 0 ? turn.sessionId : ''
         if (sessionId.length > 0) sessions.add(sessionId)
-        const characterId = characterOf(sessionId)
+        // v2.5.0（Phase 1）：写路径同样走边界；多角色部署下未绑定会话的事实进隔离区。
+        const characterId =
+          sessionId.length > 0
+            ? characterForSession(sessionId)
+            : identityPolicyNow() === 'self-fallback'
+              ? DEFAULT_CHARACTER_ID
+              : null
+        if (characterId === null) {
+          quarantineRow(
+            'memory_facts',
+            null,
+            { sessionId, user: turn?.user, assistant: turn?.assistant },
+            'denied-session-facts',
+          )
+          continue
+        }
         characters.add(characterId)
         // v2.3.4（P0a）：规则抽取 = 对话里明确说过的 → `user_said`。
         for (const fact of extractUserFacts(turn?.user ?? '')) {
@@ -2568,7 +2814,12 @@ export function createMemoryService({ ctx, config, log, dir }) {
           })
         }
       }
-      const llmCharacter = characters.size === 1 ? [...characters][0] : DEFAULT_CHARACTER_ID
+      const llmCharacter =
+        characters.size === 1
+          ? [...characters][0]
+          : sessions.size === 0 && identityPolicyNow() === 'self-fallback'
+            ? DEFAULT_CHARACTER_ID
+            : null
       const llmSession = sessions.size === 1 ? [...sessions][0] : ''
       const llmScope = (fact, side) =>
         side !== 'self' && !GLOBAL_FACT_KINDS.includes(fact.kind) && llmSession.length > 0
@@ -2576,7 +2827,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
           : { scopeKind: 'character', scopeId: llmCharacter }
       const llmSourceSession = llmSession.length > 0 ? llmSession : null
       // v2.3.4（P0a）：LLM 低频补充 = 模型推出来的 → `inferred`（注入时标「（推测）」）。
-      for (const fact of llmFacts?.user ?? []) {
+      for (const fact of llmCharacter === null ? [] : llmFacts?.user ?? []) {
         userIncoming.push({
           ...fact,
           ...llmScope(fact, 'user'),
@@ -2585,7 +2836,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
           characterId: llmCharacter,
         })
       }
-      for (const fact of llmFacts?.self ?? []) {
+      for (const fact of llmCharacter === null ? [] : llmFacts?.self ?? []) {
         selfIncoming.push({
           ...fact,
           ...llmScope(fact, 'self'),
@@ -2593,6 +2844,9 @@ export function createMemoryService({ ctx, config, log, dir }) {
           sourceKind: 'inferred',
           characterId: llmCharacter,
         })
+      }
+      if (llmCharacter === null && ((llmFacts?.user ?? []).length > 0 || (llmFacts?.self ?? []).length > 0)) {
+        quarantineRow('memory_facts', null, { llmFacts }, 'denied-llm-facts')
       }
       userResult = mergeIntoDb('user', userIncoming)
       selfResult = mergeIntoDb('self', selfIncoming)
@@ -2987,6 +3241,14 @@ export function createMemoryService({ ctx, config, log, dir }) {
     // v2.3.5（P0.5）：会话 → 角色绑定。
     characterOf,
     setCharacter,
+    // v2.5.0（Phase 1）：访问边界（唯一入口；与 access.js 的检索打分分离）。
+    boundaryFor,
+    characterForSession,
+    identityPolicyNow,
+    spaceOf: spaceIdOf,
+    quarantineCount,
+    health,
+    markDegraded,
     // v2.3.7：access shadow 的只读曝光查询（recall_item_stats.injected）。
     recallExposure,
     // v2.3.7（P2 即时体验 X）：每轮稀疏标签 + 回看。
@@ -3130,7 +3392,3 @@ export function createMemoryService({ ctx, config, log, dir }) {
   }
   return service
 }
-
-
-
-

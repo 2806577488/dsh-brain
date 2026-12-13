@@ -1,5 +1,37 @@
 # 变更记录
 
+## v2.5.0 — Phase 1：认知隔离（schema 14）
+
+> 最高约束：**认知隔离，实体连续**。任何召回率/容量优化都不得凌驾于角色记忆安全边界之上。
+> 设计见 `docs/DESIGN-phase1-boundary.md`，迁移见 `docs/MIGRATION-v2.5.0.md`。
+
+### 新增
+
+- `src/boundary.js`：访问边界唯一入口（`bound` / `degraded` / `denied`），与 `src/access.js`
+  的**检索打分**严格分离；`grantFilter()` 预留给 Phase 3 的跨角色授权。
+- schema 14：`cognitive_spaces`（角色 1:1 派生）、`memory_quarantine`（无法归属的数据只进隔离区）；
+  `mood_state / mood_history / persona_traits / persona_baseline` 补 `character_id`。
+- 配置 `identityPolicy`（auto / self-fallback / deny）与 `maxFactsTotal`（全局硬上限）。
+- `/brain health`：schema、身份策略、隔离区条数、各层 `health()` 与降级原因。
+- `test/phase1.test.mjs`：14 项，覆盖边界、淘汰隔离、全局上限、跨会话冷却、情绪/人格隔离、
+  schema 13→14 迁移、init 失败降级、采集 pending 顺序。
+
+### 修复（Phase 1 P1）
+
+1. 事实淘汰/合并按角色隔离：`maxFactsPerSide` 不再被所有角色共享；全局上限不跨角色淘汰。
+2. 采集先落库后删 pending：落库失败保留 pending、不推进助手水位，重启可重放。
+3. 移除模块级 `activeSessionId` 与全局冷却/最近文本兜底；`section` 从 assembly 取会话。
+4. 缺失角色身份不再回退到最近角色：多角色部署 `denied`，单角色 `self + degraded`。
+5. 所有模型面记忆查询带边界（事实、情节、原文、`/brain recall|memory <关键词>`）。
+6. 初始化/迁移失败 fail-closed 并可观测：`health()=degraded|unavailable`，不提供半初始化检索。
+
+### 迁移
+
+- 单角色老库：旧情绪/人格归 `self`（连续），旧 global 事实进隔离区（它们本就不再注入）。
+- 多角色老库：旧情绪/人格进隔离区，不被任何角色继承；`cognitive_spaces` 覆盖
+  `characters` 与 `session_character` 中出现的角色。
+- v14 迁移失败时 `schema_version` 停在 13 并写 `schema_migration_failed`，下次打开重试。
+
 ## v2.4.0 — Web 界面（设置 → 大脑）
 
 > 新增**第二个包** `@shenyue/dsh-brain-ui`（仓库 `ui/` 目录，一行 Host 插件 + 浏览器端）；

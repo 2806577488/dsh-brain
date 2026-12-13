@@ -24,8 +24,13 @@ import { DatabaseSync } from 'node:sqlite'
 import { classifyTextOrigin } from './roles.js'
 import { readJsonFile, stampNow } from './store.js'
 
-/** 当前 schema 版本（`meta.schema_version`，同时写 `PRAGMA user_version`）。 */
-export const SCHEMA_VERSION = 13
+/**
+ * 当前 schema 版本（`meta.schema_version`，同时写 `PRAGMA user_version`）。
+ *
+ * v14（Phase 1 认知隔离）：`cognitive_spaces`、隔离区 `memory_quarantine`，
+ * 以及 `mood_state / mood_history / persona_traits / persona_baseline` 的 `character_id` 归属。
+ */
+export const SCHEMA_VERSION = 14
 
 /** 召回学习：全局特征权重的初始行（v2.1.0）。 */
 export const RECALL_FEATURES = Object.freeze(['relevance', 'salience', 'recency', 'topic', 'affection'])
@@ -116,17 +121,22 @@ const SCHEMA_SQL = [
      chars INTEGER NOT NULL DEFAULT 0,
      updated_at TEXT
    )`,
+  // v14（Phase 1）：情绪与人格也必须归属到角色——它们直接构成"角色独立人格"，
+  // 不能跨角色共享。`character_id` 带 DEFAULT 'self'，旧代码只写 side 时仍落到默认角色。
   `CREATE TABLE IF NOT EXISTS mood_state (
-     side TEXT PRIMARY KEY CHECK(side IN ('user','self')),
+     character_id TEXT NOT NULL DEFAULT 'self',
+     side TEXT NOT NULL CHECK(side IN ('user','self')),
      name TEXT,
      status TEXT,
      valence REAL NOT NULL,
      affection REAL,
      energy REAL NOT NULL,
-     updated_at TEXT
+     updated_at TEXT,
+     PRIMARY KEY(character_id, side)
    )`,
   `CREATE TABLE IF NOT EXISTS mood_history (
      id INTEGER PRIMARY KEY AUTOINCREMENT,
+     character_id TEXT NOT NULL DEFAULT 'self',
      side TEXT NOT NULL CHECK(side IN ('user','self')),
      at TEXT NOT NULL,
      name TEXT,
@@ -136,17 +146,40 @@ const SCHEMA_SQL = [
      reason TEXT
    )`,
   `CREATE TABLE IF NOT EXISTS persona_traits (
+     character_id TEXT NOT NULL DEFAULT 'self',
      side TEXT NOT NULL CHECK(side IN ('user','self')),
      trait TEXT NOT NULL,
      value REAL NOT NULL,
      updated_at TEXT,
-     PRIMARY KEY(side, trait)
+     PRIMARY KEY(character_id, side, trait)
    )`,
   `CREATE TABLE IF NOT EXISTS persona_baseline (
+     character_id TEXT NOT NULL DEFAULT 'self',
      side TEXT NOT NULL CHECK(side IN ('user','self')),
      trait TEXT NOT NULL,
      value REAL NOT NULL,
-     PRIMARY KEY(side, trait)
+     PRIMARY KEY(character_id, side, trait)
+   )`,
+  // v14（Phase 1）：角色认知空间。
+  // Phase 1 与 `characters` 1:1 派生（`space:<character_id>`），只做权威映射与迁移落点；
+  // 不复制 `owner_character_id` 到各记忆表（现有 `character_id` 即 owner，避免双写）。
+  `CREATE TABLE IF NOT EXISTS cognitive_spaces (
+     id TEXT PRIMARY KEY,
+     owner_character_id TEXT NOT NULL UNIQUE,
+     memory_policy TEXT NOT NULL DEFAULT '{}',
+     created_at TEXT NOT NULL
+   )`,
+  // v14（Phase 1）：隔离暂存区。
+  // 无法确认归属的历史数据（跨角色共享的旧情绪/人格、空角色、残留 global 事实）只进这里，
+  // 不允许默认给任何角色看到；保留原始快照以便人工核对或后续迁移。
+  `CREATE TABLE IF NOT EXISTS memory_quarantine (
+     id TEXT PRIMARY KEY,
+     source_table TEXT NOT NULL,
+     source_id TEXT,
+     payload TEXT NOT NULL,
+     reason TEXT NOT NULL,
+     schema_from INTEGER,
+     created_at TEXT NOT NULL
    )`,
   `CREATE TABLE IF NOT EXISTS collector_state (
      session_id TEXT NOT NULL,
@@ -360,6 +393,10 @@ const INDEX_SQL = [
   'CREATE INDEX IF NOT EXISTS idx_memory_turns_session ON memory_turns(session_id)',
   'CREATE INDEX IF NOT EXISTS idx_memory_facts_side_kind_weight ON memory_facts(side, kind, weight)',
   'CREATE INDEX IF NOT EXISTS idx_mood_history_side_at ON mood_history(side, at DESC)',
+  // v14（Phase 1）：情绪/人格按角色过滤。
+  'CREATE INDEX IF NOT EXISTS idx_mood_history_character ON mood_history(character_id, side, id DESC)',
+  // v14（Phase 1）：隔离区按来源/时间核对。
+  'CREATE INDEX IF NOT EXISTS idx_memory_quarantine_source ON memory_quarantine(source_table, created_at)',
   'CREATE INDEX IF NOT EXISTS idx_collector_state_updated ON collector_state(updated_at)',
   'CREATE INDEX IF NOT EXISTS idx_collector_pending_layer ON collector_pending(layer)',
   'CREATE INDEX IF NOT EXISTS idx_memory_episodes_at ON memory_episodes(at DESC)',
@@ -468,12 +505,18 @@ function ensureSchema(db, meta) {
   dropNarrativeColumns(db, meta.log)
   // v2.3.7（schema 13）：episode 存 felt 快照（JSON；旧库幂等补列）。
   ensureColumn(db, 'memory_episodes', 'felt', 'felt TEXT')
+  // v2.3.5：schema 9 → 10 的一次性数据迁移（旧 global 事实按角色隔离、用户名迁到 U 层）。
+  // 必须排在 v14 认知迁移之前：否则 v14 会把尚未归属的旧 global 事实收进隔离区，
+  // 单角色老库的用户事实就会"消失"（v10 迁移的单角色连续性优先）。
+  migrateCharacterSchema(db, meta.log)
+  // v2.5.0（schema 14）：Phase 1 认知隔离迁移（认知空间 / 情绪人格归属 / 隔离区）。
+  const cognitiveMigration = migrateCognitiveSchema(db, meta.log)
+  // 迁移失败时的兜底：保证下面的索引引用的列一定存在（旧代码仍按默认 self 工作）。
+  ensureColumn(db, 'mood_history', 'character_id', "character_id TEXT NOT NULL DEFAULT 'self'")
   // 索引在补列之后创建：v2.3.5 的角色索引引用了上面才补出来的 `character_id`。
   applySql(db, INDEX_SQL)
   // v2.1.0：召回特征权重初始化（幂等；只补缺的行）。
   seedRecallFeatures(db)
-  // v2.3.5：schema 9 → 10 的一次性数据迁移（旧 global 事实按角色隔离、用户名迁到 U 层）。
-  migrateCharacterSchema(db, meta.log)
   // 注意：历史 origin 清洗（migrateTurnOrigins）已挪到 `acquireDatabase` 里、旧 JSON 导入之后执行——
   // 旧 JSON 导入的轮次不带 origin，先清洗后导入会让它们在本进程内被当成 user 侧记忆。
   const existing = Number(getMeta(db, 'schema_version'))
@@ -483,9 +526,14 @@ function ensureSchema(db, meta) {
     db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
     meta.log?.('db-schema-created', { schemaVersion: SCHEMA_VERSION })
   } else if (existing < SCHEMA_VERSION) {
-    db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
-    writeMeta(db, 'schema_version', SCHEMA_VERSION)
-    meta.log?.('db-schema-upgraded', { from: existing, to: SCHEMA_VERSION })
+    if (cognitiveMigration === 'failed') {
+      // v14 关键迁移失败：版本号停在旧值（下次打开重试），读取侧由 health/boundary fail-closed。
+      meta.log?.('db-schema-pending', { from: existing, to: SCHEMA_VERSION })
+    } else {
+      db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
+      writeMeta(db, 'schema_version', SCHEMA_VERSION)
+      meta.log?.('db-schema-upgraded', { from: existing, to: SCHEMA_VERSION })
+    }
   }
 }
 
@@ -554,6 +602,238 @@ function migrateCharacterSchema(db, log) {
   }
   log?.('schema-migrated', { from: existing, to: 10, globalFacts, userName })
   return true
+}
+
+/**
+ * v2.5.0（schema 13 → 14）：Phase 1 认知隔离的一次性迁移。
+ *
+ * 原则（对应架构文档 §2.1 / §14）：
+ * 1. 已有明确 `character_id` 的行原样保留，不复制到其它角色；
+ * 2. 旧情绪/人格行没有角色归属：**单角色部署**归默认角色 `'self'`（保持连续性），
+ *    **多角色部署**全部进 `memory_quarantine`，不允许任何角色"继承"；
+ * 3. 残留的 `global` 事实、空角色行进隔离区——宁可不可见，也不默认给所有角色看；
+ * 4. `cognitive_spaces` 只做 1:1 权威映射，不把数据复制成多份。
+ *
+ * 幂等：靠列存在性 + `schema_version < 14` 判断；失败只记日志、不阻塞打开，
+ * 但此时读取侧会 fail-closed（见 `src/boundary.js` 与 memory 服务）。
+ *
+ * @returns {boolean} 是否执行了迁移。
+ */
+function migrateCognitiveSchema(db, log) {
+  const existing = Number(getMeta(db, 'schema_version'))
+  if (!Number.isFinite(existing) || existing <= 0 || existing >= SCHEMA_VERSION) return 'skipped'
+
+  const tableInfo = (table) => {
+    try {
+      return db.prepare(`PRAGMA table_info(${table})`).all()
+    } catch {
+      return []
+    }
+  }
+  const tableExists = (table) => tableInfo(table).length > 0
+  const hasColumn = (table, column) => tableInfo(table).some((row) => row.name === column)
+
+  let characterCount = 0
+  try {
+    characterCount = Number(db.prepare('SELECT COUNT(*) AS c FROM characters').get()?.c) || 0
+  } catch {
+    characterCount = 0
+  }
+  let foreignBindings = 0
+  try {
+    foreignBindings =
+      Number(
+        db
+          .prepare(
+            "SELECT COUNT(*) AS c FROM session_character WHERE character_id IS NOT NULL AND character_id <> '' AND character_id <> 'self'",
+          )
+          .get()?.c,
+      ) || 0
+  } catch {
+    foreignBindings = 0
+  }
+  const singleRole = characterCount <= 1 && foreignBindings === 0
+
+  const summary = { singleRole, spaces: 0, mood: 0, moodHistory: 0, persona: 0, quarantined: 0 }
+  let quarantineSeq = 0
+  const quarantineStatement = db.prepare(
+    `INSERT INTO memory_quarantine(id, source_table, source_id, payload, reason, schema_from, created_at)
+     VALUES(?, ?, ?, ?, ?, ?, ?)`,
+  )
+  const quarantine = (sourceTable, sourceId, payload, reason) => {
+    try {
+      quarantineSeq += 1
+      const id = `q-${Date.now().toString(36)}-${quarantineSeq}-${Math.random().toString(36).slice(2, 6)}`
+      quarantineStatement.run(
+        id,
+        sourceTable,
+        sourceId === undefined || sourceId === null ? null : String(sourceId),
+        JSON.stringify(payload),
+        reason,
+        existing,
+        new Date().toISOString(),
+      )
+      summary.quarantined += 1
+    } catch (error) {
+      log?.('quarantine-failed', { table: sourceTable, id: sourceId, message: error?.message ?? String(error) })
+    }
+  }
+
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    // 1) 认知空间：characters + 默认角色（幂等；不复制任何记忆行）。
+    const characterIds = new Set(['self'])
+    for (const row of db.prepare('SELECT id FROM characters').all()) {
+      if (typeof row.id === 'string' && row.id.length > 0) characterIds.add(row.id)
+    }
+    // 已有会话绑定但还没建角色卡的角色也要有空间（否则迁移后无处归属）。
+    try {
+      for (const row of db.prepare('SELECT DISTINCT character_id AS id FROM session_character').all()) {
+        if (typeof row.id === 'string' && row.id.length > 0) characterIds.add(row.id)
+      }
+    } catch {
+      /* 没有 session_character 表时忽略 */
+    }
+    const insertSpace = db.prepare(
+      'INSERT OR IGNORE INTO cognitive_spaces(id, owner_character_id, memory_policy, created_at) VALUES(?, ?, ?, ?)',
+    )
+    const at = new Date().toISOString()
+    for (const characterId of characterIds) {
+      insertSpace.run(`space:${characterId}`, characterId, '{}', at)
+      summary.spaces += 1
+    }
+
+    // 2) mood_state：旧表主键只有 side，必须重建才能按角色隔离。
+    if (tableExists('mood_state') && !hasColumn('mood_state', 'character_id')) {
+      db.exec('ALTER TABLE mood_state RENAME TO mood_state_legacy_v13')
+      db.exec(`CREATE TABLE mood_state (
+        character_id TEXT NOT NULL DEFAULT 'self',
+        side TEXT NOT NULL CHECK(side IN ('user','self')),
+        name TEXT,
+        status TEXT,
+        valence REAL NOT NULL,
+        affection REAL,
+        energy REAL NOT NULL,
+        updated_at TEXT,
+        PRIMARY KEY(character_id, side)
+      )`)
+      if (singleRole) {
+        db.exec(`INSERT INTO mood_state(character_id, side, name, status, valence, affection, energy, updated_at)
+                 SELECT 'self', side, name, status, valence, affection, energy, updated_at FROM mood_state_legacy_v13`)
+        summary.mood = Number(db.prepare('SELECT COUNT(*) AS c FROM mood_state').get()?.c) || 0
+      } else {
+        for (const row of db.prepare('SELECT * FROM mood_state_legacy_v13').all()) {
+          quarantine('mood_state', row.side, row, 'unowned-multi-role')
+        }
+      }
+      db.exec('DROP TABLE mood_state_legacy_v13')
+    }
+
+    // 3) mood_history：补列即可；多角色部署的旧轨迹进隔离区。
+    if (tableExists('mood_history') && !hasColumn('mood_history', 'character_id')) {
+      db.exec("ALTER TABLE mood_history ADD COLUMN character_id TEXT NOT NULL DEFAULT 'self'")
+      if (singleRole) {
+        db.exec("UPDATE mood_history SET character_id = 'self'")
+      } else {
+        for (const row of db.prepare('SELECT * FROM mood_history').all()) {
+          quarantine('mood_history', row.id, row, 'unowned-multi-role')
+        }
+        db.exec('DELETE FROM mood_history')
+      }
+    }
+
+    // 4) persona_traits / persona_baseline：同样按角色重建。
+    const personaTables = [
+      {
+        table: 'persona_traits',
+        ddl: `CREATE TABLE persona_traits (
+          character_id TEXT NOT NULL DEFAULT 'self',
+          side TEXT NOT NULL CHECK(side IN ('user','self')),
+          trait TEXT NOT NULL,
+          value REAL NOT NULL,
+          updated_at TEXT,
+          PRIMARY KEY(character_id, side, trait)
+        )`,
+        columns: 'side, trait, value, updated_at',
+        select: "'self', side, trait, value, updated_at",
+      },
+      {
+        table: 'persona_baseline',
+        ddl: `CREATE TABLE persona_baseline (
+          character_id TEXT NOT NULL DEFAULT 'self',
+          side TEXT NOT NULL CHECK(side IN ('user','self')),
+          trait TEXT NOT NULL,
+          value REAL NOT NULL,
+          PRIMARY KEY(character_id, side, trait)
+        )`,
+        columns: 'side, trait, value',
+        select: "'self', side, trait, value",
+      },
+    ]
+    for (const spec of personaTables) {
+      if (!tableExists(spec.table) || hasColumn(spec.table, 'character_id')) continue
+      db.exec(`ALTER TABLE ${spec.table} RENAME TO ${spec.table}_legacy_v13`)
+      db.exec(spec.ddl)
+      if (singleRole) {
+        db.exec(
+          `INSERT INTO ${spec.table}(character_id, ${spec.columns}) SELECT ${spec.select} FROM ${spec.table}_legacy_v13`,
+        )
+        summary.persona += Number(db.prepare(`SELECT COUNT(*) AS c FROM ${spec.table}`).get()?.c) || 0
+      } else {
+        for (const row of db.prepare(`SELECT * FROM ${spec.table}_legacy_v13`).all()) {
+          quarantine(spec.table, `${row.side}:${row.trait}`, row, 'unowned-multi-role')
+        }
+      }
+      db.exec(`DROP TABLE ${spec.table}_legacy_v13`)
+    }
+
+    // 5) 残留 global 事实 / 空角色行 → 隔离区，绝不让默认角色"继承"。
+    if (tableExists('memory_facts') && hasColumn('memory_facts', 'character_id')) {
+      const scopeColumn = hasColumn('memory_facts', 'scope_kind')
+      const where = scopeColumn
+        ? "scope_kind = 'global' OR character_id IS NULL OR character_id = ''"
+        : "character_id IS NULL OR character_id = ''"
+      for (const row of db.prepare(`SELECT * FROM memory_facts WHERE ${where}`).all()) {
+        quarantine('memory_facts', row.id, row, scopeColumn && row.scope_kind === 'global' ? 'unowned-global' : 'missing-character')
+      }
+      db.exec(`DELETE FROM memory_facts WHERE ${where}`)
+    }
+    for (const table of ['memory_turns', 'memory_episodes', 'entities']) {
+      if (!tableExists(table) || !hasColumn(table, 'character_id')) continue
+      for (const row of db.prepare(`SELECT * FROM ${table} WHERE character_id IS NULL OR character_id = ''`).all()) {
+        quarantine(table, row.id, row, 'missing-character')
+      }
+      db.exec(`DELETE FROM ${table} WHERE character_id IS NULL OR character_id = ''`)
+    }
+
+    db.exec('COMMIT')
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK')
+    } catch {
+      /* 回滚失败保留原错误 */
+    }
+    log?.('schema-migrate-failed', {
+      from: existing,
+      to: SCHEMA_VERSION,
+      step: 'cognitive',
+      message: error?.message ?? String(error),
+    })
+    // 记下失败：版本号不前进，下次打开重试；健康面据此显示 degraded（fail-closed）。
+    try {
+      writeMeta(db, 'schema_migration_failed', String(SCHEMA_VERSION))
+    } catch {
+      /* 标记失败也不阻塞打开 */
+    }
+    return 'failed'
+  }
+  try {
+    db.prepare("DELETE FROM meta WHERE key = 'schema_migration_failed'").run()
+  } catch {
+    /* 清理失败不影响迁移成功 */
+  }
+  log?.('schema-migrated', { from: existing, to: SCHEMA_VERSION, ...summary })
+  return 'done'
 }
 
 /**
@@ -1066,4 +1346,3 @@ export function closeAllDatabases() {
     handle.release()
   }
 }
-

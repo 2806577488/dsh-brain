@@ -230,7 +230,9 @@ check('「他今天怎么样」接回张三', pronoun.profiles[0]?.name === '张
 // ---- 5. 注入文本 -----------------------------------------------------------
 const joined = ctx.sections.map((section) => {
   try {
-    return typeof section.text === 'function' ? String(section.text() ?? '') : String(section.text ?? '')
+    return typeof section.text === 'function'
+      ? String(section.text({ session: { id: 'sess-tcm' } }) ?? '')
+      : String(section.text ?? '')
   } catch {
     return ''
   }

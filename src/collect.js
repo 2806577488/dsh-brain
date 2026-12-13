@@ -210,11 +210,14 @@ export function createCollector({ ctx, config, log, onTurn, onSystemEvent, getLa
       })
     }
     pending.set(sessionId, { text: merged, seq })
+    let persisted = true
     try {
       setPending?.(sessionId, { text: merged, seq, at: new Date().toISOString() })
     } catch (error) {
+      persisted = false
       log('collect-pending-failed', { sessionId, message: error?.message ?? String(error) })
     }
+    return persisted
   }
 
   /** 清掉待配对用户消息。 */
@@ -283,7 +286,12 @@ export function createCollector({ ctx, config, log, onTurn, onSystemEvent, getLa
           return
         }
         // 人类消息：无条件记为待配对并推进水位（即使这一轮助手回复迟/丢失，也不丢用户消息）。
-        rememberPending(sessionId, event, text, event.seq)
+        const persisted = rememberPending(sessionId, event, text, event.seq)
+        // v2.5.0（Phase 1 / P1-2）：pending 没落库就不推进水位，宁可重放也不丢用户原话。
+        if (!persisted) {
+          log('collect-pending-not-persisted', { sessionId, seq: event.seq })
+          return
+        }
         highWater.set(sessionId, event.seq)
         try {
           setLastSeq?.(sessionId, event.seq)
@@ -297,22 +305,26 @@ export function createCollector({ ctx, config, log, onTurn, onSystemEvent, getLa
         const rawText = extractMessageText(event.data?.message)
         const text = admitText(rawText, config)
         const queued = pendingOf(sessionId)
-        highWater.set(sessionId, event.seq)
-        try {
-          setLastSeq?.(sessionId, event.seq)
-        } catch {
-          /* 同上 */
-        }
         if (queued === undefined) {
+          highWater.set(sessionId, event.seq)
+          try {
+            setLastSeq?.(sessionId, event.seq)
+          } catch {
+            /* 无待配对消息时水位失败不阻塞 */
+          }
           logSkip(sessionId, event, 'no-pending-user', { length: rawText.length })
           return
         }
         if (text === undefined) {
+          highWater.set(sessionId, event.seq)
+          try {
+            setLastSeq?.(sessionId, event.seq)
+          } catch {
+            /* 空助手文本同样不阻塞 */
+          }
           logSkip(sessionId, event, 'assistant-text-empty', { length: rawText.length })
           return
         }
-        dropPending(sessionId)
-        stats.collected += 1
         const turn = {
           user: queued.text,
           assistant: text,
@@ -324,11 +336,22 @@ export function createCollector({ ctx, config, log, onTurn, onSystemEvent, getLa
           // v2.1.0：真人 user 侧（历史库里的 system 行会被清洗为 'system'）。
           origin: 'user',
         }
+        // v2.5.0（Phase 1 / P1-2）：**先落库，成功后才删 pending、推进水位**。
+        // 旧实现顺序相反：落库抛错时用户原话已丢且水位已过，重启也不会重放。
         try {
           onTurn(turn)
         } catch (error) {
-          log('collect-turn-failed', { message: error?.message ?? String(error) })
+          log('collect-turn-failed', { sessionId, seq: event.seq, message: error?.message ?? String(error) })
+          return
         }
+        dropPending(sessionId)
+        highWater.set(sessionId, event.seq)
+        try {
+          setLastSeq?.(sessionId, event.seq)
+        } catch {
+          /* 已经落库成功；水位失败最多导致重放，UNIQUE(session,seq) 会幂等忽略 */
+        }
+        stats.collected += 1
         return
       }
 
@@ -413,4 +436,3 @@ export function createCollector({ ctx, config, log, onTurn, onSystemEvent, getLa
     },
   }
 }
-

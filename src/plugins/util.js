@@ -44,3 +44,26 @@ export function provideLayer(ctx, serviceName, service, log) {
     return false
   }
 }
+
+/**
+ * v2.5.0（Phase 1）：采集回调里解析本轮所属角色。
+ *
+ * - 记忆层可用：走 `brainMemory.characterForSession()`（统一边界，多角色未绑定返回 null）；
+ * - 记忆层不可用：退回默认角色 `'self'`（mood/persona 允许独立挂载，单角色语义）。
+ *
+ * @param {import('@deepseek-ai/cordis').Context} ctx Host 上下文。
+ * @param {string} sessionId 会话 id。
+ * @param {(event: string, data?: object) => void} [log] 日志函数。
+ * @returns {string|null} 可写角色 id；null = 拒绝写入（多角色且无绑定）。
+ */
+export function collectorCharacter(ctx, sessionId, log) {
+  try {
+    const memory = ctx.get('brainMemory')
+    if (memory !== undefined && memory !== null && typeof memory.characterForSession === 'function') {
+      return memory.characterForSession(sessionId)
+    }
+  } catch (error) {
+    log?.('collect-character-failed', { message: error?.message ?? String(error) })
+  }
+  return 'self'
+}

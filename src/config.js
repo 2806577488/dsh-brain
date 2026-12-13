@@ -52,6 +52,17 @@ export const DEFAULT_MEMORY_CONFIG = Object.freeze({
   factExtractMode: 'rule',
   /** 每一侧（user / self）的事实总条数上限。 */
   maxFactsPerSide: 80,
+  /**
+   * v2.5.0（Phase 1）：每侧事实的**全局硬上限**（所有角色合计；0 = 不设）。
+   * 达到上限时只压缩/拒绝**当前角色**的写入，绝不跨角色淘汰（见架构文档 D2）。
+   */
+  maxFactsTotal: 0,
+  /**
+   * v2.5.0（Phase 1）：会话没有角色绑定时怎么办。
+   * - `auto`（默认）：单角色部署回退 `'self'` 并标 degraded；多角色部署直接 deny；
+   * - `self-fallback` / `deny`：显式覆盖。
+   */
+  identityPolicy: 'auto',
   /** 单条事实最长字符数。 */
   maxFactChars: 60,
   /** 是否写 brain.md 镜像。 */
@@ -266,6 +277,10 @@ export function normalizeMemoryConfig(raw) {
         ? input.factExtractMode
         : DEFAULT_MEMORY_CONFIG.factExtractMode,
       maxFactsPerSide: integerOr(input.maxFactsPerSide, DEFAULT_MEMORY_CONFIG.maxFactsPerSide, 5, 1000),
+      maxFactsTotal: integerOr(input.maxFactsTotal, DEFAULT_MEMORY_CONFIG.maxFactsTotal, 0, 100000),
+      identityPolicy: ['auto', 'self-fallback', 'deny'].includes(String(input.identityPolicy ?? '').trim())
+        ? String(input.identityPolicy).trim()
+        : DEFAULT_MEMORY_CONFIG.identityPolicy,
       maxFactChars: integerOr(input.maxFactChars, DEFAULT_MEMORY_CONFIG.maxFactChars, 20, 200),
       writeMarkdown: booleanOr(input.writeMarkdown, DEFAULT_MEMORY_CONFIG.writeMarkdown),
       recallLearningEnabled: booleanOr(input.recallLearningEnabled, DEFAULT_MEMORY_CONFIG.recallLearningEnabled),
@@ -479,5 +494,4 @@ export function normalizeContextConfig(raw) {
     }),
   }
 }
-
 

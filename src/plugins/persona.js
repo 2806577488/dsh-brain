@@ -11,7 +11,7 @@ import { createCollector } from '../collect.js'
 import { normalizePersonaConfig } from '../config.js'
 import { createPersonaService } from '../persona.js'
 import { createLayerLog, resolveDataDir } from '../store.js'
-import { provideLayer, serviceExists } from './util.js'
+import { collectorCharacter, provideLayer, serviceExists } from './util.js'
 
 /** Loader 行 id 里的插件名。 */
 export const name = 'dsh-persona'
@@ -40,14 +40,21 @@ export function apply(ctx, rawConfig) {
   }
 
   const service = createPersonaService({ config, log, dir })
+  let initFailed = false
   try {
     service.init()
   } catch (error) {
+    initFailed = true
+    service.markDegraded('init-failed')
     log('init-failed', { message: error?.message ?? String(error) })
   }
 
   if (!provideLayer(ctx, 'brainPersona', service, log)) {
     service.close()
+    return
+  }
+  if (initFailed) {
+    log('layer-degraded', { layer: 'persona', reason: 'init-failed', status: service.health() })
     return
   }
 
@@ -61,7 +68,13 @@ export function apply(ctx, rawConfig) {
     setPending: (sessionId, pending) => service.setPending(sessionId, pending),
     clearPending: (sessionId) => service.clearPending(sessionId),
     onTurn: (turn) => {
-      service.collect({ userText: turn.user, assistantText: turn.assistant })
+      // v2.5.0（Phase 1）：人格倾向同样按角色隔离。
+      const characterId = collectorCharacter(ctx, turn.sessionId, log)
+      if (characterId === null) {
+        log('persona-collect-denied', { sessionId: turn.sessionId })
+        return
+      }
+      service.collect({ userText: turn.user, assistantText: turn.assistant, characterId })
     },
   })
   collector.subscribe()

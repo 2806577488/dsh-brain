@@ -53,6 +53,7 @@ import { detectFactFeedback, USER_PROFILE_LABELS } from './memory.js'
 import { feltForTurn, feltSnapshot, renderFeltLine, normalizeFeltThresholds } from './felt.js'
 import { classifyMessage } from './roles.js'
 import { oneLine } from './store.js'
+import { isDenied, readableScope } from './boundary.js'
 
 /** 注入段的默认名字与排序位置（可用 config.sectionOrder 覆盖）。 */
 export const SECTION_NAME = 'dsh-brain:context'
@@ -264,6 +265,8 @@ export function buildContextText(input) {
     // v2.3.5（P0.5）：当前会话绑定的角色 / U 层字段（由 context 服务注入）。
     characterId = '',
     userProfile = [],
+    // v2.5.0（Phase 1）：访问边界（denied 时不注入任何角色记忆/情绪/人格）。
+    boundary,
     // v2.3.6（P0.6）：能力档位行 + 命中硬安全时的"必须提示"约束（由 context 服务注入）。
     competenceText = '',
     hardSafetyText = '',
@@ -280,9 +283,11 @@ export function buildContextText(input) {
   const turnRecallLimit = Math.max(0, Number(config.turnRecallLimit ?? 2))
   const cooldownTurns = Math.max(0, Number(config.recallCooldownTurns ?? 3))
   const scopedCharacter = typeof characterId === 'string' ? characterId.trim() : ''
+  const boundaryDenied = boundary !== undefined && boundary !== null && isDenied(boundary)
   /** v2.3.5：角色过滤参数（拿不到会话时不按角色过滤，保持旧行为）。 */
   const memoryScopeOptions = {
     ...(scopedCharacter.length > 0 ? { characterId: scopedCharacter } : {}),
+    ...(boundary !== undefined && boundary !== null ? { boundary } : {}),
   }
   const stats = {
     facts: { user: 0, self: 0 },
@@ -301,11 +306,19 @@ export function buildContextText(input) {
   /** v2.3.4：注入行 id（`fact:<id>`）→ explain 条目（含 conf / sourceKind）。 */
   const factExplain = new Map()
 
-  const moodState = mood && typeof mood.current === 'function' ? mood.current() : undefined
-  const personaRender = persona && typeof persona.render === 'function' ? persona.render() : undefined
+  const scopedPersonaCharacter = scopedCharacter.length > 0 ? scopedCharacter : 'self'
+  const moodState =
+    !boundaryDenied && mood && typeof mood.current === 'function' ? mood.current(scopedPersonaCharacter) : undefined
+  const personaRender =
+    !boundaryDenied && persona && typeof persona.render === 'function'
+      ? persona.render(scopedPersonaCharacter)
+      : undefined
   let traitsUser
   try {
-    traitsUser = persona && typeof persona.traits === 'function' ? persona.traits('user') : undefined
+    traitsUser =
+      !boundaryDenied && persona && typeof persona.traits === 'function'
+        ? persona.traits('user', scopedPersonaCharacter)
+        : undefined
   } catch {
     traitsUser = undefined
   }
@@ -345,6 +358,8 @@ export function buildContextText(input) {
     sessionId: typeof input?.sessionId === 'string' && input.sessionId.length > 0 ? input.sessionId : undefined,
     // v2.3.5：优先用调用方显式给的角色；否则由 context 服务从会话绑定注入。
     characterId: scopedCharacter.length > 0 ? scopedCharacter : undefined,
+    // v2.5.0（Phase 1）：边界为 denied 时事实查询直接返回空。
+    ...(boundary !== undefined && boundary !== null ? { boundary } : {}),
     entityIds: entityProfiles
       .map((item) => item?.id)
       .filter((id) => typeof id === 'string' && id.length > 0),
@@ -423,7 +438,7 @@ export function buildContextText(input) {
     }
   } else if (memory && typeof memory.recall === 'function' && queryGrams.size > 0 && recallLimit > 0) {
     try {
-      oldTurns = memory.recall(query, { limit: recallLimit }) ?? []
+      oldTurns = memory.recall(query, { limit: recallLimit, ...memoryScopeOptions }) ?? []
     } catch {
       oldTurns = []
     }
@@ -1006,14 +1021,45 @@ export function createContextService({ ctx, config, log }) {
   let characterRegistered = false
   /** 最近用户消息（sessionId → 最近 3 条文本），用于工作记忆检索。 */
   const recentUserBySession = new Map()
-  let latestUserText = ''
-  let latestUserAt = 0
-  /** 注入冷却状态：同一记忆 3 轮内不重复注入，被再次提到时刷新。 */
-  const recallState = { round: 0, seen: new Map() }
-  /** 最近注入的工作记忆（供 /brain 与 snapshot 观测）。 */
-  let lastRecall = { count: 0, chars: 0, ids: [], sources: [], queryChars: 0, at: null }
-  /** 当前正在组装的会话（sectionText 没有 sessionId 参数，用最近一条用户消息的会话）。 */
-  let activeSessionId = ''
+  /**
+   * v2.5.0（Phase 1）：注入冷却状态**按会话隔离**。
+   * 旧实现是模块级单例：A 的注入会让 B 的记忆被冷却压制（并发串味）。
+   */
+  const recallStates = new Map()
+  /** 最近注入的工作记忆（sessionId → 统计；供 /brain 与 snapshot 观测）。 */
+  const lastRecallBySession = new Map()
+  const OBSERVATION_MAX_SESSIONS = 128
+  const emptyRecall = () => ({ count: 0, chars: 0, ids: [], sources: [], queryChars: 0, at: null })
+  /** 按会话取冷却状态（懒创建 + 上限淘汰最旧）。 */
+  function recallStateFor(sessionId) {
+    const key = typeof sessionId === 'string' ? sessionId : ''
+    if (key.length === 0) return { round: 0, seen: new Map() }
+    if (!recallStates.has(key)) {
+      recallStates.set(key, { round: 0, seen: new Map() })
+      while (recallStates.size > OBSERVATION_MAX_SESSIONS) {
+        const oldest = recallStates.keys().next().value
+        if (oldest === undefined) break
+        recallStates.delete(oldest)
+      }
+    }
+    return recallStates.get(key)
+  }
+  /** 按会话读最近注入统计；没有会话时返回空统计（不再回退"最近一次"）。 */
+  function lastRecallOf(sessionId) {
+    const key = typeof sessionId === 'string' ? sessionId : ''
+    const value = key.length > 0 ? lastRecallBySession.get(key) : undefined
+    return value ?? emptyRecall()
+  }
+  function rememberRecall(sessionId, stats) {
+    const key = typeof sessionId === 'string' ? sessionId : ''
+    if (key.length === 0) return
+    lastRecallBySession.set(key, stats)
+    while (lastRecallBySession.size > OBSERVATION_MAX_SESSIONS) {
+      const oldest = lastRecallBySession.keys().next().value
+      if (oldest === undefined) break
+      lastRecallBySession.delete(oldest)
+    }
+  }
   /** v2.1.0：上一轮注入、等待归因的片段（sessionId → {items, at, assistantText}）。 */
   const pendingInjections = new Map()
   /** llm judge 单轮最多 1 次（并发保护）。 */
@@ -1230,9 +1276,6 @@ export function createContextService({ ctx, config, log }) {
     list.push(value)
     while (list.length > 3) list.shift()
     recentUserBySession.set(key, list)
-    activeSessionId = key
-    latestUserText = value
-    latestUserAt = Number.isFinite(at) ? at : Date.now()
   }
 
   /** 上一轮用户文本（遗忘信号补充主题词用）。 */
@@ -1250,13 +1293,14 @@ export function createContextService({ ctx, config, log }) {
   function noteInjection(memory, sessionId, result) {
     const sources = Array.isArray(result?.stats?.workingMemory?.sources) ? result.stats.workingMemory.sources : []
     if (sources.length === 0) return
-    const key = typeof sessionId === 'string' && sessionId.length > 0 ? sessionId : activeSessionId
+    // v2.5.0：没有会话就不记录归因（不再借用"最近活动会话"）。
+    const key = typeof sessionId === 'string' ? sessionId : ''
     try {
       if (memory && typeof memory.recordRecallInjection === 'function') memory.recordRecallInjection(sources)
     } catch (error) {
       log('recall-injection-failed', { message: error?.message ?? String(error) })
     }
-    if (typeof key === 'string' && key.length > 0) {
+    if (key.length > 0) {
       pendingInjections.set(key, { items: sources, at: Date.now(), assistantText: '' })
     }
   }
@@ -1287,7 +1331,8 @@ export function createContextService({ ctx, config, log }) {
    * rule 同步；llm 模式最多 1 次异步 judge（失败退回 rule）。
    */
   function finalizeInjection(memory, sessionId, nextUserText) {
-    const key = typeof sessionId === 'string' && sessionId.length > 0 ? sessionId : activeSessionId
+    const key = typeof sessionId === 'string' ? sessionId : ''
+    if (key.length === 0) return
     const pending = pendingInjections.get(key)
     if (pending === undefined) return
     pendingInjections.delete(key)
@@ -1332,24 +1377,27 @@ export function createContextService({ ctx, config, log }) {
 
   /** 取本轮检索用的用户文本：优先事件跟踪，其次记忆层最近一轮（5 分钟内）。 */
   function queryTextFor(sessionId, memory) {
-    const own = typeof sessionId === 'string' ? recentUserBySession.get(sessionId) : undefined
+    if (typeof sessionId !== 'string' || sessionId.length === 0) return ''
+    const own = recentUserBySession.get(sessionId)
     if (own !== undefined && own.length > 0) return own[own.length - 1]
-    if (latestUserText.length > 0 && Date.now() - latestUserAt < 5 * 60 * 1000) return latestUserText
-    const latest = memory && typeof memory.recentTurns === 'function' ? memory.recentTurns(1)[0] : undefined
+    // v2.5.0：只读本会话的轮次，绝不回退到"最近一条用户消息"。
+    const latest =
+      memory && typeof memory.recentTurns === 'function' ? memory.recentTurns(1, { sessionId })[0] : undefined
     return typeof latest?.user === 'string' ? latest.user : ''
   }
 
   /** 取最近 1–N 轮用户文本（扩展检索词；去掉本轮那条）。N 由 recallTopicTurns 控制。 */
   function recentTextsFor(sessionId, memory, currentText) {
+    if (typeof sessionId !== 'string' || sessionId.length === 0) return []
     // v2.3.1：话题窗口不再写死 2，跟 config.recallTopicTurns 对齐（1..3，默认 2）。
     const topicTurns = Math.min(3, Math.max(1, Number(config.recallTopicTurns ?? 2)))
-    const own = typeof sessionId === 'string' ? recentUserBySession.get(sessionId) : undefined
+    const own = recentUserBySession.get(sessionId)
     if (own !== undefined && own.length > 1) {
       return own.slice(0, -1).slice(-topicTurns).filter((text) => text !== currentText)
     }
     if (memory && typeof memory.recentTurns === 'function') {
       return memory
-        .recentTurns(topicTurns + 1)
+        .recentTurns(topicTurns + 1, { sessionId })
         .map((turn) => turn.user)
         .filter((text) => typeof text === 'string' && text.length > 0 && text !== currentText)
         .slice(-topicTurns)
@@ -1440,8 +1488,19 @@ export function createContextService({ ctx, config, log }) {
   function characterContextFor(sessionId, memory) {
     let characterId = ''
     let userProfile = []
+    let boundary
     try {
-      if (memory && typeof memory.characterOf === 'function' && typeof sessionId === 'string' && sessionId.length > 0) {
+      if (memory && typeof memory.boundaryFor === 'function') {
+        // v2.5.0（Phase 1）：统一走边界；denied 时 characterId 为空，记忆层不注入。
+        boundary = memory.boundaryFor(typeof sessionId === 'string' ? sessionId : '')
+        const scope = readableScope(boundary)
+        characterId = scope === null ? '' : scope.characterId
+      } else if (
+        memory &&
+        typeof memory.characterOf === 'function' &&
+        typeof sessionId === 'string' &&
+        sessionId.length > 0
+      ) {
         characterId = memory.characterOf(sessionId) || ''
       }
       if (memory && typeof memory.userProfileForPrompt === 'function') {
@@ -1450,7 +1509,7 @@ export function createContextService({ ctx, config, log }) {
     } catch {
       /* 角色/U 层不可用不影响注入 */
     }
-    return { characterId, userProfile }
+    return { characterId, userProfile, boundary }
   }
 
   /**
@@ -1593,12 +1652,18 @@ export function createContextService({ ctx, config, log }) {
       memory = layer(ctx, 'brainMemory')
       mood = layer(ctx, 'brainMood')
       persona = layer(ctx, 'brainPersona')
-      // system prompt 的 section 回调不带 sessionId；用最近一条用户消息的会话兜底，
-      // 否则表意识槽位（"眼下在说谁"）拿不到会话就失效了。
-      const effectiveSession = typeof sessionId === 'string' && sessionId.length > 0 ? sessionId : activeSessionId
+      // v2.5.0：sectionText 只接受显式 sessionId（由 assembly context 传入），绝不借用最近活动会话。
+      const effectiveSession = typeof sessionId === 'string' ? sessionId : ''
+      // 先定边界：拒绝时连"最近用户文本"都不读（degraded 服务的 handle 可能不可用）。
+      const characterCtx = characterContextFor(effectiveSession, memory)
+      const boundaryDenied = characterCtx.boundary !== undefined && isDenied(characterCtx.boundary)
+      if (boundaryDenied) {
+        memory = undefined
+        mood = undefined
+        persona = undefined
+      }
       const userText = queryTextFor(effectiveSession, memory)
       const recentUserTexts = recentTextsFor(effectiveSession, memory, userText)
-      const characterCtx = characterContextFor(effectiveSession, memory)
       // v2.3.6（P0.6）：能力档位 + 硬安全（每次评估都会在 guardrail_log 留一行）。
       const competenceCtx = competenceContextFor(memory, effectiveSession, userText)
       // v2.3.7（P2）：即时体验（默认关闭 → 空串、零写表）。
@@ -1617,7 +1682,7 @@ export function createContextService({ ctx, config, log }) {
         persona,
         userText,
         recentUserTexts,
-        recallState,
+        recallState: recallStateFor(effectiveSession),
         sessionId: effectiveSession,
         ...characterCtx,
         competenceText: competenceCtx.competenceText,
@@ -1626,7 +1691,7 @@ export function createContextService({ ctx, config, log }) {
         accessMode,
         accessConfiguredMode: configuredAccessMode(),
       })
-      noteInjection(memory, sessionId, result)
+      noteInjection(memory, effectiveSession, result)
       // v2.3.8：累积 shadow 统计（供 auto 判据与 /brain access）。
       noteAccessShadowStats(memory, result)
       // v2.3.4（P0a）：记住本轮注入的事实 —— 下一轮用户文本命中确认/否定词时给它计数。
@@ -1637,14 +1702,14 @@ export function createContextService({ ctx, config, log }) {
           /* 记录失败不影响注入 */
         }
       }
-      lastRecall = {
+      rememberRecall(effectiveSession, {
         count: result.stats.workingMemory.count,
         chars: result.stats.workingMemory.chars,
         ids: result.stats.workingMemory.ids,
         sources: result.stats.workingMemory.sources ?? [],
         queryChars: result.stats.workingMemory.queryChars,
         at: new Date().toISOString(),
-      }
+      })
       // v2.3.7：access shadow/active 日志（每次组装一条；shadow 不改注入）。
       logAccessShadow(effectiveSession, result, startedAt, memory)
       if (config?.debugSection) {
@@ -1672,7 +1737,7 @@ export function createContextService({ ctx, config, log }) {
           sections: result.sections.length,
           layers: { memory: Boolean(memory), mood: Boolean(mood), persona: Boolean(persona) },
           latestUserChars: userText.length,
-          workingMemory: lastRecall,
+          workingMemory: lastRecallOf(effectiveSession),
           stats: result.stats,
         })
       }
@@ -1694,9 +1759,9 @@ export function createContextService({ ctx, config, log }) {
   /** 组装一次完整上下文（供其它插件 / 命令 / 测试使用）。 */
   function assemble(input = {}) {
     const startedAt = Date.now()
-    const memory = layer(ctx, 'brainMemory')
-    const mood = layer(ctx, 'brainMood')
-    const persona = layer(ctx, 'brainPersona')
+    let memory = layer(ctx, 'brainMemory')
+    let mood = layer(ctx, 'brainMood')
+    let persona = layer(ctx, 'brainPersona')
     const sessionId = typeof input.sessionId === 'string' ? input.sessionId : undefined
     // v2.3.1：预览传 advanceState:false —— 不动冷却状态、不记「已注入」。
     const advanceState = input.advanceState !== false
@@ -1705,6 +1770,13 @@ export function createContextService({ ctx, config, log }) {
     const recentUserTexts = Array.isArray(input.recentUserTexts)
       ? input.recentUserTexts
       : recentTextsFor(sessionId, memory, userText)
+    const characterCtx = characterContextFor(sessionId, memory)
+    // v2.5.0（Phase 1）：拒绝边界时预览/组装也不读任何角色层。
+    if (characterCtx.boundary !== undefined && isDenied(characterCtx.boundary)) {
+      memory = undefined
+      mood = undefined
+      persona = undefined
+    }
     // v2.3.8：`auto` 决议（assemble 与 sectionText 用同一套状态/判据）。
     const accessMode = effectiveAccessMode(memory, sessionId)
     const result = buildContextText({
@@ -1714,12 +1786,17 @@ export function createContextService({ ctx, config, log }) {
       persona,
       userText,
       recentUserTexts,
-      recallState,
+      recallState:
+        advanceState === true
+          ? recallStateFor(sessionId)
+          : typeof sessionId === 'string' && recallStates.has(sessionId)
+            ? recallStates.get(sessionId)
+            : undefined,
       sessionId,
       advanceState,
       accessMode,
       accessConfiguredMode: configuredAccessMode(),
-      ...characterContextFor(sessionId, memory),
+      ...characterCtx,
       ...competenceContextFor(memory, sessionId, userText),
       // v2.3.7（P2）：felt 只在 feltEnabled 时注入；关闭时是空串。
       feltText: feltContextFor(memory, sessionId, userText, typeof mood?.current === 'function' ? mood.current() : undefined)
@@ -1736,13 +1813,13 @@ export function createContextService({ ctx, config, log }) {
         /* 记录失败不影响注入 */
       }
     }
-    lastRecall = {
+    rememberRecall(sessionId, {
       count: result.stats.workingMemory.count,
       chars: result.stats.workingMemory.chars,
       ids: result.stats.workingMemory.ids,
       queryChars: result.stats.workingMemory.queryChars,
       at: new Date().toISOString(),
-    }
+    })
     logAccessShadow(sessionId, result, startedAt, memory)
     return {
       systemSections: result.sections,
@@ -1807,8 +1884,9 @@ export function createContextService({ ctx, config, log }) {
   }
 
   /** 最近一次工作记忆注入统计（/brain 与 snapshot 用）。 */
-  function lastRecallStats() {
-    return { ...lastRecall, ids: [...lastRecall.ids], sources: [...(lastRecall.sources ?? [])] }
+  function lastRecallStats(sessionId = '') {
+    const value = lastRecallOf(sessionId)
+    return { ...value, ids: [...value.ids], sources: [...(value.sources ?? [])] }
   }
 
   /** 长期记忆 / 整理状态（失败给空值，不影响命令）。 */
@@ -1885,7 +1963,8 @@ export function createContextService({ ctx, config, log }) {
       const disposer = systemPrompt.section({
         name: SECTION_NAME,
         order: config.sectionOrder,
-        text: () => sectionText(),
+        // v2.5.0：从 assembly context 取当前会话（DSH 支持 context.session），不再用全局最近会话。
+        text: (context) => sectionText(context?.session?.id ?? context?.sessionId),
       })
       disposers.push(disposer)
       registered = true
@@ -1979,6 +2058,22 @@ export function createContextService({ ctx, config, log }) {
     /** v2.3.8：`/brain access` 与观测用的 access 自动切换状态。 */
     accessStatus() {
       return accessAutoStatus(layer(ctx, 'brainMemory'))
+    },
+    /** v2.5.0（Phase 1）：上下文层健康面。 */
+    health() {
+      const reasons = []
+      if (!registered) reasons.push('section-not-registered')
+      const memory = layer(ctx, 'brainMemory')
+      if (memory !== undefined && typeof memory.health === 'function') {
+        const status = memory.health().status
+        if (status !== 'ok') reasons.push(`memory:${status}`)
+      }
+      return {
+        layer: 'context',
+        status: reasons.length > 0 ? 'degraded' : 'ok',
+        registered,
+        reasons,
+      }
     },
     /** v2.3.8：`/brain access reset` —— 清空 shadow 统计与 auto 切换态。 */
     resetAccessAuto() {
@@ -2109,13 +2204,19 @@ export function buildCommandDefinition({ ctx, config, log }) {
       const context = layer(ctx, 'brainContext')
 
       if (command === '' || command === 'status') return overview({ memory, mood, persona, context, config })
+      // v2.5.0（Phase 1）：降级/健康面必须可见。
+      if (command === 'health' || command === '健康' || command === '健康状态') {
+        return healthView({ memory, mood, persona, context, sessionId })
+      }
       if (command === 'memory') {
         const query = args.slice(1).join(' ').trim()
-        return query.length > 0 ? memorySearchView({ memory, query }) : memoryView({ memory, context })
+        return query.length > 0
+          ? memorySearchView({ memory, query, sessionId })
+          : memoryView({ memory, context })
       }
       if (command === 'recall') {
         const query = args.slice(1).join(' ').trim()
-        return recallView({ memory, context, query })
+        return recallView({ memory, context, query, sessionId })
       }
       if (command === 'learn' || command === '学习') return learningView({ memory })
       if (command === 'mood') return moodView({ mood })
@@ -2278,12 +2379,29 @@ function levelWord(state) {
 }
 
 /** `/brain recall <关键词>`：召回调试（显示打分构成与原文片段）。 */
-function recallView({ memory, context, query }) {
+function recallView({ memory, context, query, sessionId }) {
   if (query.length === 0) return { kind: 'error', text: '用法：/brain recall <关键词>（看召回打分与原文片段）' }
   if (!memory || typeof memory.recallOriginals !== 'function') return { kind: 'error', text: missing('记忆') }
+  let boundary
+  try {
+    if (typeof memory.boundaryFor === 'function' && typeof sessionId === 'string' && sessionId.length > 0) {
+      boundary = memory.boundaryFor(sessionId)
+    }
+  } catch {
+    boundary = undefined
+  }
+  if (boundary !== undefined && isDenied(boundary)) {
+    return { kind: 'success', text: '当前会话没有可确认的角色归属，召回调试已拒绝（fail-closed）。' }
+  }
   let results = []
   try {
-    results = memory.recallOriginals(query, { limit: 8, recentTexts: '', topicShiftEnabled: false }) ?? []
+    results =
+      memory.recallOriginals(query, {
+        limit: 8,
+        recentTexts: '',
+        topicShiftEnabled: false,
+        ...(boundary !== undefined ? { boundary } : {}),
+      }) ?? []
   } catch (error) {
     return { kind: 'error', text: `召回失败：${error?.message ?? String(error)}` }
   }
@@ -2362,12 +2480,59 @@ function learningView({ memory }) {
   return { kind: 'success', text: lines.join('\n') }
 }
 
+/** `/brain health`：各层状态与降级原因（v2.5.0 Phase 1）。 */
+function healthView({ memory, mood, persona, context, sessionId }) {
+  const lines = ['大脑健康']
+  const layerLine = (health, fallback = 'unavailable') => {
+    if (health === undefined || health === null) return `${fallback}（未提供）`
+    const reasons = Array.isArray(health.reasons) && health.reasons.length > 0 ? `（${health.reasons.join(', ')}）` : ''
+    return `${health.status}${reasons}`
+  }
+  const memoryHealth = memory && typeof memory.health === 'function' ? memory.health() : undefined
+  lines.push(`记忆：${layerLine(memoryHealth)}`)
+  if (memoryHealth !== undefined) {
+    lines.push(`  schema：${memoryHealth.schemaVersion ?? '?'} / 期望 ${memoryHealth.expectedSchema ?? '?'}`)
+    lines.push(`  身份策略：${memoryHealth.identityPolicy ?? '?'} · 隔离区：${memoryHealth.quarantine ?? 0} 条`)
+  }
+  lines.push(`情绪：${layerLine(mood && typeof mood.health === 'function' ? mood.health() : undefined)}`)
+  lines.push(`人格：${layerLine(persona && typeof persona.health === 'function' ? persona.health() : undefined)}`)
+  lines.push(`上下文：${layerLine(context && typeof context.health === 'function' ? context.health() : undefined)}`)
+  if (memory && typeof memory.boundaryFor === 'function') {
+    let boundary
+    try {
+      boundary = memory.boundaryFor(sessionId)
+    } catch {
+      boundary = undefined
+    }
+    if (boundary !== undefined) {
+      lines.push(
+        `本会话边界：${boundary.mode}（角色 ${boundary.characterId ?? '—'}，${boundary.reason ?? 'ok'}）`,
+      )
+    }
+  }
+  const degraded = lines.some((line) => line.includes('degraded') || line.includes('unavailable'))
+  lines.push(degraded ? '结论：存在降级组件；角色记忆相关能力按 fail-closed 处理。' : '结论：各层正常。')
+  return { kind: 'success', text: lines.join('\n') }
+}
+
 /** `/brain memory <关键词>`：按关键词列出原文（截断展示，供人工核查）。 */
-function memorySearchView({ memory, query }) {
+function memorySearchView({ memory, query, sessionId }) {
   if (!memory || typeof memory.searchTurns !== 'function') return { kind: 'error', text: missing('记忆') }
+  // v2.5.0（Phase 1）：原文检索必须落在当前会话的角色边界内。
+  let boundary
+  try {
+    if (typeof memory.boundaryFor === 'function' && typeof sessionId === 'string' && sessionId.length > 0) {
+      boundary = memory.boundaryFor(sessionId)
+    }
+  } catch {
+    boundary = undefined
+  }
+  if (boundary !== undefined && isDenied(boundary)) {
+    return { kind: 'success', text: '当前会话没有可确认的角色归属，原文检索已拒绝（fail-closed）。' }
+  }
   let rows = []
   try {
-    rows = memory.searchTurns(query, { limit: 5 }) ?? []
+    rows = memory.searchTurns(query, { limit: 5, ...(boundary !== undefined ? { boundary } : {}) }) ?? []
   } catch (error) {
     return { kind: 'error', text: `原文检索失败：${error?.message ?? String(error)}` }
   }

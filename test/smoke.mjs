@@ -393,8 +393,8 @@ check(
 check('db.file-created', fs.existsSync(path.join(mainDir, 'brain.db')), path.join(mainDir, 'brain.db'))
 check(
   'db.schema-version',
-  sharedHandle.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()?.value === '13' &&
-    sharedHandle.prepare('PRAGMA user_version').get()?.user_version === 13,
+  sharedHandle.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()?.value === '14' &&
+    sharedHandle.prepare('PRAGMA user_version').get()?.user_version === 14,
 )
 const tableNames = sharedHandle
   .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
@@ -572,7 +572,8 @@ check(
 
 // 注入 section
 const registered = mainCtx.sections.find((section) => section.name === 'dsh-brain:context')
-const sectionText = typeof registered?.text === 'function' ? registered.text() : ''
+const sectionText =
+  typeof registered?.text === 'function' ? registered.text({ session: { id: 'sess-main' } }) : ''
 check('context.section-registered', registered !== undefined && registered.order === 100)
 check(
   'context.section-text-content',
@@ -596,7 +597,7 @@ brokenCtx.services.set('brainMemory', {
     throw new Error('boom')
   },
 })
-check('context.error-returns-empty', brokenCtx.get('brainContext').sectionText() === '')
+check('context.error-returns-empty', brokenCtx.get('brainContext').sectionText('sess-main') === '')
 brokenCtx.disposeAll()
 
 // 命令（读 DB）
@@ -873,7 +874,7 @@ check(
 )
 check(
   'degrade.context-still-injects',
-  partial.get('brainContext').sectionText().includes('【关于你（用户）】'),
+  partial.get('brainContext').sectionText('sess-main').includes('【关于你（用户）】'),
 )
 partial.disposeAll()
 await wait(30)
@@ -1384,7 +1385,7 @@ check(
 
 // I11. 单层停用不崩：没有记忆层时注入仍可用、整理给出中文原因
 const noMemCtx = boot({ dir: path.join(ROOT, 'no-memory'), disable: ['memory'] })
-const noMemText = noMemCtx.get('brainContext').sectionText()
+const noMemText = noMemCtx.get('brainContext').sectionText('sess-main')
 const noMemConsolidate = await noMemCtx.get('brainContext').consolidateNow('sess-x')
 check(
   'degrade.no-memory-safe',
@@ -1994,7 +1995,7 @@ await feedEvent(e2eCtx, 'sess-e2e', 'user/message', 10, {
   content: [{ type: 'text', text: '继续聊扎特插件和 8720 端口' }],
   source: { kind: 'user' },
 })
-const injectedText = e2eContext.sectionText()
+const injectedText = e2eContext.sectionText('sess-e2e')
 await feedEvent(e2eCtx, 'sess-e2e', 'assistant/message', 11, {
   message: {
     role: 'assistant',
@@ -2049,7 +2050,7 @@ await feedEvent(judgeCtx, 'sess-judge', 'user/message', 20, {
   content: [{ type: 'text', text: '继续聊扎特插件' }],
   source: { kind: 'user' },
 })
-judgeContext.sectionText()
+judgeContext.sectionText('sess-judge')
 await feedEvent(judgeCtx, 'sess-judge', 'assistant/message', 21, {
   message: {
     role: 'assistant',
@@ -2091,5 +2092,3 @@ if (failures.length > 0) {
   process.exit(1)
 }
 process.exit(0)
-
-

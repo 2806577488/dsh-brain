@@ -147,9 +147,9 @@ try {
   const liveCtx = boot({ dir: path.join(ROOT, 'live') })
   const memory = liveCtx.get('brainMemory')
   const handle = memory.handle()
-  check('schema 13：版本号 + 四张表补列 + 两张新表 + 索引；narrative 已删', () => {
-    assert.equal(handle.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()?.value, '13')
-    assert.equal(handle.prepare('PRAGMA user_version').get()?.user_version, 13)
+  check('schema 14：版本号 + 四张表补列 + 两张新表 + 索引；narrative 已删', () => {
+    assert.equal(handle.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()?.value, '14')
+    assert.equal(handle.prepare('PRAGMA user_version').get()?.user_version, 14)
     for (const [table, columns] of [
       ['memory_turns', ['character_id']],
       ['memory_facts', ['character_id']],
@@ -455,7 +455,7 @@ try {
     assert.equal(name.shareable, 1)
     assert.equal(name.source, 'inferred')
     const legacyHandle = legacyMemory.handle()
-    assert.equal(legacyHandle.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()?.value, '13')
+    assert.equal(legacyHandle.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()?.value, '14')
     assert.equal(
       legacyHandle.prepare("SELECT 1 AS ok FROM pragma_table_info('memory_turns') WHERE name = 'narrative'").get(),
       undefined,

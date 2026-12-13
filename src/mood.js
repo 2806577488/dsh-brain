@@ -265,6 +265,26 @@ export function createMoodService({ config, log, dir }) {
   let handle
   let closed = false
   let loaded = false
+  let degradedReason = null
+
+  /** v2.5.0（Phase 1）：初始化失败的降级原因（health 可见）。 */
+  function markDegraded(reason) {
+    degradedReason = String(reason ?? 'degraded')
+  }
+
+  /** 健康状态。 */
+  function health() {
+    const reasons = []
+    if (handle === undefined) reasons.push('db-unavailable')
+    if (!loaded && handle !== undefined) reasons.push('not-loaded')
+    if (degradedReason !== null) reasons.push(degradedReason)
+    return {
+      layer: 'mood',
+      status: handle === undefined ? 'unavailable' : reasons.length > 0 ? 'degraded' : 'ok',
+      reasons,
+      dbFile,
+    }
+  }
 
   function init() {
     handle = acquireDatabase({ dbFile, dataDir: dir, log })
@@ -291,69 +311,95 @@ export function createMoodService({ config, log, dir }) {
     return service
   }
 
-  /** 从 DB 读两侧状态。 */
-  function readState() {
-    return rowsToState(handle.prepare('SELECT * FROM mood_state ORDER BY side').all())
+  /** 从 DB 读某角色两侧状态（v2.5.0：情绪归属角色，缺失时回落基线）。 */
+  function readState(characterId = 'self') {
+    return rowsToState(
+      handle.prepare('SELECT * FROM mood_state WHERE character_id = ? ORDER BY side').all(String(characterId ?? 'self')),
+    )
   }
 
-  /** 写入两侧状态（事务内）。 */
-  function writeState(state) {
+  /** 写入某角色两侧状态（事务内；v2.5.0 按角色隔离）。 */
+  function writeState(state, characterId = 'self') {
+    const scope = String(characterId ?? 'self')
     handle
       .prepare(
-        `INSERT INTO mood_state(side, name, status, valence, affection, energy, updated_at) VALUES('user', NULL, NULL, ?, NULL, ?, ?)
-         ON CONFLICT(side) DO UPDATE SET valence = excluded.valence, energy = excluded.energy, updated_at = excluded.updated_at`,
+        `INSERT INTO mood_state(character_id, side, name, status, valence, affection, energy, updated_at)
+         VALUES(?, 'user', NULL, NULL, ?, NULL, ?, ?)
+         ON CONFLICT(character_id, side) DO UPDATE SET valence = excluded.valence, energy = excluded.energy,
+           updated_at = excluded.updated_at`,
       )
-      .run(state.user.valence, state.user.energy, state.user.updatedAt)
+      .run(scope, state.user.valence, state.user.energy, state.user.updatedAt)
     handle
       .prepare(
-        `INSERT INTO mood_state(side, name, status, valence, affection, energy, updated_at) VALUES('self', NULL, ?, ?, ?, ?, ?)
-         ON CONFLICT(side) DO UPDATE SET status = excluded.status, valence = excluded.valence,
+        `INSERT INTO mood_state(character_id, side, name, status, valence, affection, energy, updated_at)
+         VALUES(?, 'self', NULL, ?, ?, ?, ?, ?)
+         ON CONFLICT(character_id, side) DO UPDATE SET status = excluded.status, valence = excluded.valence,
            affection = excluded.affection, energy = excluded.energy, updated_at = excluded.updated_at`,
       )
-      .run(state.self.status, state.self.valence, state.self.affection, state.self.energy, state.self.updatedAt)
+      .run(scope, state.self.status, state.self.valence, state.self.affection, state.self.energy, state.self.updatedAt)
   }
 
-  /** 追加轨迹并裁剪。 */
-  function appendHistory(state, reason) {
+  /** 追加某角色的轨迹并裁剪。 */
+  function appendHistory(state, reason, characterId = 'self') {
+    const scope = String(characterId ?? 'self')
     handle
-      .prepare('INSERT INTO mood_history(side, at, name, valence, affection, energy, reason) VALUES(?, ?, ?, ?, ?, ?, ?)')
-      .run('user', state.user.updatedAt, null, state.user.valence, null, state.user.energy, reason)
+      .prepare(
+        'INSERT INTO mood_history(character_id, side, at, name, valence, affection, energy, reason) VALUES(?, ?, ?, ?, ?, ?, ?, ?)',
+      )
+      .run(scope, 'user', state.user.updatedAt, null, state.user.valence, null, state.user.energy, reason)
     handle
-      .prepare('INSERT INTO mood_history(side, at, name, valence, affection, energy, reason) VALUES(?, ?, ?, ?, ?, ?, ?)')
-      .run('self', state.self.updatedAt, state.self.status, state.self.valence, state.self.affection, state.self.energy, reason)
+      .prepare(
+        'INSERT INTO mood_history(character_id, side, at, name, valence, affection, energy, reason) VALUES(?, ?, ?, ?, ?, ?, ?, ?)',
+      )
+      .run(
+        scope,
+        'self',
+        state.self.updatedAt,
+        state.self.status,
+        state.self.valence,
+        state.self.affection,
+        state.self.energy,
+        reason,
+      )
     for (const side of MOOD_SIDES) {
-      const count = Number(handle.prepare('SELECT COUNT(*) AS c FROM mood_history WHERE side = ?').get(side)?.c) || 0
+      const count =
+        Number(handle.prepare('SELECT COUNT(*) AS c FROM mood_history WHERE character_id = ? AND side = ?').get(scope, side)?.c) ||
+        0
       if (count > config.historyLimit) {
         handle
           .prepare(
             `DELETE FROM mood_history WHERE id IN (
-               SELECT id FROM mood_history WHERE side = ? ORDER BY id ASC LIMIT ?
+               SELECT id FROM mood_history WHERE character_id = ? AND side = ? ORDER BY id ASC LIMIT ?
              )`,
           )
-          .run(side, count - config.historyLimit)
+          .run(scope, side, count - config.historyLimit)
       }
     }
   }
 
-  /** 时间衰减（会落盘并记轨迹）。 */
-  function applyTimeDecay(now = Date.now()) {
-    const state = readState()
+  /** 时间衰减（会落盘并记轨迹；v2.5.0 按角色）。 */
+  function applyTimeDecay(now = Date.now(), characterId = 'self') {
+    if (handle === undefined) return { changed: false, ...service.current(characterId) }
+    const scope = String(characterId ?? 'self')
+    const state = readState(scope)
     const result = applyMoodDecay(state, now, {
       decayMinutes: config.moodDecayMinutes,
       deepNightEnergyPenalty: config.deepNightEnergyPenalty,
       deepNightValencePenalty: config.deepNightValencePenalty,
     })
-    if (!result.changed) return { changed: false, ...service.current() }
+    if (!result.changed) return { changed: false, ...service.current(scope) }
     handle.transaction(() => {
-      writeState(state)
-      appendHistory(state, [...result.reasons.user, ...result.reasons.self].join('+'))
+      writeState(state, scope)
+      appendHistory(state, [...result.reasons.user, ...result.reasons.self].join('+'), scope)
     })
-    return { changed: true, ...service.current() }
+    return { changed: true, ...service.current(scope) }
   }
 
   /** 一轮更新：先衰减，再按规则更新两侧。 */
   function update(input) {
-    const state = readState()
+    if (handle === undefined) return { ...service.current('self'), reasons: ['unavailable'], signals: {} }
+    const scope = typeof input?.characterId === 'string' && input.characterId.length > 0 ? input.characterId : 'self'
+    const state = readState(scope)
     const previousStatus = state.self.status
     const result = applyMoodRules(state, input, {
       now: Date.now(),
@@ -363,11 +409,11 @@ export function createMoodService({ config, log, dir }) {
     })
     const reason = [...result.reasons.user, ...result.reasons.self].join('+') || 'resting'
     handle.transaction(() => {
-      writeState(state)
-      appendHistory(state, reason)
+      writeState(state, scope)
+      appendHistory(state, reason, scope)
     })
     if (previousStatus !== state.self.status) log('mood-status', { from: previousStatus, to: state.self.status })
-    return { ...service.current(), reasons: result.reasons, signals: result.signals }
+    return { ...service.current(scope), reasons: result.reasons, signals: result.signals }
   }
 
   /** 采集器序号持久化读。 */
@@ -423,9 +469,22 @@ export function createMoodService({ config, log, dir }) {
       if (handle !== undefined) handle.release()
       handle = undefined
     },
-    /** 两侧当前状态。 */
-    current() {
-      const state = readState()
+    /** 某角色两侧当前状态（v2.5.0；缺省默认角色）。 */
+    current(characterId = 'self') {
+      if (handle === undefined) {
+        const now = new Date().toISOString()
+        return {
+          user: { valence: MOOD_BASELINE.user.valence, energy: MOOD_BASELINE.user.energy, updatedAt: now },
+          self: {
+            valence: MOOD_BASELINE.self.valence,
+            energy: MOOD_BASELINE.self.energy,
+            affection: MOOD_BASELINE.self.affection,
+            status: '平静',
+            updatedAt: now,
+          },
+        }
+      }
+      const state = readState(characterId)
       return {
         user: { valence: state.user.valence, energy: state.user.energy, updatedAt: state.user.updatedAt },
         self: {
@@ -440,22 +499,22 @@ export function createMoodService({ config, log, dir }) {
     update,
     applyTimeDecay,
     /** 某一侧的心情轨迹（新→旧返回，与服务约定一致：按时间顺序）。 */
-    history(side, limit = config.historyLimit) {
+    history(side, limit = config.historyLimit, characterId = 'self') {
       const target = MOOD_SIDES.includes(side) ? side : 'user'
       if (limit <= 0) return []
       return handle
-        .prepare('SELECT * FROM mood_history WHERE side = ? ORDER BY id DESC LIMIT ?')
-        .all(target, limit)
+        .prepare('SELECT * FROM mood_history WHERE character_id = ? AND side = ? ORDER BY id DESC LIMIT ?')
+        .all(String(characterId ?? 'self'), target, limit)
         .map(rowToHistory)
         .reverse()
     },
     /** 快照。 */
-    snapshot() {
+    snapshot(characterId = 'self') {
       return {
-        current: service.current(),
+        current: service.current(characterId),
         history: {
-          user: service.history('user', config.historyLimit),
-          self: service.history('self', config.historyLimit),
+          user: service.history('user', config.historyLimit, characterId),
+          self: service.history('self', config.historyLimit, characterId),
         },
       }
     },
@@ -501,8 +560,8 @@ export function createMoodService({ config, log, dir }) {
     handle() {
       return handle
     },
+    health,
+    markDegraded,
   }
   return service
 }
-
-

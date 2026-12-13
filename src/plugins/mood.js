@@ -12,7 +12,7 @@ import { createCollector } from '../collect.js'
 import { normalizeMoodConfig } from '../config.js'
 import { createMoodService } from '../mood.js'
 import { createLayerLog, resolveDataDir } from '../store.js'
-import { provideLayer, serviceExists } from './util.js'
+import { collectorCharacter, provideLayer, serviceExists } from './util.js'
 
 /** Loader 行 id 里的插件名。 */
 export const name = 'dsh-mood'
@@ -41,14 +41,21 @@ export function apply(ctx, rawConfig) {
   }
 
   const service = createMoodService({ config, log, dir })
+  let initFailed = false
   try {
     service.init()
   } catch (error) {
+    initFailed = true
+    service.markDegraded('init-failed')
     log('init-failed', { message: error?.message ?? String(error) })
   }
 
   if (!provideLayer(ctx, 'brainMood', service, log)) {
     service.close()
+    return
+  }
+  if (initFailed) {
+    log('layer-degraded', { layer: 'mood', reason: 'init-failed', status: service.health() })
     return
   }
 
@@ -62,7 +69,13 @@ export function apply(ctx, rawConfig) {
     setPending: (sessionId, pending) => service.setPending(sessionId, pending),
     clearPending: (sessionId) => service.clearPending(sessionId),
     onTurn: (turn) => {
-      service.update({ userText: turn.user, assistantText: turn.assistant })
+      // v2.5.0（Phase 1）：情绪归属角色；多角色未绑定会话不写任何角色的情绪。
+      const characterId = collectorCharacter(ctx, turn.sessionId, log)
+      if (characterId === null) {
+        log('mood-collect-denied', { sessionId: turn.sessionId })
+        return
+      }
+      service.update({ userText: turn.user, assistantText: turn.assistant, characterId })
     },
   })
   collector.subscribe()

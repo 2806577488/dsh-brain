@@ -239,12 +239,35 @@ export function createPersonaService({ config, log, dir }) {
   let handle
   let closed = false
   let loaded = false
+  let degradedReason = null
 
-  function dbBaseline(side) {
+  /** v2.5.0（Phase 1）：初始化失败的降级原因（health 可见）。 */
+  function markDegraded(reason) {
+    degradedReason = String(reason ?? 'degraded')
+  }
+
+  /** 健康状态。 */
+  function health() {
+    const reasons = []
+    if (handle === undefined) reasons.push('db-unavailable')
+    if (!loaded && handle !== undefined) reasons.push('not-loaded')
+    if (degradedReason !== null) reasons.push(degradedReason)
+    return {
+      layer: 'persona',
+      status: handle === undefined ? 'unavailable' : reasons.length > 0 ? 'degraded' : 'ok',
+      reasons,
+      dbFile,
+    }
+  }
+
+  function dbBaseline(side, characterId = 'self') {
     const keys = side === 'self' ? SELF_TRAIT_KEYS : USER_TRAIT_KEYS
     const defaults = side === 'self' ? config.baselineSelf : config.baselineUser
+    if (handle === undefined) return { ...defaults }
     const result = {}
-    const rows = handle.prepare('SELECT trait, value FROM persona_baseline WHERE side = ?').all(side)
+    const rows = handle
+      .prepare('SELECT trait, value FROM persona_baseline WHERE character_id = ? AND side = ?')
+      .all(String(characterId ?? 'self'), side)
     const map = new Map(rows.map((row) => [row.trait, Number(row.value)]))
     for (const key of keys) {
       const value = map.has(key) ? map.get(key) : defaults[key]
@@ -254,10 +277,18 @@ export function createPersonaService({ config, log, dir }) {
   }
 
   /** 读一侧倾向（DB）。 */
-  function readTraits(side) {
+  function readTraits(side, characterId = 'self') {
     const keys = side === 'self' ? SELF_TRAIT_KEYS : USER_TRAIT_KEYS
-    const baseline = dbBaseline(side)
-    const rows = handle.prepare('SELECT trait, value FROM persona_traits WHERE side = ?').all(side)
+    if (handle === undefined) {
+      const defaults = side === 'self' ? config.baselineSelf : config.baselineUser
+      const traits = {}
+      for (const key of keys) traits[key] = clamp01(defaults[key], defaults[key])
+      return traits
+    }
+    const baseline = dbBaseline(side, characterId)
+    const rows = handle
+      .prepare('SELECT trait, value FROM persona_traits WHERE character_id = ? AND side = ?')
+      .all(String(characterId ?? 'self'), side)
     const map = new Map(rows.map((row) => [row.trait, Number(row.value)]))
     const traits = {}
     for (const key of keys) traits[key] = clamp01(map.has(key) ? map.get(key) : baseline[key], baseline[key])
@@ -265,19 +296,26 @@ export function createPersonaService({ config, log, dir }) {
   }
 
   /** 写一侧倾向（事务内，UPSERT）。 */
-  function writeTraits(side, traits, updatedAt) {
+  function writeTraits(side, traits, updatedAt, characterId = 'self') {
+    if (handle === undefined) return
     const statement = handle.prepare(
-      `INSERT INTO persona_traits(side, trait, value, updated_at) VALUES(?, ?, ?, ?)
-       ON CONFLICT(side, trait) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+      `INSERT INTO persona_traits(character_id, side, trait, value, updated_at) VALUES(?, ?, ?, ?, ?)
+       ON CONFLICT(character_id, side, trait) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
     )
     for (const [trait, value] of Object.entries(traits)) {
-      statement.run(side, trait, clamp01(value, 0.05), updatedAt)
+      statement.run(String(characterId ?? 'self'), side, trait, clamp01(value, 0.05), updatedAt)
     }
   }
 
-  function updatedAtOf(side) {
-    const value = getMetaValue(handle, `persona.updated_at.${side}`)
-    return typeof value === 'string' && value.length > 0 ? value : new Date().toISOString()
+  function updatedAtOf(side, characterId = 'self') {
+    const scoped = getMetaValue(handle, `persona.updated_at.${characterId}.${side}`)
+    if (typeof scoped === 'string' && scoped.length > 0) return scoped
+    // 单角色老库的键没有角色前缀：只对默认角色兼容读取，避免把旧键当成所有角色共享。
+    if (characterId === 'self') {
+      const legacy = getMetaValue(handle, `persona.updated_at.${side}`)
+      if (typeof legacy === 'string' && legacy.length > 0) return legacy
+    }
+    return new Date().toISOString()
   }
 
   function init() {
@@ -303,23 +341,32 @@ export function createPersonaService({ config, log, dir }) {
 
   /** 一轮收集（由采集器回调）。 */
   function collect(input) {
+    const characterId =
+      typeof input?.characterId === 'string' && input.characterId.length > 0 ? input.characterId : 'self'
+    if (handle === undefined) {
+      return {
+        traits: { user: readTraits('user', characterId), self: readTraits('self', characterId) },
+        reasons: ['unavailable'],
+        regression: { user: 0, self: 0 },
+      }
+    }
     if (!config.dynamicsEnabled) {
       return {
-        traits: { user: readTraits('user'), self: readTraits('self') },
+        traits: { user: readTraits('user', characterId), self: readTraits('self', characterId) },
         reasons: ['disabled'],
         regression: { user: 0, self: 0 },
       }
     }
     const now = Date.now()
-    const current = { user: readTraits('user'), self: readTraits('self') }
+    const current = { user: readTraits('user', characterId), self: readTraits('self', characterId) }
     const result = collectTraits(current, input, {
       now,
-      baselineUser: dbBaseline('user'),
-      baselineSelf: dbBaseline('self'),
+      baselineUser: dbBaseline('user', characterId),
+      baselineSelf: dbBaseline('self', characterId),
       regressionPerDayUser: config.regressionPerDayUser,
       regressionPerDaySelf: config.regressionPerDaySelf,
-      updatedAtUser: updatedAtOf('user'),
-      updatedAtSelf: updatedAtOf('self'),
+      updatedAtUser: updatedAtOf('user', characterId),
+      updatedAtSelf: updatedAtOf('self', characterId),
     })
     const changedUser = USER_TRAIT_KEYS.some((key) => Math.abs(result.traits.user[key] - current.user[key]) > 1e-6)
     const changedSelf = SELF_TRAIT_KEYS.some((key) => Math.abs(result.traits.self[key] - current.self[key]) > 1e-6)
@@ -327,36 +374,44 @@ export function createPersonaService({ config, log, dir }) {
       const updatedAt = new Date(now).toISOString()
       handle.transaction(() => {
         if (changedUser) {
-          writeTraits('user', result.traits.user, updatedAt)
-          setMeta(handle, 'persona.updated_at.user', updatedAt)
+          writeTraits('user', result.traits.user, updatedAt, characterId)
+          setMeta(handle, `persona.updated_at.${characterId}.user`, updatedAt)
         }
         if (changedSelf) {
-          writeTraits('self', result.traits.self, updatedAt)
-          setMeta(handle, 'persona.updated_at.self', updatedAt)
+          writeTraits('self', result.traits.self, updatedAt, characterId)
+          setMeta(handle, `persona.updated_at.${characterId}.self`, updatedAt)
         }
       })
-      log('persona-collect', { user: result.traits.user, self: result.traits.self, reasons: result.reasons })
+      log('persona-collect', {
+        characterId,
+        user: result.traits.user,
+        self: result.traits.self,
+        reasons: result.reasons,
+      })
     }
     return {
-      traits: { user: readTraits('user'), self: readTraits('self') },
+      traits: { user: readTraits('user', characterId), self: readTraits('self', characterId) },
       reasons: result.reasons,
       regression: result.regression,
     }
   }
 
   /** 两侧倾向。 */
-  function traitsOf(side) {
-    if (side === 'user' || side === 'self') return readTraits(side)
-    return { user: readTraits('user'), self: readTraits('self') }
+  function traitsOf(side, characterId = 'self') {
+    if (side === 'user' || side === 'self') return readTraits(side, characterId)
+    return { user: readTraits('user', characterId), self: readTraits('self', characterId) }
   }
 
-  function render() {
+  function render(characterId = 'self') {
     // dynamicsEnabled: false 表示“不要动态学出来的那一版”，回到基线渲染；
     // 渲染库里的残留值会让“关掉动态”反而保留最偏的画像。
     if (config.dynamicsEnabled === false) {
-      return describeTraits({ user: dbBaseline('user'), self: dbBaseline('self') })
+      return describeTraits({
+        user: dbBaseline('user', characterId),
+        self: dbBaseline('self', characterId),
+      })
     }
-    return describeTraits(traitsOf())
+    return describeTraits(traitsOf(undefined, characterId))
   }
 
   /** 采集器序号持久化读。 */
@@ -413,10 +468,10 @@ export function createPersonaService({ config, log, dir }) {
       handle = undefined
     },
     traits: traitsOf,
-    baseline() {
-      return { user: dbBaseline('user'), self: dbBaseline('self') }
+    baseline(characterId = 'self') {
+      return { user: dbBaseline('user', characterId), self: dbBaseline('self', characterId) }
     },
-    setBaseline(next) {
+    setBaseline(next, characterId = 'self') {
       handle.transaction(() => {
         for (const side of ['user', 'self']) {
           const keys = side === 'self' ? SELF_TRAIT_KEYS : USER_TRAIT_KEYS
@@ -426,23 +481,26 @@ export function createPersonaService({ config, log, dir }) {
             if (!Number.isFinite(Number(values[key]))) continue
             handle
               .prepare(
-                `INSERT INTO persona_baseline(side, trait, value) VALUES(?, ?, ?)
-                 ON CONFLICT(side, trait) DO UPDATE SET value = excluded.value`,
+                `INSERT INTO persona_baseline(character_id, side, trait, value) VALUES(?, ?, ?, ?)
+                 ON CONFLICT(character_id, side, trait) DO UPDATE SET value = excluded.value`,
               )
-              .run(side, key, clamp01(values[key], 0))
+              .run(characterId, side, key, clamp01(values[key], 0))
           }
         }
       })
-      return service.baseline()
+      return service.baseline(characterId)
     },
     collect,
     render,
-    snapshot() {
+    snapshot(characterId = 'self') {
       return {
         enabled: config.dynamicsEnabled,
-        traits: traitsOf(),
-        baseline: service.baseline(),
-        updatedAt: { user: updatedAtOf('user'), self: updatedAtOf('self') },
+        traits: traitsOf(undefined, characterId),
+        baseline: service.baseline(characterId),
+        updatedAt: {
+          user: updatedAtOf('user', characterId),
+          self: updatedAtOf('self', characterId),
+        },
       }
     },
     reset(options = {}) {
@@ -487,9 +545,8 @@ export function createPersonaService({ config, log, dir }) {
     handle() {
       return handle
     },
+    health,
+    markDegraded,
   }
   return service
 }
-
-
-

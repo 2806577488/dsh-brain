@@ -15,6 +15,29 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v2.5.0：Phase 1 认知隔离（schema 14）
+
+> 设计见 [docs/DESIGN-phase1-boundary.md](docs/DESIGN-phase1-boundary.md)，迁移见
+> [docs/MIGRATION-v2.5.0.md](docs/MIGRATION-v2.5.0.md)。**不推倒重写**：单角色老库升级后行为连续。
+
+- **边界引擎**：新增 `src/boundary.js`（访问权限判定）——与 `src/access.js`（检索相关性打分）
+  严格分离。所有模型面记忆读取、原文检索、`/brain recall|memory <关键词>` 都先过边界；
+  拒绝即返回空，不再"查完再让模型忽略"。
+- **身份策略**：`identityPolicy: 'auto' | 'self-fallback' | 'deny'`（默认 `auto`）。
+  `auto` 只在**单角色部署**（只有默认卡、无非 self 会话绑定）时允许无绑定会话回退 `self` 并标记
+  `degraded`；多角色部署对无绑定会话直接 `denied`。**绝不回退到最近活动角色**。
+- **schema 14**：新增 `cognitive_spaces`（与角色 1:1 派生，权威映射）与 `memory_quarantine`
+  （无法确认归属的数据只进隔离区）；`mood_state / mood_history / persona_traits / persona_baseline`
+  补齐 `character_id`——情绪与人格直接构成角色独立认知，不能跨角色共享。
+- **事实容量**：`maxFactsPerSide` 改为**按角色**计算；新增 `maxFactsTotal`（默认 0 = 关）作为
+  全局硬上限，达到时只压缩/拒绝当前角色的新写入，**不跨角色淘汰**。
+- **请求级上下文**：删除模块级 `activeSessionId`、全局冷却状态与"最近用户文本"兜底；
+  `systemPrompt.section` 改为从 assembly context 取 `session.id`；冷却与最近注入统计按会话隔离。
+- **采集顺序**：助手消息**先落库成功，才删 pending、才推进水位**；落库失败保留 pending 以便重放。
+- **降级可见**：任一层 `init` 失败仍加载但暴露 `health()`；记忆层失败时边界 fail-closed
+  （不注入、不检索）。新增 `/brain health`（含 schema、身份策略、隔离区条数、降级原因）。
+- **测试**：新增 `test/phase1.test.mjs`（14 项），原有 16 个测试入口全部保留并通过。
+
 ## v2.4.0：Web 界面（设置 → 大脑）
 
 前四层只有 `/brain` 命令，Web 端看不见任何东西。这一版补上一个**只读页面 + 三个动作**：
@@ -337,12 +360,13 @@ v2.3.1 用"相关性下限"缓解了串味，但 `memory_facts` 只有 `side`（
 - **可单层启停**：四个行各自独立 config，任一层 `enabled: false` 就真的不建库、不订阅、不 provide，
   停用不会拖垮其它层或注入本身。
 - **数据**：`%USERPROFILE%\.dsh\dsh-brain\` 下的 **SQLite** 数据库 `brain.db`
-  （`node:sqlite`，WAL，schema 13；表：memory_turns / memory_facts / memory_episodes /
+  （`node:sqlite`，WAL，schema 14；表：memory_turns / memory_facts / memory_episodes /
   memory_archives / memory_events / memory_summaries / recall_item_stats /
   recall_term_weights / recall_misses / recall_feature_weights / mood_state / mood_history /
   persona_traits / persona_baseline / collector_state / collector_pending /
   entities / entity_facts / entity_turns / characters / character_versions / wm_state /
-  session_character / user_profile / user_competence / guardrail_log / experience），
+  session_character / user_profile / user_competence / guardrail_log / experience /
+  cognitive_spaces / memory_quarantine），
   另有 `brain.md` 镜像（原子写 + 2s 节流）与 `brain.log` 日志。
   旧 v1.0.0 JSON 会在首次打开时自动导入并改名 `*.imported-<ts>`。
 - **检索排序分**：`accessScoring`（默认 `shadow` = 只算 access 并写 `access-shadow` 日志、排序仍用旧分；
@@ -388,4 +412,3 @@ v2.3.8 回归 `test/access-auto.test.mjs` 与 `test/felt-regression.test.mjs`）
 # 从本地目录安装（Plugin Manager 的 Plugins > Add plugin 也可以）
 plugin_manager install_bundle target=Z:\dsh-restore\dsh-plugin\dsh-brain
 ```
-
