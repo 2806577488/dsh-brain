@@ -41,7 +41,7 @@ $node = 'C:\Users\Administrator\.dsh\dsh-runtimes\dsh-next-primary-runtime\depen
 & $node test\phase4-2.test.mjs # 13 项：Structured Knowledge/Decision/Action/Artifact
 & $node test\phase4-resolver.test.mjs # 12 项：Record Resolver 状态机
 & $node test\phase2-generic.test.mjs # 15 项：无医疗的通用 Entity/Episode 验收
-& $node test\phase4-3.test.mjs # 12 项：Domain Registry / extension 校验
+& $node test\phase4-3.test.mjs # 18 项：Domain Registry / extension 校验与落库
 & $node test\phase4-context.test.mjs # 10 项：Resolver/事项上下文接线
 & $node test\mood-fix-check.mjs   # 情绪回归探针
 & $node tools\verify-learning.mjs # 召回自学习端到端

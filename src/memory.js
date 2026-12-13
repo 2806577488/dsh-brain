@@ -67,11 +67,18 @@ import { clamp01, oneLine, shortId } from './store.js'
  * v3.5.1（Phase 2 解耦）：可选领域扩展的**惰性加载器**。
  *
  * 核心模块不再静态 `import './cases.js'`；只有显式启用 `domains.medical` 时，
- * 才在运行时同步 `require('./cases.js')` 加载医疗扩展（Node 22.12+ 默认支持
- * 同步 require 无顶层 await 的 ESM；本包 type=module、零依赖）。
+ * 才在运行时同步 `require('./extensions/medical/cases.js')` 加载医疗扩展
+ * （v3.7.2 起扩展实现在 `src/extensions/medical/`，`src/cases.js` 只剩 re-export；
+ * Node 22.12+ 默认支持同步 require 无顶层 await 的 ESM；本包 type=module、零依赖）。
  * 未启用时核心文件里没有任何指向医疗模块的静态依赖。
  */
 const requireFromHere = createRequire(import.meta.url)
+
+/**
+ * v3.7.2（Phase 2 目录级迁移）：医疗扩展的运行时加载路径。
+ * 只指向 `src/extensions/medical/`；`src/cases.js` 是兼容 shim，核心不再使用它。
+ */
+const MEDICAL_CASES_MODULE = './extensions/medical/cases.js'
 
 /**
  * v3.3.6（U1 架构修复）：内部特权作用域。
@@ -1032,7 +1039,8 @@ export function createMemoryService({ ctx, config, log, dir }) {
    *
    * - 未启用 `domains.medical` → 返回 null。11 个 `case*` / `encounter*` API 已有
    *   `null` / `[]` / `{ok:false}` 的降级分支，调用方拿到降级值而**不会抛错**；
-   * - 启用时才惰性 `require('./cases.js')`（核心文件里没有指向它的静态 import），
+   * - 启用时才惰性 `require('./extensions/medical/cases.js')`（v3.7.2 目录级迁移；
+   *   核心文件里没有指向它的静态 import），
    *   并由 store 初始化时的 `ensureMedicalSchema` 自建医疗表（旧库已有表不受影响）。
    */
   function caseStore() {
@@ -1040,8 +1048,8 @@ export function createMemoryService({ ctx, config, log, dir }) {
     if (caseRegistry === null || caseRegistry === undefined) {
       if (casesModule === null || casesModule === undefined) {
         try {
-          casesModule = requireFromHere('./cases.js')
-          log('medical-module-loaded', { module: 'cases.js' })
+          casesModule = requireFromHere(MEDICAL_CASES_MODULE)
+          log('medical-module-loaded', { module: MEDICAL_CASES_MODULE })
         } catch (error) {
           casesModule = null
           log('medical-module-load-failed', { message: error?.message ?? String(error) })
@@ -1049,7 +1057,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
         }
       }
       if (typeof casesModule?.createCaseStore !== 'function') {
-        log('medical-module-invalid', { module: 'cases.js' })
+        log('medical-module-invalid', { module: MEDICAL_CASES_MODULE })
         return null
       }
       caseRegistry = casesModule.createCaseStore({ db: handle.db, log })
@@ -1089,7 +1097,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
   function continuityStore() {
     if (handle === undefined) return null
     if (continuityRegistry === null || continuityRegistry === undefined) {
-      continuityRegistry = createContinuityStore({ db: handle.db, log })
+      continuityRegistry = createContinuityStore({ db: handle.db, log, domainRegistry: domainRegistryStore() })
     }
     return continuityRegistry
   }
@@ -3604,6 +3612,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
       // v3.5.1（P4-02）：Phase 4 持续事项与公共知识也属于记忆域；表可能未建，逐个守卫。
       for (const table of [
         'continuity_artifacts',
+        'continuity_extension_data',
         'continuity_actions',
         'continuity_decisions',
         'continuity_knowledge',
@@ -3669,6 +3678,11 @@ export function createMemoryService({ ctx, config, log, dir }) {
     config,
     dir,
     dbFile,
+    /**
+     * v3.7.2（Phase 2 目录级迁移）：领域扩展开关的**只读快照**。
+     * 命令面（如 `/brain patient`）据此判断医疗扩展是否启用；未启用时不得读医疗语义。
+     */
+    domains,
     init,
     close() {
       closed = true
@@ -4859,6 +4873,35 @@ export function createMemoryService({ ctx, config, log, dir }) {
         : store.listArtifacts(String(recordId), {
             characterId,
             artifactType: options.artifactType,
+            limit: options.limit,
+          })
+    },
+    continuityExtensionUpsert(recordId, input = {}, options = {}) {
+      const store = continuityStore()
+      if (!store) return null
+      const characterId = entityCharacterOf(options)
+      return characterId === null
+        ? null
+        : store.upsertExtension(String(recordId), input, { characterId })
+    },
+    continuityExtensionGet(recordId, options = {}) {
+      const store = continuityStore()
+      if (!store) return null
+      const characterId = entityCharacterOf(options)
+      return characterId === null ? null : store.getExtension(String(recordId), { characterId })
+    },
+    continuityExtensionList(options = {}) {
+      const store = continuityStore()
+      if (!store) return []
+      const characterId = entityCharacterOf(options)
+      return characterId === null
+        ? []
+        : store.listExtensions({
+            characterId,
+            recordId: options.recordId,
+            domainKey: options.domainKey,
+            status: options.status,
+            unknown: options.unknown,
             limit: options.limit,
           })
     },

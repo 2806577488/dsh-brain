@@ -10,4 +10,10 @@ ok 9 - 注册期校验：非法定义整体拒绝且不污染注册表，fallbac
 ok 10 - 校验函数受控降级：抛错/异步/异常返回不冒泡，其它域不受影响
 ok 11 - extensionSchema 边界：min/max、长度、pattern、数组元素、enum、required 语义
 ok 12 - 确定性与无副作用：同输入同输出、不改输入、注册表不随校验变化
-phase4-3: 12 passed
+ok 13 - 扩展落库：懒建表、upsert 后按角色读取、listExtensions 过滤、审计只带引用
+ok 14 - 扩展角色边界：跨角色、无 record、缺角色一律 fail-closed 且不落库
+ok 15 - 扩展幂等与版本升级：同版本重放不写库、更高版本接受、低版本拒绝回退
+ok 16 - 非法扩展数据：validator 拒绝、不落库、不覆盖既有数据、不改版本
+ok 17 - 未知域扩展：保留原始 domain_key、标记 unknown、仍按 fallback 域校验
+ok 18 - validator 缺失降级：接受并标记 unvalidated；createRecord 领域标签随注册表校验
+phase4-3: 18 passed in 154 ms

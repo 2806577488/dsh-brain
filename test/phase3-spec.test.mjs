@@ -264,6 +264,23 @@ try {
     assert.equal(memory.domainRegistryValidate('software_project', 1, { repo_path: 3 }).ok, false)
   })
 
+  check('Phase 4.3 扩展数据落库已接入 memory service', () => {
+    const record = memory.continuityCreate({ title: '扩展数据事项', domainKey: 'software_project' }, { sessionId: 's1' })
+    const saved = memory.continuityExtensionUpsert(
+      record.recordId,
+      { domainKey: 'software_project', schemaVersion: 1, data: { repo_path: 'repo/x' } },
+      { sessionId: 's1' },
+    )
+    assert.equal(saved.ok, true)
+    assert.equal(memory.continuityExtensionGet(record.recordId, { sessionId: 's1' }).domainKey, 'software_project')
+    const bad = memory.continuityExtensionUpsert(
+      record.recordId,
+      { domainKey: 'software_project', schemaVersion: 1, data: { repo_path: 3 } },
+      { sessionId: 's1' },
+    )
+    assert.equal(bad.ok, false)
+  })
+
   check('P3-07：认知段预算按优先级装箱，先丢 PUBLIC/SHARED/长期，保留观察与档案', () => {
     const composed = {
       profile: { summary: '认知档案'.repeat(40) },

@@ -116,6 +116,15 @@ export const ARTIFACT_TYPES = Object.freeze([
   'other',
 ])
 
+/**
+ * Phase 4.3：领域扩展数据的校验状态（`validation_status`）。
+ *
+ * - `valid`：已由注入的 domainRegistry 校验通过；
+ * - `unvalidated`：store 未注入校验器（降级接受，明确标记「未校验」而不是伪装成合法）；
+ * - `unknown-domain`：校验器不认识该领域，按 fallback 域校验通过；`domain_key` 仍保留调用方原值。
+ */
+export const EXTENSION_STATUSES = Object.freeze(['valid', 'unvalidated', 'unknown-domain'])
+
 /** 建表 DDL（幂等；在 store 创建时执行，避免与 db.js 的核心 schema 版本耦合）。 */
 const CONTINUITY_SCHEMA_SQL = [
   // 持续事项容器。`record_id` 在角色内稳定，跨会话不重建；`summary` 为派生字段。
@@ -277,6 +286,33 @@ const CONTINUITY_SCHEMA_SQL = [
   'CREATE UNIQUE INDEX IF NOT EXISTS idx_continuity_artifacts_ref ON continuity_artifacts(character_id, record_id, artifact_type, ref_id)',
 ]
 
+/**
+ * Phase 4.3：领域扩展表 DDL（**懒建**）。
+ *
+ * 不在 store 创建时建表：4.3 之前创建的库没有这张表也应照常工作，且旧库升级不因
+ * 多出一张表而改变「continuity* 表清单」（phase4-1 的表结构断言）。
+ * 首次调用扩展 API 时执行一次（`IF NOT EXISTS` 幂等）。
+ */
+const EXTENSION_SCHEMA_SQL = [
+  // 每个 (character_id, record_id) 只保存一份扩展快照，版本升级就地覆盖；
+  // `domain_key` 存**调用方原始值**（未知域降级时不改写，可回溯）；
+  // `unknown` 标记该域不在注册表中（受控降级），`data_json` 必须已通过注入的校验器。
+  // 领域扩展只补充业务字段，不复制核心正文（title/summary 仍在 continuity_records）。
+  `CREATE TABLE IF NOT EXISTS continuity_extension_data (
+     character_id TEXT NOT NULL,
+     record_id TEXT NOT NULL,
+     domain_key TEXT NOT NULL DEFAULT 'general_event',
+     schema_version INTEGER NOT NULL DEFAULT 1,
+     data_json TEXT NOT NULL DEFAULT '{}',
+     status TEXT NOT NULL DEFAULT 'valid',
+     unknown INTEGER NOT NULL DEFAULT 0,
+     created_at TEXT NOT NULL,
+     updated_at TEXT NOT NULL,
+     UNIQUE(character_id, record_id)
+   )`,
+  'CREATE INDEX IF NOT EXISTS idx_continuity_extension_domain ON continuity_extension_data(character_id, domain_key, updated_at DESC)',
+]
+
 const clamp01 = (value, fallback = 0.5) => {
   const number = Number(value)
   if (!Number.isFinite(number)) return fallback
@@ -310,12 +346,72 @@ const normalizeActionStatus = (value) => (ACTION_STATUSES.includes(value) ? valu
 const normalizeArtifactType = (value) => (ARTIFACT_TYPES.includes(value) ? value : 'other')
 
 /**
+ * 归一化扩展数据的 schema 版本：`1` / `'1'` → 1，其它（含 0 / 小数 / 字符串）→ `null`。
+ * 与 `domain-registry.js` 的 `toSchemaVersion` 保持同一语义（两个模块都不复制对方的实现）。
+ */
+function toSchemaVersion(value) {
+  if (typeof value === 'number' && Number.isInteger(value) && value > 0) return value
+  if (typeof value === 'string' && /^[0-9]+$/.test(value.trim())) {
+    const parsed = Number(value.trim())
+    return parsed > 0 ? parsed : null
+  }
+  return null
+}
+
+/** 键序稳定的 JSON 视图：`{b:1,a:2}` 与 `{a:2,b:1}` 视为同一份扩展数据（幂等判定用）。 */
+function stableValue(value) {
+  if (Array.isArray(value)) return value.map(stableValue)
+  if (value !== null && typeof value === 'object') {
+    const out = {}
+    for (const key of Object.keys(value).sort()) out[key] = stableValue(value[key])
+    return out
+  }
+  return value
+}
+
+/**
+ * 把扩展数据序列化为可入库的 JSON 文本；不可序列化（循环引用 / BigInt 等）返回 `null`。
+ * 这是存储层的最后一道保底：即使没有注入校验器，也不能把不可序列化的对象写进库。
+ */
+function stableJson(value) {
+  try {
+    const text = JSON.stringify(stableValue(value))
+    return typeof text === 'string' ? text : null
+  } catch {
+    return null
+  }
+}
+
+const normalizeExtensionStatus = (value) => (EXTENSION_STATUSES.includes(value) ? value : null)
+
+/**
  * 事项连续性存取（只碰数据库）。
  *
- * @param {{db: import('node:sqlite').DatabaseSync, log?: Function, now?: () => string}} input
+ * @param {{
+ *   db: import('node:sqlite').DatabaseSync,
+ *   log?: Function,
+ *   now?: () => string,
+ *   domainRegistry?: { validateExtension?: Function, has?: Function },
+ * }} input
+ *   `domainRegistry` 可选（Phase 4.3）：提供 `validateExtension` 时，扩展数据必须先校验再落库；
+ *   只提供 `has` 时用于 `createRecord` 的领域标签校验；两者都缺失是合法的降级配置。
  */
-export function createContinuityStore({ db, log, now = () => new Date().toISOString() }) {
+export function createContinuityStore({
+  db,
+  log,
+  now = () => new Date().toISOString(),
+  domainRegistry,
+} = {}) {
   for (const sql of CONTINUITY_SCHEMA_SQL) db.exec(sql)
+
+  // Phase 4.3：领域注册表是**可选**依赖（鸭子类型）。缺失/不完整时降级为
+  // 「不校验、按 DOMAIN_KEYS 白名单判域」，不让核心存储因未接线而不可用。
+  const extensionValidator =
+    typeof domainRegistry?.validateExtension === 'function' ? domainRegistry.validateExtension : null
+  const registryHasDomain = typeof domainRegistry?.has === 'function' ? domainRegistry.has : null
+  if (domainRegistry !== undefined && domainRegistry !== null && extensionValidator === null) {
+    log?.('continuity-extension-registry-incomplete', { hasValidateExtension: false })
+  }
 
   /**
    * 可选表（Phase 2 的 entities / episodes）缺失时降级为「没有关联证据」，
@@ -499,6 +595,36 @@ export function createContinuityStore({ db, log, now = () => new Date().toISOStr
       LIMIT 1`,
   )
 
+  // Phase 4.3：领域扩展数据（懒建表 + 懒准备语句）。
+  // 首次调用扩展 API 时才建表并准备语句；建表失败受控降级为「没有扩展能力」，
+  // 只在日志里留 `continuity-extension-schema-failed`，不阻塞核心 store。
+  let extensionStatements = null
+  function getExtensionStatements() {
+    if (extensionStatements !== null) return extensionStatements
+    try {
+      for (const sql of EXTENSION_SCHEMA_SQL) db.exec(sql)
+      extensionStatements = {
+        insert: db.prepare(
+          `INSERT OR IGNORE INTO continuity_extension_data(
+             character_id, record_id, domain_key, schema_version, data_json, status, unknown, created_at, updated_at)
+           VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ),
+        select: db.prepare(
+          'SELECT * FROM continuity_extension_data WHERE character_id = ? AND record_id = ?',
+        ),
+        update: db.prepare(
+          `UPDATE continuity_extension_data
+              SET domain_key = ?, schema_version = ?, data_json = ?, status = ?, unknown = ?, updated_at = ?
+            WHERE character_id = ? AND record_id = ?`,
+        ),
+      }
+      return extensionStatements
+    } catch (error) {
+      log?.('continuity-extension-schema-failed', { message: error?.message ?? String(error) })
+      return null
+    }
+  }
+
   /**
    * 事务包装：调用方已在事务里时不另开事务（SQLite 会抛「cannot start a transaction within a transaction」）；
    * 此时失败向上抛，让外层统一回滚，避免「主表已写、关联/时间线缺失」的半成品。
@@ -679,6 +805,38 @@ export function createContinuityStore({ db, log, now = () => new Date().toISOStr
     }
   }
 
+  /**
+   * Phase 4.3：扩展数据视图。`domainKey` 是**原始值**（未知域不降级改写），
+   * `unknown` 表示该域不在校验器注册表中；`dataJson` 解析失败受控降级为 `data: null`
+   * + `dataBroken: true`，不抛异常。
+   */
+  function rowToExtension(row) {
+    if (!row) return null
+    let data = null
+    let dataBroken = false
+    try {
+      data = JSON.parse(row.data_json)
+    } catch (error) {
+      dataBroken = true
+      log?.('continuity-extension-parse-failed', {
+        recordId: row.record_id,
+        message: error?.message ?? String(error),
+      })
+    }
+    return {
+      characterId: row.character_id,
+      recordId: row.record_id,
+      domainKey: row.domain_key,
+      schemaVersion: Number(row.schema_version) || 1,
+      data,
+      status: row.status,
+      unknown: Number(row.unknown) === 1,
+      dataBroken,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    }
+  }
+
   /** 实体是否属于该角色（跨角色不得关联；缺表时受控降级为 false）。 */
   function entityOwnedBy(entityId, characterId) {
     if (selectEntityOwner === null) return false
@@ -816,10 +974,23 @@ export function createContinuityStore({ db, log, now = () => new Date().toISOStr
     const existingById = rowToRecord(selectRecord.get(id, scope))
     if (existingById) return existingById
 
-    const domain = normalizeDomain(domainKey)
+    // Phase 4.3：领域标签的有效性 = 内置白名单（DOMAIN_KEYS，向后兼容 medical 等标签）
+    // 或注入的 domainRegistry 已注册该域。注册表只决定「标签是否保留」，
+    // 不参与权限判断（§1「不让 domain_key 参与权限判断」）。
     // v3.5.2（P4-08）：降级只影响现行处理，原始领域值单独保留可回溯。
     const rawDomain = cleanId(domainKey) || 'general_event'
-    if (domain !== domainKey) {
+    let domain = normalizeDomain(rawDomain)
+    if (domain === 'general_event' && rawDomain !== 'general_event' && registryHasDomain !== null) {
+      try {
+        if (registryHasDomain(rawDomain) === true) domain = rawDomain
+      } catch (error) {
+        log?.('continuity-domain-lookup-failed', {
+          domainKey: rawDomain,
+          message: error?.message ?? String(error),
+        })
+      }
+    }
+    if (domain !== rawDomain) {
       log?.('continuity-domain-unknown', { domainKey, characterId: scope, fallback: 'general_event' })
     }
     const at = now()
@@ -1714,6 +1885,268 @@ export function createContinuityStore({ db, log, now = () => new Date().toISOStr
       .filter(Boolean)
   }
 
+  // ---------------------------------------------------------------------------
+  // Phase 4.3：领域扩展数据（extension_data）
+  // - 每个 (character_id, record_id) 一份快照，`UNIQUE` 保证不重复行；
+  // - 必须带 character_id；记录不存在 / 跨角色一律 fail-closed（不落库、不回单角色）；
+  // - 注入 domainRegistry 时先 `validateExtension` 再落库：非法数据拒绝且不写；
+  // - 未知域保留调用方原始 `domain_key` 并标记 `unknown`，不阻塞核心记忆；
+  // - 未注入校验器时降级为「接受但标记 unvalidated」，绝不伪装成合法数据。
+  // ---------------------------------------------------------------------------
+
+  /** 取回某事项的领域扩展（按角色边界；缺失 / 跨角色 / 缺角色 → `null`）。 */
+  function getExtension(recordId, { characterId } = {}) {
+    const scope = cleanId(characterId)
+    const id = cleanId(recordId)
+    if (scope.length === 0 || id.length === 0) return null
+    const statements = getExtensionStatements()
+    if (statements === null) return null
+    return rowToExtension(statements.select.get(scope, id))
+  }
+
+  /**
+   * 写入 / 更新领域扩展数据。
+   *
+   * 版本语义（详见 `docs/PHASE4-continuity.md` §14）：
+   * - 同版本 + 同数据 → 幂等，`changed: false`、不写库、不写审计；
+   * - 同版本 + 不同数据 → 就地更新（`changed: true`）；
+   * - 更高 `schemaVersion` → 接受并覆盖（领域校验器决定该版本是否已注册）；
+   * - 更低 `schemaVersion` → 拒绝（`stale-schema-version`），不静默回退。
+   *
+   * @returns {{ ok: boolean, changed: boolean, extension: object|null, reason?: string, errors?: object[] }}
+   */
+  function upsertExtension(
+    recordId,
+    { domainKey, schemaVersion, data = {}, status, actor, sourceTurnId } = {},
+    { characterId } = {},
+  ) {
+    const scope = cleanId(characterId)
+    const id = cleanId(recordId)
+    if (scope.length === 0) {
+      return { ok: false, changed: false, extension: null, reason: 'missing-character' }
+    }
+    if (id.length === 0) {
+      return { ok: false, changed: false, extension: null, reason: 'missing-record' }
+    }
+    const record = getRecord(id, { characterId: scope })
+    if (!record) {
+      return { ok: false, changed: false, extension: null, reason: 'not-found' }
+    }
+    const statements = getExtensionStatements()
+    if (statements === null) {
+      return { ok: false, changed: false, extension: null, reason: 'storage-unavailable' }
+    }
+
+    // 未显式给 domainKey 时跟随记录自身领域（记录领域已经过 createRecord 的白名单/降级处理）。
+    const requestedDomainKey = cleanId(domainKey) || record.domainKey || 'general_event'
+    const version = toSchemaVersion(schemaVersion === undefined || schemaVersion === null ? 1 : schemaVersion)
+    if (version === null) {
+      return {
+        ok: false,
+        changed: false,
+        extension: null,
+        reason: 'invalid-schema-version',
+        errors: [{ code: 'invalid-schema-version', message: 'schemaVersion 必须是正整数' }],
+      }
+    }
+    const dataJson = stableJson(data)
+    if (dataJson === null) {
+      return {
+        ok: false,
+        changed: false,
+        extension: null,
+        reason: 'invalid-data',
+        errors: [{ code: 'invalid-data', message: 'extension_data 必须可序列化为 JSON' }],
+      }
+    }
+
+    // 版本回退检查**先于**领域校验：低版本数据无论是否合法都不得覆盖新版本，
+    // 也不该被领域校验的 `schema-version-mismatch` 掩盖真实原因。
+    const existing = rowToExtension(statements.select.get(scope, id))
+    if (existing && existing.schemaVersion > version) {
+      return {
+        ok: false,
+        changed: false,
+        extension: existing,
+        reason: 'stale-schema-version',
+        expected: existing.schemaVersion,
+        received: version,
+      }
+    }
+
+    let unknown = false
+    let validationStatus = null
+    if (extensionValidator === null) {
+      // 校验器缺失（store 未接 domainRegistry）：接受写入，但明确标记未校验并留日志，
+      // 避免调用方误以为领域结构已被校验。
+      log?.('continuity-extension-validator-missing', { recordId: id, domainKey: requestedDomainKey })
+    } else {
+      let validation
+      try {
+        validation = extensionValidator(requestedDomainKey, version, data)
+      } catch (error) {
+        log?.('continuity-extension-validator-threw', {
+          recordId: id,
+          domainKey: requestedDomainKey,
+          message: error?.message ?? String(error),
+        })
+        return {
+          ok: false,
+          changed: false,
+          extension: null,
+          reason: 'validator-error',
+          errors: [{ code: 'validator-threw', message: 'domainRegistry.validateExtension 抛错' }],
+        }
+      }
+      if (!validation || validation.ok !== true) {
+        const errors = Array.isArray(validation?.errors) ? validation.errors : []
+        log?.('continuity-extension-invalid', {
+          recordId: id,
+          domainKey: requestedDomainKey,
+          errors: errors.map((error) => error.code).slice(0, 10),
+        })
+        return { ok: false, changed: false, extension: null, reason: 'invalid-extension-data', errors }
+      }
+      unknown = validation.unknown === true || validation.known === false
+      validationStatus = unknown ? 'unknown-domain' : 'valid'
+    }
+
+    // 显式 status 只在有校验器时透传；校验器缺失时固定 unvalidated（不伪装成合法数据）。
+    const requestedStatus = normalizeExtensionStatus(status)
+    if (status !== undefined && status !== null && requestedStatus === null) {
+      log?.('continuity-extension-status-unknown', { status, recordId: id })
+    }
+    const finalStatus = extensionValidator === null ? 'unvalidated' : requestedStatus ?? validationStatus
+
+    if (existing) {
+      const sameVersion = existing.schemaVersion === version
+      // 解析失败的旧数据（dataBroken）不算相同，让本次写入顺带修复。
+      const sameData = !existing.dataBroken && stableJson(existing.data) === dataJson
+      if (
+        sameVersion &&
+        sameData &&
+        existing.domainKey === requestedDomainKey &&
+        existing.status === finalStatus &&
+        existing.unknown === unknown
+      ) {
+        return { ok: true, changed: false, extension: existing, validatorMissing: extensionValidator === null }
+      }
+    }
+
+    const at = now()
+    const turnId = cleanId(sourceTurnId) || null
+    const wrote = withTx(() => {
+      if (existing) {
+        statements.update.run(
+          requestedDomainKey,
+          version,
+          dataJson,
+          finalStatus,
+          unknown ? 1 : 0,
+          at,
+          scope,
+          id,
+        )
+      } else {
+        const result = statements.insert.run(
+          scope,
+          id,
+          requestedDomainKey,
+          version,
+          dataJson,
+          finalStatus,
+          unknown ? 1 : 0,
+          at,
+          at,
+        )
+        if (Number(result.changes) === 0) {
+          // 并发下另一进程已插入同一 (character_id, record_id)：改走更新路径，保持幂等。
+          statements.update.run(
+            requestedDomainKey,
+            version,
+            dataJson,
+            finalStatus,
+            unknown ? 1 : 0,
+            at,
+            scope,
+            id,
+          )
+        }
+      }
+      touchRecord.run(at, id, scope)
+      appendTimeline({
+        characterId: scope,
+        recordId: id,
+        eventType: existing ? 'extension_updated' : 'extension_added',
+        summary: oneLine(
+          `${requestedDomainKey}@v${version}${unknown ? ' (unknown-domain)' : ''}${finalStatus === 'unvalidated' ? ' (unvalidated)' : ''}`,
+          200,
+        ),
+        refType: 'extension',
+        // 同轮次可写多个不同领域/版本：ref_id 带域名与版本，重放同一事件仍只记一次。
+        refId: `${requestedDomainKey}@v${version}`,
+        actor: cleanId(actor) || 'system',
+        sourceTurnId: turnId,
+        at,
+      })
+      return true
+    })
+    if (!wrote.ok) {
+      return { ok: false, changed: false, extension: existing, reason: 'write-failed' }
+    }
+    log?.('continuity-extension-upserted', {
+      recordId: id,
+      characterId: scope,
+      domainKey: requestedDomainKey,
+      schemaVersion: version,
+      status: finalStatus,
+      unknown,
+      changed: existing !== null,
+    })
+    return {
+      ok: true,
+      changed: true,
+      extension: getExtension(id, { characterId: scope }),
+      validatorMissing: extensionValidator === null,
+    }
+  }
+
+  /**
+   * 列出某角色的领域扩展（默认按 `updated_at DESC`）。
+   * 过滤条件「非空即生效」：未知 `status` / `domainKey` 返回空列表而不是静默忽略。
+   */
+  function listExtensions({ characterId, recordId, domainKey, status, unknown, limit = 100 } = {}) {
+    const scope = cleanId(characterId)
+    if (scope.length === 0) return []
+    if (getExtensionStatements() === null) return []
+    const where = ['character_id = ?']
+    const params = [scope]
+    const id = cleanId(recordId)
+    if (id.length > 0) {
+      where.push('record_id = ?')
+      params.push(id)
+    }
+    if (typeof domainKey === 'string' && domainKey.trim().length > 0) {
+      where.push('domain_key = ?')
+      params.push(domainKey.trim())
+    }
+    if (typeof status === 'string' && status.trim().length > 0) {
+      where.push('status = ?')
+      params.push(status.trim())
+    }
+    if (unknown === true) where.push('unknown = 1')
+    if (unknown === false) where.push('unknown = 0')
+    const capped = Math.min(200, Math.max(1, Number(limit) || 100))
+    return db
+      .prepare(
+        `SELECT * FROM continuity_extension_data WHERE ${where.join(' AND ')}
+          ORDER BY updated_at DESC, rowid DESC LIMIT ?`,
+      )
+      .all(...params, capped)
+      .map(rowToExtension)
+      .filter(Boolean)
+  }
+
   return {
     createRecord,
     getRecord,
@@ -1742,5 +2175,10 @@ export function createContinuityStore({ db, log, now = () => new Date().toISOStr
     addArtifact,
     getArtifact,
     listArtifacts,
+    upsertExtension,
+    // 语义化别名（任务口径）：先校验再落库 —— 与 upsertExtension 完全等价。
+    validateAndStoreExtension: upsertExtension,
+    getExtension,
+    listExtensions,
   }
 }

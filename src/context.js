@@ -2522,8 +2522,21 @@ export function buildCommandDefinition({ ctx, config, log }) {
       if (command === 'who' || command === '我') {
         return whoView({ ctx, memory, config, log, args: args.slice(1) })
       }
-      if (command === 'patient' || command === 'entity' || command === '对象') {
-        return patientView({ memory, args: args.slice(1), sessionId })
+      // v3.7.2（Phase 2 目录级迁移）：拆分医疗语义入口与通用实体入口。
+      // `/brain patient` 只属于 medical 领域扩展：域关闭时明确拒绝，**不**退回
+      // 通用实体查询，也不读 `cases` / `encounters` / `case_notes`。
+      if (command === 'patient') {
+        if (!medicalDomainEnabled(memory)) {
+          return {
+            kind: 'error',
+            text: '医疗扩展未启用（domains.medical=false）：/brain patient 不可用。通用对象请用 /brain entity。',
+          }
+        }
+        return patientView({ memory, args: args.slice(1), sessionId, medical: true })
+      }
+      // 通用实体入口：与域开关解耦，永远只读通用 `entities` / `entity_facts` 等核心表。
+      if (command === 'entity' || command === '对象') {
+        return patientView({ memory, args: args.slice(1), sessionId, medical: medicalDomainEnabled(memory) })
       }
       // v2.3.5（P0.5）：角色隔离相关命令。
       if (command === 'character' || command === 'card' || command === '角色卡') {
@@ -2551,7 +2564,7 @@ export function buildCommandDefinition({ ctx, config, log }) {
       }
       return {
         kind: 'error',
-        text: '用法：/brain [memory|recall|learn|mood|persona|profile|who|patient|character|user|competence|access|consolidate|reset confirm]',
+        text: '用法：/brain [memory|recall|learn|mood|persona|profile|who|patient|entity|character|user|competence|access|consolidate|reset confirm]',
       }
     } catch (error) {
       log('command-failed', { message: error?.message ?? String(error) })
@@ -2564,7 +2577,7 @@ export function buildCommandDefinition({ ctx, config, log }) {
     description:
       '查看/整理 DSH 助手大脑（双向记忆、情绪、人格、域角色、角色自我定义、工作记忆、召回学习、角色隔离、用户档案、能力档案与护栏、可及性打分）',
     input: {
-      hint: '[memory|recall|learn|mood|persona|profile|who|patient|character|user|competence|access [reset]|consolidate|reset confirm]',
+      hint: '[memory|recall|learn|mood|persona|profile|who|patient|entity|character|user|competence|access [reset]|consolidate|reset confirm]',
     },
     handler: (invocation) => execute(invocation),
   }
@@ -3197,13 +3210,29 @@ function competenceView({ memory, config, args, rawArgs }) {
 }
 
 /**
- * `/brain patient [名字]`（v2.3.0 实体层）。
+ * v3.7.2（Phase 2 目录级迁移）：医疗扩展是否启用。
  *
+ * 只读 memory 服务上的 `domains` 快照（`createMemoryService` 暴露的只读对象）；
+ * 拿不到或非 true 一律按**关闭**处理（fail-closed：不启用医疗语义）。
+ */
+function medicalDomainEnabled(memory) {
+  return memory?.domains?.medical === true
+}
+
+/**
+ * 对象视图（v2.3.0 实体层）。
+ *
+ * - `/brain patient [名字]`：医疗扩展语义入口（仅 `domains.medical=true` 时可达；
+ *   域关闭时命令层直接拒绝，不会进到这里）；
+ * - `/brain entity [名字]` / `/brain 对象 [名字]`：通用实体入口，与域开关无关。
  * - 不带参数：列出已知对象（类型、被聊过的轮数）
  * - 带名字：这个对象的档案（带时间要点 + 最近聊到的原文片段）
  * - v2.3.5：都限定在当前会话绑定的角色内。
+ *
+ * @param {object} options
+ * @param {boolean} [options.medical] 是否按医疗域渲染（标签与提示措辞）。
  */
-function patientView({ memory, args, sessionId }) {
+function patientView({ memory, args, sessionId, medical = false }) {
   if (!memory || typeof memory.entityList !== 'function') return { kind: 'error', text: missing('记忆') }
   const scope = { sessionId }
   const query = String(args?.join(' ') ?? '').trim()
@@ -3212,20 +3241,22 @@ function patientView({ memory, args, sessionId }) {
     if (items.length === 0) {
       return {
         kind: 'info',
-        text: '还没有识别出任何对象。规则只认明确信号（「患者张三」「客户：李姐」「张三先生」），宁缺毋滥。',
+        text: medical
+          ? '还没有识别出任何对象。规则只认明确信号（「患者张三」「客户：李姐」「张三先生」），宁缺毋滥。'
+          : '还没有识别出任何对象。规则只认明确信号（「客户：李姐」「张三先生」「白鲸项目」），宁缺毋滥。',
       }
     }
     const lines = [`已知对象 ${items.length} 个：`]
     for (const entity of items) {
       const profile = memory.entityProfile(entity.id, { factLimit: 0, turnLimit: 0, ...scope })
-      lines.push(`- ${entity.name}（${labelOfKind(entity.kind)}，聊过 ${profile?.turnCount ?? 0} 轮）`)
+      lines.push(`- ${entity.name}（${labelOfKind(entity.kind, medical)}，聊过 ${profile?.turnCount ?? 0} 轮）`)
     }
-    lines.push('', '看详情：/brain patient <名字>')
+    lines.push('', medical ? '看详情：/brain patient <名字>' : '看详情：/brain entity <名字>')
     return { kind: 'success', text: lines.join('\n') }
   }
   const profile = memory.entityProfile(query, { factLimit: 8, turnLimit: 4, ...scope })
   if (!profile) return { kind: 'error', text: `没有找到对象「${query}」。` }
-  const lines = [`${profile.name}（${labelOfKind(profile.kind)}）· 关联 ${profile.turnCount} 轮`]
+  const lines = [`${profile.name}（${labelOfKind(profile.kind, medical)}）· 关联 ${profile.turnCount} 轮`]
   if (profile.facts.length > 0) {
     lines.push('', '带时间的要点：')
     for (const fact of profile.facts) {
@@ -3241,11 +3272,16 @@ function patientView({ memory, args, sessionId }) {
   return { kind: 'success', text: lines.join('\n') }
 }
 
-/** 实体类型的中文名（命令输出用）。 */
-function labelOfKind(kind) {
+/**
+ * 实体类型的中文名（命令输出用）。
+ *
+ * v3.7.2：`patient` 是医疗域标签，只在医疗启用时渲染；通用入口把旧数据的
+ * `kind='patient'` 显示为「人物」（可读、不贴医疗语义）。
+ */
+function labelOfKind(kind, medical = false) {
   switch (kind) {
     case 'patient':
-      return '患者'
+      return medical ? '患者' : '人物'
     case 'client':
       return '客户'
     case 'project':

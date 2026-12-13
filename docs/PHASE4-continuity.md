@@ -567,11 +567,123 @@ schema、不影响其它领域（§4「医疗扩展作为第三方示例，不�
 ### 13.9 尚未接线（残余）
 
 - `memory.js` 未暴露 `domainRegistry*` 服务方法，Composer 也未按领域加载；
-- 未落库：`extension_data` 仍由调用方自行保存（本轮不新增 `domain_extensions` 表，也不改
-  `continuity_records` 的 `domain_key` 字段——避免与 4.1/4.2 的表契约纠缠）；
-- `continuity.js` 的 `DOMAIN_KEYS` 白名单（6 个，含 `medical`）与 Registry 是两层：
-  前者只是「允许入库的标签」，后者才是「领域结构与校验」；4.3 未把两者联动——
-  `createRecord` 的未知 domain 仍直接降级 `general_event`，不会自动调用
-  `validateExtension`。接线需要单独评审（涉及 `continuity.js` 与 `memory.js`，属下一阶段）；
+- **`extension_data` 已落库**（v3.7.1，见 §14）：表名 `continuity_extension_data`，
+  **懒建**（首次调用扩展 API 时才创建），因此旧库的 `continuity*` 表清单不变；
+  注册表本身仍不建表（纯内存），存储与校验的分工见 §14.1；
+- `createRecord` 的领域标签已与注册表联动（§14.5）：标签有效 = `DOMAIN_KEYS` 白名单
+  或注册表已注册；未知域仍降级 `general_event` 并保留 `raw_domain_key`；
 - 校验契约为**同步**：自定义规则返回 Promise 会被明确报错，不支持异步规则；
-- 无版本迁移器：`schemaVersion` 升级只做拒绝，不做旧 `extension_data` 的数据迁移。
+- 无版本迁移器：`schemaVersion` 升级只接受更高版本、拒绝回退，不做旧 `extension_data`
+  的数据迁移（§14.3 / §14.7）。
+
+---
+
+## 14. 实现映射（Phase 4.3b：`extension_data` 存储，`src/continuity.js`）
+
+本节是**当前代码事实**（v3.7.1）。4.3 的注册表（§13）只做校验、不落库；本节把
+「校验通过的领域扩展」真正存进 `continuity.js`，并把 `createRecord` 的领域标签与注册表联动。
+约束：只改 `src/continuity.js`（+ 测试/文档），不改 `memory.js` / `domain-registry.js` /
+`db.js`，不写 `db.js` 的 `SCHEMA_VERSION`，不新增全局状态。
+
+### 14.1 表：`continuity_extension_data`（懒建）
+
+| 列 | 说明 |
+|---|---|
+| `character_id` | 角色边界，所有读写的第一过滤条件 |
+| `record_id` | 角色内稳定的事项 id；不复制 `continuity_records` 的标题/摘要 |
+| `domain_key` | **调用方原始值**（未知域降级时不改写，可回溯） |
+| `schema_version` | 扩展结构版本，正整数 |
+| `data_json` | 已通过校验器（或明确标记未校验）的扩展数据 JSON |
+| `status` | `valid` / `unvalidated` / `unknown-domain` |
+| `unknown` | `1` 表示该域不在注册表中（受控降级标记） |
+| `created_at` / `updated_at` | ISO 时间戳；升级就地覆盖，不新增行 |
+
+约束与边界：
+
+- `UNIQUE(character_id, record_id)`：每个事项在角色内只有一份扩展快照（幂等的结构保证）；
+  索引 `idx_continuity_extension_domain(character_id, domain_key, updated_at DESC)`；
+- **懒建表**：DDL 不在 store 创建时执行，而在首次调用 `upsertExtension` / `getExtension` /
+  `listExtensions` 时执行一次（`IF NOT EXISTS`）。原因：4.3b 之前创建的库照常工作，
+  且 `continuity*` 表清单不因升级而改变（`phase4-1` 的表结构断言仍成立）；
+  建表失败受控降级为「没有扩展能力」（upsert 返回 `storage-unavailable`，读返回 `null` / `[]`，
+  写 `continuity-extension-schema-failed` 日志），不影响核心 store；
+- 只有领域扩展字段，**不复制核心正文**；`domain_key` 不是权限（§1），读取仍走角色边界。
+
+### 14.2 API
+
+| API | 说明 |
+|---|---|
+| `upsertExtension(recordId, { domainKey?, schemaVersion?, data?, status?, actor?, sourceTurnId? }, { characterId })` | 写入/更新扩展；返回 `{ ok, changed, extension, validatorMissing, reason?, errors? }` |
+| `getExtension(recordId, { characterId })` | 取回；缺失 / 跨角色 / 缺角色 → `null` |
+| `listExtensions({ characterId, recordId?, domainKey?, status?, unknown?, limit? })` | 列表（`updated_at DESC`）；过滤「非空即生效」 |
+
+`validateAndStoreExtension` 是 `upsertExtension` 的等价别名（强调「先 `validateExtension` 再落库」），
+两者指向同一实现，返回值与副作用完全一致。
+
+扩展视图：`{ characterId, recordId, domainKey, schemaVersion, data, status, unknown, dataBroken, createdAt, updatedAt }`。
+`data_json` 解析失败受控降级为 `data: null` + `dataBroken: true`（写日志，不抛错）。
+拒绝路径的 `extension`：版本回退 / 写失败时返回既有行（便于调用方对齐），其余为 `null`。
+
+`createContinuityStore({ db, log, now, domainRegistry })`：`domainRegistry` 是**可选**依赖
+（鸭子类型，需要 `validateExtension` 与/或 `has`）。缺失时 store 照常工作，只是扩展数据
+标记 `unvalidated`、领域标签按 `DOMAIN_KEYS` 白名单判断。
+
+### 14.3 版本语义
+
+| 情形 | 行为 |
+|---|---|
+| 同版本 + 同数据（键序无关的稳定 JSON 比较，含 `domainKey`/`status`/`unknown`） | 幂等：`changed: false`，不写库、不写审计、不推进 `updated_at` |
+| 同版本 + 不同数据 | 就地更新：`changed: true`，`schemaVersion` 不变 |
+| 更高 `schemaVersion` | 接受并覆盖（版本合法性由领域校验器裁决；领域需显式升级定义，见 §13.3 `replace`） |
+| 更低 `schemaVersion` | 拒绝 `stale-schema-version`（`expected` / `received`），不静默回退、不调用校验器 |
+| 非法版本（`0` / 小数 / `'v1'` 等） | 拒绝 `invalid-schema-version` |
+
+回退检查**先于**领域校验执行：低版本即便数据合法也不能覆盖新版本，也不会被
+`schema-version-mismatch` 掩盖真实原因。领域校验器仍是最终裁决：注册表未升级到 v2 时，
+写 v2 会被 `schema-version-mismatch` 拒绝（store 不绕过校验）。
+
+### 14.4 受控降级与审计
+
+- **未知域**：`domainKey` 保留原值、`unknown: true`、`status: 'unknown-domain'`；数据按
+  fallback 域（`general_event`）校验，非法字段仍拒绝；不影响核心记忆；
+- **校验器缺失**：接受写入但 `status` 固定 `unvalidated`（调用方显式 `status` 不能伪装成
+  `valid`），写 `continuity-extension-validator-missing` 日志，返回 `validatorMissing: true`；
+- **非法 data**：`validateExtension` 返回 `ok: false` → 拒绝 `invalid-extension-data` 并原样
+  返回 `errors`（不落库、不覆盖既有数据、不改版本）；校验器抛错 → 拒绝 `validator-error`；
+- **存储层保底**：`data` 无法序列化（循环引用 / BigInt 等）→ 拒绝 `invalid-data`，
+  不依赖校验器；
+- **审计**：首次写 `extension_added`、更新/升级写 `extension_updated`，`ref_type='extension'`，
+  `ref_id='<domainKey>@v<version>'`，只带引用与 `actor` / `source_turn_id`，**不复制扩展正文**；
+  主表 + 时间线 + `continuity_records.updated_at` 在同一事务内；
+- **fail-closed**：缺 `characterId`（`missing-character`）、空 `recordId`（`missing-record`）、
+  记录不存在或属于别的角色（`not-found`）一律不写库，不做单角色回退，也不写时间线。
+
+### 14.5 `createRecord` 的领域标签联动
+
+- 有效标签 = `DOMAIN_KEYS`（6 个，含 `medical`）**或** 注入注册表的 `has(domainKey) === true`；
+- 未知标签仍降级为 `general_event`，`raw_domain_key` 保留原值（4.1 契约不变），
+  写 `continuity-domain-unknown` 日志；
+- 注册表只影响「标签是否保留」，**不参与权限判断**；`has` 抛错时降级为白名单判断并写
+  `continuity-domain-lookup-failed`。
+
+### 14.6 测试
+
+`test/phase4-3.test.mjs`（`node test/phase4-3.test.mjs`）由 12 项扩到 **18 项**，
+新增 13–18：
+
+13. 扩展落库：懒建表、upsert 后按角色读取、`listExtensions` 过滤、审计只带引用；
+14. 角色边界：跨角色 / 无 record / 缺角色一律 fail-closed 且不落库；
+15. 幂等与版本升级：同版本重放不写库、同版本改数据就地更新、更高版本接受、
+    低版本 `stale-schema-version` 拒绝回退；
+16. 非法扩展数据：validator 拒绝、不落库、不覆盖既有数据、不改版本；
+17. 未知域：保留原始 `domain_key`、标记 `unknown`、仍按 fallback 域校验；
+18. validator 缺失降级：接受并标记 `unvalidated`；`createRecord` 领域标签随注册表校验。
+
+### 14.7 残余
+
+- `memory.js` 尚未暴露 `continuity*Extension` 服务方法，Composer 也未按领域加载扩展数据；
+- `memory.reset` 的清理列表尚未包含 `continuity_extension_data`（属 `memory.js` 范围）；
+- 无 `schemaVersion` 迁移器：只接受更高版本，不搬运旧 `data_json`；
+- 懒建表的已知限制：`getExtension` 本身会触发建表（即使没有数据）；多进程并发首建由
+  `IF NOT EXISTS` 兜底，但建表失败只在日志体现；
+- `test/README.md` 的「phase4-3: 12 项」已过期（本轮写入范围不含该文件）。

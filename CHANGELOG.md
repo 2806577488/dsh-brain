@@ -1,5 +1,13 @@
 # 变更记录
 
+## v3.8.0 — 医疗扩展目录迁移 / 扩展数据落库
+
+- Phase 2：`src/cases.js` 实现迁到 `src/extensions/medical/cases.js`，原文件保留 re-export；
+  `/brain patient` 在医疗关闭时返回不可用，改走 `/brain entity`。
+- Phase 4.3：`continuity_extension_data` 表与 upsert/get/list API；schemaVersion/未知域/
+  非法 data/幂等；memory 暴露 continuityExtension* 并注入 domainRegistry。
+- 测试：phase4-3 18 项、phase3-spec 18 项；全量 37 个入口通过。
+
 ## v3.7.1 — Phase 2 残余与 Phase 3 API 补齐
 
 - consolidator 的实体抽取提示词传入 `domains`，医疗关闭时不再走医患提示词。

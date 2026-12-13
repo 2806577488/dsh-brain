@@ -20,6 +20,11 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v3.8.0：医疗扩展目录迁移 / 扩展数据落库
+
+- 医疗实现迁入 `src/extensions/medical/`，`/brain patient` 按域门禁；扩展数据表与 API 接入 memory。
+- 全量 37 个入口通过。
+
 ## v3.7.1：Phase 2 残余与 Phase 3 API 补齐
 
 - 实体抽取提示词按 domains 门禁；新增 cognitiveProfileRebuild / accessGrantRequest / accessGrantValidate。
