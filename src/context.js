@@ -286,7 +286,7 @@ export function buildContextText(input) {
   const boundaryDenied = boundary !== undefined && boundary !== null && isDenied(boundary)
   /** v2.3.5：角色过滤参数（拿不到会话时不按角色过滤，保持旧行为）。 */
   const memoryScopeOptions = {
-    ...(scopedCharacter.length > 0 ? { characterId: scopedCharacter } : {}),
+    ...(typeof sessionId === 'string' && sessionId.length > 0 ? { sessionId } : {}),
     ...(boundary !== undefined && boundary !== null ? { boundary } : {}),
   }
   const stats = {
@@ -2669,7 +2669,7 @@ function memoryView({ memory, context, sessionId = '' }) {
   )
   const episodes =
     viewCharacter.length > 0 && typeof memory.episodes === 'function'
-      ? memory.episodes(12, { characterId: viewCharacter })
+      ? memory.episodes(12, { sessionId })
       : []
   if (episodes.length === 0) {
     lines.push('情节记忆：（空）')

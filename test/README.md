@@ -34,7 +34,7 @@ $node = 'C:\Users\Administrator\.dsh\dsh-runtimes\dsh-next-primary-runtime\depen
 & $node test\phase3-5.test.mjs     # 9 项：v3.3.1 H1/H2 安全回归
 & $node test\phase3-6.test.mjs     # 14 项：v3.3.2 M1–M7 / 部分 L 修复回归
 & $node test\phase2-5.test.mjs     # 10 项：v3.3.3 Phase 2 审查修复回归
-& $node test\review-followup.test.mjs # 18 项：v3.3.4/3.3.5/3.3.6 复核跟进回归
+& $node test\review-followup.test.mjs # 19 项：v3.3.4–3.3.7 复核跟进回归
 & $node test\mood-fix-check.mjs   # 情绪回归探针
 & $node tools\verify-learning.mjs # 召回自学习端到端
 ```

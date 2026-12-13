@@ -63,11 +63,23 @@ import { clamp01, oneLine, shortId } from './store.js'
  *
  * 这两个 Symbol 只在 memory 模块内部使用，不导出、不可序列化；
  * 公共 service API 不再接受调用方直接传 `characterId`，只接受
- * 可信 boundary 或 sessionId。后台/聚合读取用 INTERNAL_ALL，
- * 已由可信路径解析出的角色用 INTERNAL_CHARACTER。
+ * 可信 boundary 或 sessionId。后台/聚合读取用 internalScopeAll()，
+ * 已由可信路径解析出的角色用 internalScope(characterId)。
  */
-const INTERNAL_ALL = Symbol('dsh-brain.internal-all')
-const INTERNAL_CHARACTER = Symbol('dsh-brain.internal-character')
+const INTERNAL_SCOPES = new WeakMap()
+
+/** 仅供 memory 模块内部使用；Proxy/外部对象不在 WeakMap 中。 */
+function internalScopeAll() {
+  const options = {}
+  INTERNAL_SCOPES.set(options, undefined)
+  return options
+}
+
+function internalScope(characterId) {
+  const options = {}
+  INTERNAL_SCOPES.set(options, String(characterId))
+  return options
+}
 
 /** 事实的两侧。 */
 export const FACT_SIDES = Object.freeze(['user', 'self'])
@@ -1134,9 +1146,10 @@ export function createMemoryService({ ctx, config, log, dir }) {
    * 返回 `null` 表示拒绝：调用方必须返回空结果，不得执行不过滤的查询。
    */
   function scopeFromOptions(options = {}) {
-    if (options?.[INTERNAL_ALL] === true) return undefined
-    const forced = options?.[INTERNAL_CHARACTER]
-    if (typeof forced === 'string' && forced.length > 0) return forced
+    // v3.3.7（复核 D1）：内部作用域用 WeakMap 登记，Proxy 无法伪造。
+    if (options !== null && typeof options === 'object' && INTERNAL_SCOPES.has(options)) {
+      return INTERNAL_SCOPES.get(options)
+    }
     if (options.boundary !== undefined && options.boundary !== null) {
       if (!isTrustedBoundary(options.boundary)) return null
       const result = boundaryResult(options.boundary)
@@ -1155,7 +1168,9 @@ export function createMemoryService({ ctx, config, log, dir }) {
       }
       return characterId
     }
-    // 公共 API 不再接受裸 characterId；单角色部署允许 self 回退（旧行为）。
+    // v3.3.7（复核 D9）：裸 characterId 在任何部署都拒绝，不能当身份来源。
+    if (typeof options.characterId === 'string' && options.characterId.length > 0) return null
+    // 单角色部署允许无作用域的 self 回退（旧行为）。
     return identityPolicyNow() === 'self-fallback' ? DEFAULT_CHARACTER_ID : null
   }
 
@@ -2033,7 +2048,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
     // v3.3.6（U1）：只从可信 boundary 或 sessionId 解析；没有作用域不读。
     const currentCharacter = hasScope ? scopeFromOptions(scope) : null
     if (currentCharacter === null) return []
-    const pool = facts(side, { [INTERNAL_CHARACTER]: currentCharacter })
+    const pool = facts(side, internalScope(currentCharacter))
     if (scope?.filterEnabled === false) return selectFacts(pool, query, limit)
     const effectiveScope = hasScope ? { ...scope, characterId: currentCharacter } : undefined
     const visible = pool.filter((fact) => factVisibleInScope(fact, effectiveScope))
@@ -2063,7 +2078,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
     const touched = new Set()
     const rowsFor = (characterId) => {
       if (!rowsByCharacter.has(characterId)) {
-        rowsByCharacter.set(characterId, facts(side, { [INTERNAL_CHARACTER]: characterId }))
+        rowsByCharacter.set(characterId, facts(side, internalScope(characterId)))
       }
       return rowsByCharacter.get(characterId)
     }
@@ -2219,7 +2234,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
         throw new Error('characterId 必须显式提供（多角色部署缺少角色时拒绝写入事实）')
       }
     }
-    const before = new Set(facts(side, { [INTERNAL_CHARACTER]: characterId }).map((fact) => fact.id))
+    const before = new Set(facts(side, internalScope(characterId)).map((fact) => fact.id))
     const result = mergeIntoDb(side, [{ ...input, text }], {
       scopeKind: input?.scopeKind ?? 'character',
       scopeId: input?.scopeId ?? characterId,
@@ -2236,9 +2251,9 @@ export function createMemoryService({ ctx, config, log, dir }) {
       characterId,
       added: result.added,
       merged: result.merged,
-      total: facts(side, { [INTERNAL_CHARACTER]: characterId }).length,
+      total: facts(side, internalScope(characterId)).length,
     })
-    const after = facts(side, { [INTERNAL_CHARACTER]: characterId })
+    const after = facts(side, internalScope(characterId))
     const addedFact = after.find((fact) => !before.has(fact.id))
     const bestMatch = [...after].sort((left, right) => factSimilarity(right.text, text) - factSimilarity(left.text, text))[0]
     return { fact: addedFact ?? bestMatch ?? null, added: result.added, merged: result.merged, evicted: result.evicted }
@@ -2516,7 +2531,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
 
   /** 最近 N 轮原文（人工核查 / 调试用；不截断）。 */
   function recentOriginal(limit = 10) {
-    return recentTurns(limit, { [INTERNAL_ALL]: true })
+    return recentTurns(limit, internalScopeAll())
   }
 
   /**
@@ -3223,8 +3238,8 @@ export function createMemoryService({ ctx, config, log, dir }) {
       mode: config.factExtractMode,
       sessions: [...new Set(list.map((turn) => turn?.sessionId).filter(Boolean))].length,
       characters: [...new Set(list.map((turn) => characterOf(turn?.sessionId)))].length,
-      user: { added: userResult.added, merged: userResult.merged, total: facts('user', { [INTERNAL_ALL]: true }).length },
-      self: { added: selfResult.added, merged: selfResult.merged, total: facts('self', { [INTERNAL_ALL]: true }).length },
+      user: { added: userResult.added, merged: userResult.merged, total: facts('user', internalScopeAll()).length },
+      self: { added: selfResult.added, merged: selfResult.merged, total: facts('self', internalScopeAll()).length },
     })
     return { user: userResult, self: selfResult }
   }
@@ -3236,7 +3251,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
     try {
       const count = Math.min(config.factExtractInterval, Number(handle.prepare('SELECT COUNT(*) AS c FROM memory_turns').get()?.c) || 0)
       if (count <= 0) return
-      const recent = recentTurns(count, { [INTERNAL_ALL]: true }).filter((turn) => !isNoiseTurn(turn) && turn.origin !== 'system')
+      const recent = recentTurns(count, internalScopeAll()).filter((turn) => !isNoiseTurn(turn) && turn.origin !== 'system')
       if (recent.length === 0) return
       // v2.3.1：水位在 await 之前取——LLM 调用期间新到的轮次留到下一轮处理。
       const watermark = maxTurnRowid()
@@ -3280,7 +3295,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
     summarizing = true
     try {
       if (!ctx) return
-      const turns = recentTurns(Math.min(config.summaryThreshold, 60), { [INTERNAL_ALL]: true }).filter(
+      const turns = recentTurns(Math.min(config.summaryThreshold, 60), internalScopeAll()).filter(
         (turn) => !isNoiseTurn(turn) && turn.origin !== 'system',
       )
       // v2.3.1：水位在 await 之前取（原因同 runFactExtraction）。
@@ -3373,10 +3388,10 @@ export function createMemoryService({ ctx, config, log, dir }) {
     const summary = summaries()
     return {
       summaries: summary,
-      facts: { user: facts('user', { [INTERNAL_ALL]: true }), self: facts('self', { [INTERNAL_ALL]: true }) },
+      facts: { user: facts('user', internalScopeAll()), self: facts('self', internalScopeAll()) },
       profile: service.profile(),
       episodes: episodes(20),
-      recentTurns: recentTurns(20, { [INTERNAL_ALL]: true }),
+      recentTurns: recentTurns(20, internalScopeAll()),
       events: events(10),
       learning: learning !== undefined ? learning.stats() : null,
       counts: { ...counts(), collector: service.collectorStats() },

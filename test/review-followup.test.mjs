@@ -301,6 +301,15 @@ try {
     assert.ok(memory.recallOriginals('U1', { limit: 5, sessionId: 's1' }).length > 0)
   })
 
+  check('U1/Proxy：Proxy 不能伪造内部作用域或身份', () => {
+    const proxyAll = new Proxy({}, { get: () => true })
+    assert.deepEqual(memory.facts('user', proxyAll), [])
+    assert.deepEqual(memory.recentTurns(5, proxyAll), [])
+    const proxyCharacter = new Proxy({}, { get: () => 'c-A' })
+    assert.deepEqual(memory.facts('user', proxyCharacter), [])
+    assert.deepEqual(memory.recallOriginals('U1', proxyCharacter), [])
+  })
+
   ctx.disposeAll()
   closeAllDatabases()
   console.log(`\n全部通过：${passed} 项`)

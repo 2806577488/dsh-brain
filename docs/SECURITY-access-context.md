@@ -68,3 +68,28 @@ sessionId → characterForSession()
   全部返回空；
 - 正常 `sessionId` 仍可读同角色数据；
 - 全量 29 个入口通过。
+
+---
+
+## v3.3.7：Proxy 绕过与视图修复
+
+- 内部作用域从 Symbol 属性改为模块内 `WeakMap` 登记（`internalScope` /
+  `internalScopeAll`）；Proxy 无法伪造，外部对象不可能是内部作用域。
+- `/brain memory` 的情节视图改用 `{sessionId}`；`memoryScopeOptions` 改用
+  `sessionId + boundary`，不再传裸 characterId。
+- 裸 `characterId` 在单角色部署也不再回退 self，一律拒绝。
+- 新增 Proxy 回归：`facts` / `recentTurns` / `recallOriginals` 对 Proxy
+  返回空；`review-followup` 19 项。
+
+## 仍未关闭（明确记录）
+
+- **D2 写路径**：`upsertFact` / `rememberEpisode` / `setSummary` /
+  `appendSummary` 仍可接受裸 characterId；跨角色写入需单独收紧。
+- **D3 内部暴露**：`memory.entities()` / `memory.handle()` 仍是受信任内部 API，
+  第三方插件不应使用；`entities.js` 的 `characterIdOf` 仅存在于 store 内部。
+- **D4 摘要读取**：`summaries(characterId)` 仍可指定角色；需改为
+  boundary/session 解析。
+- **D7/D8**：`queryTextFor`/`recentTextsFor` 仍传 session+character；
+  摘要写路径仍以 characterId 为身份。
+- **U2**：`boundaryFor` / `characterForSession` 是信任根，同进程插件威胁模型
+  仍需宿主约束（见上文）。

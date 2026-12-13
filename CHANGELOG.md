@@ -1,5 +1,16 @@
 # 变更记录
 
+## v3.3.7 — Proxy 绕过与视图修复
+
+- 内部作用域从 Symbol 属性改为模块内 `WeakMap` 登记；Proxy 无法伪造。
+- `/brain memory` 情节视图改 `{sessionId}`；`memoryScopeOptions` 改
+  `sessionId + boundary`。
+- 单角色部署也不再接受裸 `characterId`（一律拒绝）。
+- 测试：`review-followup` 19 项；全量入口 29，全部通过。
+- 未关闭：写路径 characterId、`entities()`/`handle()`、`summaries()`、U2 信任根。
+
+## v3.3.6 — 统一访问上下文（U1/U2 架构修复）
+
 ## v3.3.6 — 统一访问上下文（U1/U2 架构修复）
 
 - `scopeFromOptions` 只接受可信 boundary / sessionId / 单角色 self 回退；
