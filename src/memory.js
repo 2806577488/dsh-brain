@@ -5192,7 +5192,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
       // v3.8.3（S1 残余）：consolidator 的 summary episode 与结构化 episodes 是两套 id。
       // 本批有轮次但没有结构化 episode 时，按首轮来源幂等创建一个，观察才能真实挂接。
       let batchEpisodeId = structuredEpisodeId(input.episodeId, characterId)
-      if (batchEpisodeId === null && turns.length > 0) {
+      if (!batchEpisodeId && turns.length > 0) {
         const first = turns[0]
         const last = turns[turns.length - 1]
         const sourceTurnId =

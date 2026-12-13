@@ -132,7 +132,7 @@ try {
     assert.ok(ok !== null && ok.entityId === own.id)
   })
 
-  check('S1：cognitiveIngest 收到 memory_episodes id 时仍创建观察（只跳过 Episode 关联）', () => {
+  check('S1：cognitiveIngest 收到 memory_episodes id 时映射到结构化 Episode 并保留观察', () => {
     // consolidator 传的是对话摘要表的 id（ep-…），不是结构化 episodes 的 id。
     const result = memory.cognitiveIngest(
       {
@@ -144,7 +144,12 @@ try {
     assert.ok(result.observations >= 1, JSON.stringify(result))
     const rows = memory.observationList({ sessionId: 's-A' }).filter((item) => item.content.includes('新的需求'))
     assert.ok(rows.length >= 1, '观察被整批丢弃')
-    assert.equal(rows[0].episodeId, null, '非结构化 episode id 不应挂到观察上')
+    assert.notEqual(rows[0].episodeId, 'ep-memory-summary-1', '不能把 summary id 当结构化 id')
+    assert.ok(rows[0].episodeId !== null && rows[0].episodeId !== undefined, '观察应挂到映射出的结构化 Episode')
+    assert.ok(
+      memory.episodeList({ sessionId: 's-A' }).some((item) => item.id === rows[0].episodeId),
+      '映射的 Episode 必须真实存在',
+    )
   })
 
   // ── 4. 人格证据门槛（R-E2） ─────────────────────────────────────────────

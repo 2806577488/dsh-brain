@@ -305,6 +305,17 @@ try {
     assert.equal(bad.ok, false)
   })
 
+  check('S1：consolidator summary episode 映射到结构化 Episode，观察不丢关联', () => {
+    const turn = { sessionId: 's1', seq: 9002, user: 'S1 关联测试：最近在复查项目', at: '2026-04-02T00:00:00.000Z' }
+    memory.cognitiveIngest({ turns: [turn], episodeId: 'ep-summary-only' }, { sessionId: 's1' })
+    const observation = memory
+      .observationList({ sessionId: 's1' })
+      .find((item) => item.content.includes('S1 关联测试'))
+    assert.ok(observation !== undefined)
+    assert.ok(observation.episodeId !== null && observation.episodeId !== undefined)
+    assert.ok(memory.episodeList({ sessionId: 's1' }).some((item) => item.id === observation.episodeId))
+  })
+
   check('P3-07：认知段预算按优先级装箱，先丢 PUBLIC/SHARED/长期，保留观察与档案', () => {
     const composed = {
       profile: { summary: '认知档案'.repeat(40) },

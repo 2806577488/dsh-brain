@@ -20,6 +20,11 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v3.8.6：S1 Episode 关联真正生效
+
+- consolidator 的 summary episode 映射到结构化 Episode，观察不再丢失关联；
+- 全量 38 个入口通过。
+
 ## v3.8.5：S7/S8 收口
 
 - 去重注释修正；扩展迁移器无 registry 时 fail-closed。全量 38 个入口通过。

@@ -1,5 +1,11 @@
 # 变更记录
 
+## v3.8.6 — S1 Episode 关联真正生效
+
+- `cognitiveIngest` 对 consolidator 的 summary episode 按首轮来源幂等创建/复用
+  结构化 Episode，观察挂接真实 Episode；不再静默跳过关联。
+- 更新 S1 回归断言；全量 38 个入口通过。
+
 ## v3.8.5 — S7/S8 收口
 
 - 旧库去重注释改为按 MIN(rowid) 保留；continuity 扩展迁移器无 registry 时
