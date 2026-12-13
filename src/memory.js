@@ -46,6 +46,7 @@ import { evaluateGuardrail as evaluateGuardrailPure, renderCompetenceLine, rende
 import { createCharacterStore } from './character.js'
 import { createEntityStore } from './entities.js'
 import { createEpisodeStore } from './episodes.js'
+import { createCaseStore } from './cases.js'
 import { rankEntityResolution } from './resolver.js'
 import { createLearningStore } from './learning.js'
 import { completeText, resolveRoute } from './llm.js'
@@ -722,6 +723,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
   let characters
   let entities
   let episodeRegistry
+  let caseRegistry
   let closed = false
   let loaded = false
   let extracting = false
@@ -933,6 +935,15 @@ export function createMemoryService({ ctx, config, log, dir }) {
       episodeRegistry = createEpisodeStore({ db: handle.db, log })
     }
     return episodeRegistry
+  }
+
+  /** Phase 2.4：病例/就诊仓库（懒创建，共用同一连接）。 */
+  function caseStore() {
+    if (handle === undefined) return null
+    if (caseRegistry === null || caseRegistry === undefined) {
+      caseRegistry = createCaseStore({ db: handle.db, log })
+    }
+    return caseRegistry
   }
 
   /** 把无法归属的数据放进隔离区（绝不抛；失败只记日志）。 */
@@ -3240,6 +3251,10 @@ export function createMemoryService({ ctx, config, log, dir }) {
       handle.db.exec('DELETE FROM episodes')
       handle.db.exec('DELETE FROM episode_entities')
       handle.db.exec('DELETE FROM episode_events')
+      // v2.9.0：病例 / 就诊 / 病例要点同属记忆域。
+      handle.db.exec('DELETE FROM cases')
+      handle.db.exec('DELETE FROM encounters')
+      handle.db.exec('DELETE FROM case_notes')
       handle.db.exec('DELETE FROM characters')
       handle.db.exec('DELETE FROM character_versions')
       handle.db.exec('DELETE FROM memory_archives')
@@ -3268,6 +3283,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
     // 实体/角色服务是懒创建的：清表后丢掉缓存实例，下次读会重新建。
     entities = null
     episodeRegistry = null
+    caseRegistry = null
     characters = null
     // v2.3.4：置信度计数随事实一起删了；待反馈的注入列表也一并清空。
     lastInjectedBySession.clear()
@@ -3294,6 +3310,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
       characters = null
       entities = null
       episodeRegistry = null
+      caseRegistry = null
       if (handle !== undefined) {
         try {
           if (markdownDirty) writeMarkdown(true)
@@ -3726,6 +3743,78 @@ export function createMemoryService({ ctx, config, log, dir }) {
         participants,
       })
       return { resolution, episode }
+    },
+    /**
+     * v2.9.0（Phase 2.4）：Patient / Case / Encounter 分离。
+     * 全部方法先经 Boundary 解析角色；拒绝时返回 null / [] / {ok:false}。
+     */
+    caseCreate(input = {}, options = {}) {
+      const store = caseStore()
+      if (!store) return null
+      const characterId = entityCharacterOf(options)
+      return characterId === null ? null : store.create({ ...input, characterId })
+    },
+    caseGet(id, options = {}) {
+      const store = caseStore()
+      if (!store) return null
+      const characterId = entityCharacterOf(options)
+      return characterId === null ? null : store.get(id, { characterId })
+    },
+    caseList(options = {}) {
+      const store = caseStore()
+      if (!store) return []
+      const characterId = entityCharacterOf(options)
+      return characterId === null ? [] : store.list({ ...options, characterId })
+    },
+    caseForPatient(patientEntityId, options = {}) {
+      const store = caseStore()
+      if (!store) return []
+      const characterId = entityCharacterOf(options)
+      return characterId === null ? [] : store.patientCases(patientEntityId, { ...options, characterId })
+    },
+    caseSetStatus(id, status, options = {}) {
+      const store = caseStore()
+      if (!store) return { ok: false, reason: 'unavailable' }
+      const characterId = entityCharacterOf(options)
+      if (characterId === null) return { ok: false, reason: 'denied' }
+      return store.setStatus(id, status, { ...options, characterId })
+    },
+    caseResolve(input = {}, options = {}) {
+      const store = caseStore()
+      if (!store) return { status: 'unavailable', reason: 'no-store' }
+      const characterId = entityCharacterOf(options)
+      if (characterId === null) return { status: 'denied', reason: 'boundary-denied' }
+      return store.resolveForPatient({ ...input, characterId })
+    },
+    encounterCreate(input = {}, options = {}) {
+      const store = caseStore()
+      if (!store) return null
+      const characterId = entityCharacterOf(options)
+      return characterId === null ? null : store.createEncounter({ ...input, characterId })
+    },
+    encounterList(caseId, options = {}) {
+      const store = caseStore()
+      if (!store) return []
+      const characterId = entityCharacterOf(options)
+      return characterId === null ? [] : store.encounters(caseId, { ...options, characterId })
+    },
+    caseAddNote(input = {}, options = {}) {
+      const store = caseStore()
+      if (!store) return null
+      const characterId = entityCharacterOf(options)
+      return characterId === null ? null : store.addNote({ ...input, characterId })
+    },
+    caseNotes(caseId, options = {}) {
+      const store = caseStore()
+      if (!store) return []
+      const characterId = entityCharacterOf(options)
+      return characterId === null ? [] : store.notes(caseId, { ...options, characterId })
+    },
+    caseTimeline(caseId, options = {}) {
+      const store = caseStore()
+      if (!store) return null
+      const characterId = entityCharacterOf(options)
+      return characterId === null ? null : store.timeline(caseId, { characterId })
     },
     /**
      * v2.3.0 表意识槽位 + 激活扩散：本轮在说谁。

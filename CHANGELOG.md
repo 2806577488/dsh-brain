@@ -1,5 +1,23 @@
 # 变更记录
 
+## v2.9.0 — Phase 2.4：Patient / Case / Encounter 分离（schema 14 增量）
+
+> 设计见 `docs/DESIGN-phase2-case.md`，迁移见 `docs/MIGRATION-phase2-4.md`。
+> Phase 2 的四个子阶段到此完成；Phase 3（跨角色授权）另行设计。
+
+- 新增 `cases`：患者实体 + 病例标题/状态/线索/来源 Episode；同一患者可多段病例。
+- 新增 `encounters`：病例下的一次就诊/复诊，`UNIQUE(character_id, source_turn_id)`
+  保证重放幂等。
+- 新增 `case_notes`：症状/诊断/药物/检查/观察，区分 user_said / inferred / verified，
+  保留发生时间与来源消息。
+- 病例生命周期：candidate → open → closed → archived；非法迁移拒绝。
+- 冲突保护：显式换患者不复用；症状与药物完全不重叠 → 新建候选；多开放病例 →
+  ambiguous；不同患者不合并。
+- memory API：caseCreate/Get/List/ForPatient/SetStatus/Resolve、
+  encounterCreate/List、caseAddNote/Notes/Timeline，全部经 Boundary。
+- 兼容：`entities(kind='case')` 匿名病例与 Phase 2.2 `episodes` 均不改变。
+- 测试：`test/phase2-4.test.mjs` 13 项；全量入口 20 → 21，全部通过。
+
 ## v2.8.0 — Phase 2.3：自动实体解析与指代消歧（无 schema 变更）
 
 > 设计见 `docs/DESIGN-phase2-resolver.md`。只做 2.3；病例/患者分离仍属 2.4。

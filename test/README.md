@@ -26,11 +26,21 @@ $node = 'C:\Users\Administrator\.dsh\dsh-runtimes\dsh-next-primary-runtime\depen
 & $node test\phase2-1.test.mjs     # 10 项：v2.6.0 Phase 2.1 实体/别名/角色认知
 & $node test\phase2-2.test.mjs     # 10 项：v2.7.0 Phase 2.2 结构化 Episode
 & $node test\phase2-3.test.mjs     # 11 项：v2.8.0 Phase 2.3 自动解析/指代
+& $node test\phase2-4.test.mjs     # 13 项：v2.9.0 Phase 2.4 患者/病例/就诊
 & $node test\mood-fix-check.mjs   # 情绪回归探针
 & $node tools\verify-learning.mjs # 召回自学习端到端
 ```
 
 全部跑完都是退出码 0（`e2e.mjs` 在 v2.3.1 修好了收尾的 EPERM）。
+
+## v2.9.0 回归（`test/phase2-4.test.mjs`；schema 14 增量）
+
+- **病例模型**：患者实体 + 多段病例；病例生命周期与非法迁移拒绝；
+  同一患者多病例、不同患者互不混淆。
+- **就诊/时间线**：`source_turn_id` 幂等；要点类型/来源/发生时间；时间线按时间排序。
+- **冲突保护**：显式换患者新建；症状重叠复用；症状/药物完全不重叠新建候选；
+  多开放病例 ambiguous。
+- **隔离**：B 不能读 A 的病例/就诊/要点；未绑定拒绝；越权患者被拒绝。
 
 ## v2.8.0 回归（`test/phase2-3.test.mjs`；无 schema 变更）
 

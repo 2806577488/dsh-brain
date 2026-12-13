@@ -408,6 +408,51 @@ const SCHEMA_SQL = [
      source_turn_id TEXT,
      at TEXT NOT NULL
    )`,
+  // v2.9.0（Phase 2.4）：Patient / Case / Encounter 分离。
+  // Patient 仍然是 `entities(kind='patient')`；这里只存"病例"和"一次就诊"，
+  // 不把 Episode 当患者，也不把不同患者的病例合并。
+  `CREATE TABLE IF NOT EXISTS cases (
+     id TEXT PRIMARY KEY,
+     character_id TEXT NOT NULL,
+     patient_entity_id TEXT NOT NULL,
+     title TEXT NOT NULL DEFAULT '',
+     status TEXT NOT NULL DEFAULT 'candidate',
+     hints TEXT NOT NULL DEFAULT '{}',
+     source_episode_id TEXT,
+     confidence REAL NOT NULL DEFAULT 0.5,
+     opened_at TEXT,
+     closed_at TEXT,
+     created_at TEXT NOT NULL,
+     updated_at TEXT NOT NULL
+   )`,
+  `CREATE TABLE IF NOT EXISTS encounters (
+     id TEXT PRIMARY KEY,
+     character_id TEXT NOT NULL,
+     case_id TEXT NOT NULL,
+     occurred_at TEXT NOT NULL,
+     summary TEXT NOT NULL DEFAULT '',
+     status TEXT NOT NULL DEFAULT 'completed',
+     source_session_id TEXT,
+     source_turn_id TEXT,
+     confidence REAL NOT NULL DEFAULT 0.5,
+     created_at TEXT NOT NULL,
+     updated_at TEXT NOT NULL,
+     UNIQUE(character_id, source_turn_id)
+   )`,
+  // 病例要点：症状/诊断/药物/检查/观察；source_type 区分用户陈述、推断、已核实。
+  `CREATE TABLE IF NOT EXISTS case_notes (
+     id TEXT PRIMARY KEY,
+     character_id TEXT NOT NULL,
+     case_id TEXT NOT NULL,
+     encounter_id TEXT,
+     kind TEXT NOT NULL,
+     text TEXT NOT NULL,
+     source_type TEXT NOT NULL DEFAULT 'user_said',
+     occurred_at TEXT,
+     source_turn_id TEXT,
+     confidence REAL NOT NULL DEFAULT 0.5,
+     created_at TEXT NOT NULL
+   )`,
   // v2.3.0：表意识槽位（"眼下在说谁"）。
   //
   // 会话是线性的，用户下一句常说「他今天怎么样」「那个患者呢」——没有名字。
@@ -525,6 +570,10 @@ const INDEX_SQL = [
   'CREATE INDEX IF NOT EXISTS idx_episodes_character_type ON episodes(character_id, episode_type, started_at DESC)',
   'CREATE INDEX IF NOT EXISTS idx_episode_entities_entity ON episode_entities(entity_id, character_id)',
   'CREATE INDEX IF NOT EXISTS idx_episode_events_episode ON episode_events(episode_id, at DESC)',
+  // v2.9.0（Phase 2.4）：病例按角色+患者、就诊/要点按角色+病例+时间。
+  'CREATE INDEX IF NOT EXISTS idx_cases_patient ON cases(character_id, patient_entity_id, status)',
+  'CREATE INDEX IF NOT EXISTS idx_encounters_case ON encounters(character_id, case_id, occurred_at)',
+  'CREATE INDEX IF NOT EXISTS idx_case_notes_case ON case_notes(character_id, case_id, occurred_at)',
   // v2.3.6（P0.6）：护栏日志按时间/会话回放。
   'CREATE INDEX IF NOT EXISTS idx_guardrail_log_at ON guardrail_log(at DESC)',
   'CREATE INDEX IF NOT EXISTS idx_guardrail_log_session ON guardrail_log(session_id, at DESC)',

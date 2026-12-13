@@ -15,6 +15,20 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v2.9.0：Phase 2.4 Patient / Case / Encounter 分离（schema 14 增量）
+
+> 设计：[docs/DESIGN-phase2-case.md](docs/DESIGN-phase2-case.md)；
+> 迁移：[docs/MIGRATION-phase2-4.md](docs/MIGRATION-phase2-4.md)。
+
+- **患者仍是实体**（`entities(kind='patient')`），不新建 Patient 表；
+  新增 `cases`（病例）、`encounters`（就诊）、`case_notes`（症状/诊断/药物/检查）。
+- **病例时间线**：就诊与要点按发生时间排序；要点区分用户陈述 / 推断 / 已核实。
+- **冲突保护**：显式换患者不复用；症状/药物完全不重叠时新建候选病例；
+  多开放病例返回 ambiguous；不同患者的病情不合并。
+- **边界**：所有病例/就诊/要点查询按角色隔离；B 不能读 A 的病例时间线。
+- **兼容**：旧 `entities(kind='case')` 匿名病例保持原逻辑，不自动转换。
+- **测试**：`test/phase2-4.test.mjs`（13 项）；全量入口增至 21 个。
+
 ## v2.8.0：Phase 2.3 自动实体解析与指代消歧（无 schema 变更）
 
 > 设计：[docs/DESIGN-phase2-resolver.md](docs/DESIGN-phase2-resolver.md)。

@@ -1,8 +1,8 @@
 # Phase 2 交付证据
 
-**当前阶段：** 2.1（实体/别名/角色认知）+ 2.2（结构化 Episode）+ 2.3（自动解析/指代）
-**代码版本：** v2.8.0（2.3 无 schema 变更）
-**设计：** [DESIGN-phase2-entity.md](DESIGN-phase2-entity.md) / [DESIGN-phase2-episode.md](DESIGN-phase2-episode.md) / [DESIGN-phase2-resolver.md](DESIGN-phase2-resolver.md)
+**当前阶段：** Phase 2 完成（2.1 实体 / 2.2 Episode / 2.3 解析 / 2.4 患者-病例-就诊）
+**代码版本：** v2.9.0（schema 14 增量）
+**设计：** [DESIGN-phase2-entity.md](DESIGN-phase2-entity.md) / [DESIGN-phase2-episode.md](DESIGN-phase2-episode.md) / [DESIGN-phase2-resolver.md](DESIGN-phase2-resolver.md) / [DESIGN-phase2-case.md](DESIGN-phase2-case.md)
 **迁移：** [MIGRATION-phase2-1.md](MIGRATION-phase2-1.md) / [MIGRATION-phase2-2.md](MIGRATION-phase2-2.md)
 
 ---
@@ -53,9 +53,24 @@
 
 ---
 
+## 2.6 Phase 2.4 交付（v2.9.0）
+
+| 要求 | 实现 |
+|---|---|
+| 患者/病例/就诊分离 | 患者仍是 `entities(kind='patient')`；新增 `cases` / `encounters` / `case_notes` |
+| 病例时间线 | 就诊与要点按 `occurred_at` 排序；要点保留 user_said/inferred/verified |
+| 生命周期 | candidate → open → closed → archived；非法迁移拒绝 |
+| 冲突保护 | 显式换患者新建；症状/药物完全不重叠新建候选；多开放病例 ambiguous |
+| 边界 | 病例/就诊/要点全部按角色隔离；越权患者/错误病例拒绝 |
+| 兼容 | 旧匿名 `entities(kind='case')` 与 2.2 `episodes` 不变 |
+
+测试：`test/phase2-4.test.mjs` 13 项；输出 [evidence/phase2-4.txt](evidence/phase2-4.txt)。
+
+---
+
 ## 3. 全量测试
 
-20 个入口串行执行：
+21 个入口串行执行：
 
 ```text
 PASS test\access-auto.test.mjs
@@ -74,14 +89,15 @@ PASS test\phase1.test.mjs
 PASS test\phase2-1.test.mjs
 PASS test\phase2-2.test.mjs
 PASS test\phase2-3.test.mjs
+PASS test\phase2-4.test.mjs
 PASS test\role.test.mjs
 PASS test\scope.test.mjs
 PASS test\smoke.mjs
 PASS test\e2e.mjs
-TOTAL=20 FAIL=0
+TOTAL=21 FAIL=0
 ```
 
-完整列表：[evidence/full-suite-phase2-3.txt](evidence/full-suite-phase2-3.txt)。
+完整列表：[evidence/full-suite-phase2-4.txt](evidence/full-suite-phase2-4.txt)。
 
 ---
 
@@ -115,6 +131,17 @@ reopen_status=captured
 
 2.3 只新增 `src/resolver.js` 与 memory API，不建表、不迁移；旧库直接可用。
 
+### 2.4：旧 v2.8.0 库打开后增量建表
+
+```text
+tables=["case_notes","cases","encounters"]
+case=true
+encounters=1
+notes=1
+reopen_cases=1
+reopen_timeline_encounters=1
+```
+
 ---
 
 ## 5. 失败与降级策略
@@ -130,8 +157,10 @@ reopen_status=captured
 
 ---
 
-## 6. 尚未承诺的范围
+## 6. 尚未承诺的范围与下一步
 
-- 2.4：Patient / Case / Encounter 分离、病例时间线与冲突保护；
 - Phase 3：跨角色授权共享；
 - 旧版本回滚不保证实体/Episode 隔离（文档已注明）。
+
+Phase 2 的 2.1–2.4 已全部交付；下一阶段是 Phase 3（跨角色授权/共享），
+另行设计，不在本次范围内。

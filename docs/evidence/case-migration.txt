@@ -1,0 +1,6 @@
+﻿tables=["case_notes","cases","encounters"]
+case=true
+encounters=1
+notes=1
+reopen_cases=1
+reopen_timeline_encounters=1
