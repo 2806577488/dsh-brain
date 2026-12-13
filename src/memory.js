@@ -81,6 +81,16 @@ function internalScope(characterId) {
   return options
 }
 
+/** v3.3.9（复核 L3）：无 id/seq 的轮次用内容指纹做幂等键。 */
+function fingerprintOf(value) {
+  const text = String(value ?? '')
+  let hash = 5381
+  for (let index = 0; index < text.length; index += 1) {
+    hash = ((hash << 5) + hash + text.charCodeAt(index)) | 0
+  }
+  return (hash >>> 0).toString(36)
+}
+
 /** 事实的两侧。 */
 export const FACT_SIDES = Object.freeze(['user', 'self'])
 
@@ -3419,6 +3429,9 @@ export function createMemoryService({ ctx, config, log, dir }) {
       handle.db.exec('DELETE FROM persona_changes')
       handle.db.exec('DELETE FROM relationships')
       handle.db.exec('DELETE FROM relationship_history')
+      // v3.3.9（复核 C17）：人格基线与特征一并清空，避免只删 meta 留下不一致状态。
+      handle.db.exec('DELETE FROM persona_traits')
+      handle.db.exec('DELETE FROM persona_baseline')
       handle.db.exec('DELETE FROM persona_baseline_meta')
       // v3.2.0（Phase 3.3）：跨角色授权与共享知识也属于记忆域。
       handle.db.exec('DELETE FROM memory_access_grants')
@@ -3930,7 +3943,9 @@ export function createMemoryService({ ctx, config, log, dir }) {
           ? source.id
           : typeof source.seq === 'number' && Number.isFinite(source.seq) && sessionId.length > 0
             ? `turn-${sessionId}-${source.seq}`
-            : undefined
+            : sessionId.length > 0
+              ? `turn-${sessionId}-${fingerprintOf(`${source.at ?? ''}|${source.user ?? ''}`)}`
+              : undefined
       const episode = registry.create({
         characterId,
         type: 'conversation',
@@ -4259,7 +4274,11 @@ export function createMemoryService({ ctx, config, log, dir }) {
       const store = sharingStore()
       if (!store) return []
       const characterId = entityCharacterOf(options)
-      return characterId === null ? [] : store.listForCharacter(characterId, { limit: options.limit })
+      if (characterId === null) return []
+      // v3.3.9（复核 C13）：接收者列表不暴露 owner 的 metadata。
+      return store.listForCharacter(characterId, { limit: options.limit }).map((grant) =>
+        grant.ownerCharacterId === characterId ? grant : { ...grant, metadata: {} },
+      )
     },
     accessGrantActivate(grantId, options = {}) {
       const store = sharingStore()

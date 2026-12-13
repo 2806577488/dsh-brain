@@ -100,3 +100,26 @@ sessionId → characterForSession()
   为参数，仅限 memory 内部调用，不在 service 暴露。
 - **U2**：`boundaryFor` / `characterForSession` 是信任根，同进程插件威胁模型
   仍需宿主约束（见上文）。
+
+---
+
+## v3.3.9：Phase 2/3 审查可修项收口
+
+| 项 | 修复 |
+|---|---|
+| C1 `upsert` 用别名静默合并 | `upsert` 改用 `findByCanonicalName`，只按规范名合并；别名歧义不再被静默选中 |
+| L3 无 id/seq 不幂等 | `resolveTurnAndRecord` 用内容指纹生成 `source_turn_id` |
+| L4 `upgradeCaseToEntity` 无事务 | 多表迁移包 `BEGIN IMMEDIATE`，嵌套时加入外层事务 |
+| L6 事件排序 | `episode_events` 改 `at, rowid` 排序 |
+| C13 recipient metadata | `accessGrantList` 对非 owner 的 grant 清空 metadata |
+| C17 reset 人格不一致 | reset 同时清 `persona_traits` / `persona_baseline` / meta |
+| D7 多余信任参数 | `queryTextFor`/`recentTextsFor` 调 `recentTurns` 只传 sessionId |
+
+测试：`review-followup` 24 项；全量 29 个入口通过。
+
+## 仍作为设计边界保留（非未修 bug）
+
+- `memory.entities()` / `memory.handle()`：受信任内部 API，第三方插件不应使用。
+- `boundaryFor(sessionId)` / `characterForSession`：sessionId 即能力，宿主负责签发。
+- 业务唯一约束（C14）：需先做存量去重迁移，未在本轮加。
+- `ensureColumn` 极端失败（C15）：初始化会 fail-closed 为 degraded，属于既定降级路径。

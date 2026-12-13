@@ -649,6 +649,28 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
   }
 
   /** 建或取一个实体（按归一化名字；v2.3.5 起按角色隔离）。 */
+  /**
+   * v3.3.9（复核 C1）：upsert 只按**规范名**合并，不按别名猜。
+   * 同一别名对应多个实体时，调用方必须显式消歧，不能静默选第一个。
+   */
+  function findByCanonicalName(name, options = {}) {
+    const characterId = characterIdOf(options)
+    const target = normalizeEntityName(name)
+    if (target.length === 0) return null
+    const exact = resolveUsable(
+      rowToEntity(selectByName.get(String(name ?? '').trim(), characterId)),
+      characterId,
+    )
+    if (exact) return exact
+    for (const row of selectAllRows.all(characterId)) {
+      const entity = rowToEntity(row)
+      if (!entity || normalizeEntityName(entity.name) !== target) continue
+      const usable = resolveUsable(entity, characterId)
+      if (usable) return usable
+    }
+    return null
+  }
+
   /** 某实体的结构化别名（v2.6.0；限本角色，跨角色返回空）。 */
   function aliases(entityId, options = {}) {
     const scoped = characterIdOf(options)
@@ -790,7 +812,7 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
     const scoped = characterIdOf({ characterId })
     const cleanName = String(name ?? '').trim()
     if (cleanName.length === 0 || cleanName.length > MAX_NAME_CHARS) return null
-    const existing = findByName(cleanName, { characterId: scoped })
+    const existing = findByCanonicalName(cleanName, { characterId: scoped })
     if (existing) {
       if (existing.kind !== kind && kind !== 'person') {
         db.prepare('UPDATE entities SET kind = ? WHERE id = ?').run(kind, existing.id)
@@ -998,15 +1020,37 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
     const caseEntity = get(caseId, { characterId: scoped })
     if (!caseEntity || caseEntity.kind !== 'case') return 0
     if (!get(entityId, { characterId: scoped })) return 0
-    const movedTurns = Number(updateTurnsEntity.run(entityId, caseId).changes) || 0
-    deleteTurnsOf.run(caseId)
-    const movedFacts = Number(updateFactsEntity.run(entityId, caseId).changes) || 0
-    deleteFactsOf.run(caseId)
-    dedupeFactsOf.run(entityId, entityId)
-    deleteEntityById.run(caseId)
-    touch.run(now(), entityId)
-    // 知道了名字：焦点改指具名对象（旧病例不再是「当前对象」）。
-    if (caseEntity.sessionId) rememberFocus(caseEntity.sessionId, [entityId])
+    // v3.3.9（复核 L4）：多表迁移必须原子。
+    let ownsTx = false
+    try {
+      db.exec('BEGIN IMMEDIATE')
+      ownsTx = true
+    } catch (error) {
+      if (!/within a transaction/i.test(String(error?.message ?? ''))) throw error
+    }
+    let movedTurns = 0
+    let movedFacts = 0
+    try {
+      movedTurns = Number(updateTurnsEntity.run(entityId, caseId).changes) || 0
+      deleteTurnsOf.run(caseId)
+      movedFacts = Number(updateFactsEntity.run(entityId, caseId).changes) || 0
+      deleteFactsOf.run(caseId)
+      dedupeFactsOf.run(entityId, entityId)
+      deleteEntityById.run(caseId)
+      touch.run(now(), entityId)
+      // 知道了名字：焦点改指具名对象（旧病例不再是「当前对象」）。
+      if (caseEntity.sessionId) rememberFocus(caseEntity.sessionId, [entityId])
+      if (ownsTx) db.exec('COMMIT')
+    } catch (error) {
+      if (ownsTx) {
+        try {
+          db.exec('ROLLBACK')
+        } catch {
+          /* ignore */
+        }
+      }
+      throw error
+    }
     log?.('case-upgraded', { caseId, entityId, turns: movedTurns, facts: movedFacts })
     return movedTurns + movedFacts
   }

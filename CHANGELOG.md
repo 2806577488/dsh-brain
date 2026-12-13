@@ -1,5 +1,18 @@
 # 变更记录
 
+## v3.3.9 — Phase 2/3 审查可修项收口
+
+- C1：`upsert` 改用 `findByCanonicalName`，不再按别名静默合并多实体。
+- L3：无 id/seq 的轮次用内容指纹做 `source_turn_id` 幂等键。
+- L4：`upgradeCaseToEntity` 多表迁移事务化（嵌套安全）。
+- L6：`episode_events` 按 `at, rowid` 排序。
+- C13：`accessGrantList` 对接收者清空 owner metadata。
+- C17：reset 同时清空 persona traits/baseline/meta。
+- D7：context 的 recentTurns 只传 sessionId。
+- 测试：`review-followup` 24 项；全量入口 29，全部通过。
+- 设计边界（非未修 bug）：entities()/handle() 内部 API、sessionId 信任根、
+  业务唯一约束迁移、ensureColumn 极端降级。
+
 ## v3.3.8 — 写路径与摘要读取收口
 
 - `upsertFact` / `rememberEpisode` / `appendSummary` / `setSummary` 统一用

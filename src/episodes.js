@@ -66,7 +66,9 @@ export function createEpisodeStore({ db, log, now = () => new Date().toISOString
     `INSERT INTO episode_events(id, episode_id, character_id, from_status, to_status, reason, source_turn_id, at)
      VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
   )
-  const selectEvents = db.prepare('SELECT * FROM episode_events WHERE episode_id = ? AND character_id = ? ORDER BY at ASC, id ASC')
+  const selectEvents = db.prepare(
+    'SELECT * FROM episode_events WHERE episode_id = ? AND character_id = ? ORDER BY at ASC, rowid ASC',
+  )
   const insertParticipant = db.prepare(
     `INSERT OR IGNORE INTO episode_entities(
        episode_id, entity_id, character_id, participant_role, confidence, source, created_at)

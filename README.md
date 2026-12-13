@@ -15,6 +15,16 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v3.3.9：Phase 2/3 审查可修项收口
+
+- upsert 只按规范名合并（C1）；无 id/seq 轮次用内容指纹幂等（L3）；
+  `upgradeCaseToEntity` 事务化（L4）；事件按 rowid 排序（L6）。
+- 接收者列表不再暴露 owner metadata（C13）；reset 一并清人格基线与特征（C17）；
+  `queryTextFor`/`recentTextsFor` 去掉多余 characterId 参数（D7）。
+- 测试：`review-followup` 24 项；全量 29 个入口通过。
+- 设计边界保留：`entities()`/`handle()` 内部 API、sessionId 信任根、
+  业务唯一约束迁移、ensureColumn 极端降级。
+
 ## v3.3.8：写路径与摘要读取收口
 
 - `upsertFact` / `rememberEpisode` / `appendSummary` / `setSummary` 只接受

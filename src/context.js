@@ -1419,7 +1419,7 @@ export function createContextService({ ctx, config, log }) {
     // v2.5.0：只读本会话的轮次，绝不回退到"最近一条用户消息"。
     const latest =
       memory && typeof memory.recentTurns === 'function'
-        ? memory.recentTurns(1, { sessionId: sid, characterId: cid })[0]
+        ? memory.recentTurns(1, { sessionId: sid })[0]
         : undefined
     return typeof latest?.user === 'string' ? latest.user : ''
   }
@@ -1437,7 +1437,7 @@ export function createContextService({ ctx, config, log }) {
     }
     if (memory && typeof memory.recentTurns === 'function') {
       return memory
-        .recentTurns(topicTurns + 1, { sessionId: sid, characterId: cid })
+        .recentTurns(topicTurns + 1, { sessionId: sid })
         .map((turn) => turn.user)
         .filter((text) => typeof text === 'string' && text.length > 0 && text !== currentText)
         .slice(-topicTurns)

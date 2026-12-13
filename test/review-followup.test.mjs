@@ -332,6 +332,41 @@ try {
     assert.ok(memory.summaries({ sessionId: 's1' }).user.text.includes('D4 摘要'))
   })
 
+  check('C1：upsert 不再用别名静默合并多实体', () => {
+    const a = store.upsert({ kind: 'person', name: '甲实体', characterId: 'c-A' })
+    const b = store.upsert({ kind: 'person', name: '乙实体', characterId: 'c-A' })
+    store.addAlias(a.id, { text: '共用别名', characterId: 'c-A' })
+    store.addAlias(b.id, { text: '共用别名', characterId: 'c-A' })
+    const fresh = store.upsert({ kind: 'person', name: '共用别名', characterId: 'c-A' })
+    assert.notEqual(fresh.id, a.id)
+    assert.notEqual(fresh.id, b.id)
+    assert.equal(fresh.name, '共用别名')
+  })
+
+  check('L3：无 id/seq 的轮次用内容指纹幂等', () => {
+    store.upsert({ kind: 'patient', name: 'L3患者', characterId: 'c-A' })
+    const turn = { sessionId: 's1', user: 'L3患者复诊', at: '2026-03-01T00:00:00.000Z' }
+    const first = memory.resolveTurnAndRecord(turn, { sessionId: 's1' }).episode
+    const second = memory.resolveTurnAndRecord(turn, { sessionId: 's1' }).episode
+    assert.ok(first !== null)
+    assert.equal(second.id, first.id)
+  })
+
+  check('C13：接收者列表不暴露 owner metadata', () => {
+    const f = memory.upsertFact({ side: 'user', text: '元数据事实', kind: 'other', sessionId: 's1' }).fact
+    const g = memory.accessGrantCreate(
+      {
+        recipientCharacterId: 'c-B',
+        resourceType: 'memory_fact',
+        resourceId: f.id,
+        metadata: { note: 'owner-private' },
+      },
+      { sessionId: 's1' },
+    )
+    assert.equal(memory.accessGrantList({ sessionId: 's1' }).find((item) => item.id === g.id).metadata.note, 'owner-private')
+    assert.deepEqual(memory.accessGrantList({ sessionId: 's2' }).find((item) => item.id === g.id).metadata, {})
+  })
+
   ctx.disposeAll()
   closeAllDatabases()
   console.log(`\n全部通过：${passed} 项`)
