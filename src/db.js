@@ -510,6 +510,51 @@ const SCHEMA_SQL = [
      reason TEXT,
      at TEXT NOT NULL
    )`,
+  // v3.1.0（Phase 3.2）：人格演化的变更提议/批准/应用，以及关系状态与历史。
+  // persona_traits / persona_baseline 已有，增量补变化历史与 baseline 元信息。
+  `CREATE TABLE IF NOT EXISTS persona_changes (
+     id TEXT PRIMARY KEY,
+     character_id TEXT NOT NULL,
+     side TEXT NOT NULL CHECK(side IN ('user','self')),
+     trait TEXT NOT NULL,
+     old_value REAL,
+     new_value REAL NOT NULL,
+     status TEXT NOT NULL DEFAULT 'proposed',
+     reason TEXT,
+     evidence_refs TEXT NOT NULL DEFAULT '[]',
+     confidence REAL NOT NULL DEFAULT 0.5,
+     created_at TEXT NOT NULL,
+     approved_at TEXT,
+     applied_at TEXT
+   )`,
+  `CREATE TABLE IF NOT EXISTS persona_baseline_meta (
+     character_id TEXT PRIMARY KEY,
+     identity_description TEXT NOT NULL DEFAULT '',
+     core_values TEXT NOT NULL DEFAULT '',
+     updated_at TEXT NOT NULL
+   )`,
+  `CREATE TABLE IF NOT EXISTS relationships (
+     relationship_id TEXT PRIMARY KEY,
+     character_id TEXT NOT NULL,
+     target_type TEXT NOT NULL,
+     target_id TEXT NOT NULL,
+     relationship_type TEXT NOT NULL,
+     state TEXT NOT NULL DEFAULT '{}',
+     confidence REAL NOT NULL DEFAULT 0.5,
+     created_at TEXT NOT NULL,
+     updated_at TEXT NOT NULL,
+     UNIQUE(character_id, target_type, target_id, relationship_type)
+   )`,
+  `CREATE TABLE IF NOT EXISTS relationship_history (
+     history_id TEXT PRIMARY KEY,
+     relationship_id TEXT NOT NULL,
+     character_id TEXT NOT NULL,
+     old_state TEXT NOT NULL DEFAULT '{}',
+     new_state TEXT NOT NULL DEFAULT '{}',
+     reason TEXT,
+     evidence_refs TEXT NOT NULL DEFAULT '[]',
+     created_at TEXT NOT NULL
+   )`,
   // v2.3.0：表意识槽位（"眼下在说谁"）。
   //
   // 会话是线性的，用户下一句常说「他今天怎么样」「那个患者呢」——没有名字。
@@ -637,6 +682,10 @@ const INDEX_SQL = [
   'CREATE INDEX IF NOT EXISTS idx_beliefs_subject ON beliefs(character_id, subject_type, subject_id)',
   'CREATE INDEX IF NOT EXISTS idx_belief_changes_belief ON belief_changes(belief_id, at DESC)',
   'CREATE INDEX IF NOT EXISTS idx_profile_events_character ON cognitive_profile_events(character_id, at DESC)',
+  // v3.1.0（Phase 3.2）：人格变化按角色/状态；关系按角色/目标。
+  'CREATE INDEX IF NOT EXISTS idx_persona_changes_character ON persona_changes(character_id, status, created_at DESC)',
+  'CREATE INDEX IF NOT EXISTS idx_relationships_target ON relationships(character_id, target_type, target_id)',
+  'CREATE INDEX IF NOT EXISTS idx_relationship_history_rel ON relationship_history(relationship_id, created_at DESC)',
   // v2.3.6（P0.6）：护栏日志按时间/会话回放。
   'CREATE INDEX IF NOT EXISTS idx_guardrail_log_at ON guardrail_log(at DESC)',
   'CREATE INDEX IF NOT EXISTS idx_guardrail_log_session ON guardrail_log(session_id, at DESC)',

@@ -1,5 +1,21 @@
 # 变更记录
 
+## v3.1.0 — Phase 3.2：人格与关系演化（schema 14 增量）
+
+> 设计见 `docs/DESIGN-phase3-evolution.md`，迁移见 `docs/MIGRATION-phase3-2.md`。
+> 只做 3.2；跨角色授权（3.3）与知识交流（3.4）仍待做。
+
+- 新增 `persona_changes`：人格变化提议/批准/应用/拒绝，记录旧值、新值、原因、
+  证据与置信度。
+- 新增 `persona_baseline_meta`：身份描述与核心价值；仅显式人工设置。
+- 新增 `relationships` + `relationship_history`：按角色独立的关系状态；
+  state 合并更新，每次变化写历史。
+- memory API：personaBaseline/BaselineMetaUpdate/Traits/Propose/Approve/Apply/
+  Reject/Changes、relationshipUpsert/Get/List/History；全部经 Boundary。
+- 稳定基线不被自动变化覆盖；单次负面反馈被拒绝后不变；长期重复应用形成可演化特征。
+- 情绪（`mood_*`）与人格分离：单次负面情绪不自动改人格。
+- 测试：`test/phase3-2.test.mjs` 11 项；全量入口 22 → 23，全部通过。
+
 ## v3.0.0 — Phase 3.1：独立认知主体（schema 14 增量）
 
 > 设计见 `docs/DESIGN-phase3-cognition.md`，迁移见 `docs/MIGRATION-phase3-1.md`。

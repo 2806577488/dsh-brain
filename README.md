@@ -15,6 +15,21 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v3.1.0：Phase 3.2 人格与关系演化（schema 14 增量）
+
+> 设计：[docs/DESIGN-phase3-evolution.md](docs/DESIGN-phase3-evolution.md)；
+> 迁移：[docs/MIGRATION-phase3-2.md](docs/MIGRATION-phase3-2.md)。
+
+- **人格变化流程**：`persona_changes` 提议 → 批准 → 应用；未批准不能应用，
+  单次负面反馈只能形成提议，稳定基线不被自动覆盖。
+- **稳定/可演化/临时分层**：`persona_baseline`（稳定）、`persona_traits`（可演化）、
+  `mood_state`（临时）；变化保留原因、证据与置信度。
+- **关系状态**：`relationships` + `relationship_history`，按角色独立，
+  state 合并更新，每次变化留历史。
+- **情绪边界**：情绪只写 `mood_*`，不自动改人格；单次冲突不永久化。
+- **边界**：全部经 Boundary；B 不能批准/应用 A 的人格变化，关系互不复制。
+- **测试**：`test/phase3-2.test.mjs`（11 项）；全量入口增至 23 个。
+
 ## v3.0.0：Phase 3.1 独立认知主体（schema 14 增量）
 
 > 设计：[docs/DESIGN-phase3-cognition.md](docs/DESIGN-phase3-cognition.md)；

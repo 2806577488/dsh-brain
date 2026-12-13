@@ -48,6 +48,7 @@ import { createEntityStore } from './entities.js'
 import { createEpisodeStore } from './episodes.js'
 import { createCaseStore } from './cases.js'
 import { createCognitionStore } from './cognition.js'
+import { createEvolutionStore } from './evolution.js'
 import { rankEntityResolution } from './resolver.js'
 import { createLearningStore } from './learning.js'
 import { completeText, resolveRoute } from './llm.js'
@@ -726,6 +727,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
   let episodeRegistry
   let caseRegistry
   let cognitionRegistry
+  let evolutionRegistry
   let closed = false
   let loaded = false
   let extracting = false
@@ -955,6 +957,15 @@ export function createMemoryService({ ctx, config, log, dir }) {
       cognitionRegistry = createCognitionStore({ db: handle.db, log })
     }
     return cognitionRegistry
+  }
+
+  /** Phase 3.2：人格演化/关系仓库（懒创建，共用同一连接）。 */
+  function evolutionStore() {
+    if (handle === undefined) return null
+    if (evolutionRegistry === null || evolutionRegistry === undefined) {
+      evolutionRegistry = createEvolutionStore({ db: handle.db, log })
+    }
+    return evolutionRegistry
   }
 
   /** 把无法归属的数据放进隔离区（绝不抛；失败只记日志）。 */
@@ -3272,6 +3283,11 @@ export function createMemoryService({ ctx, config, log, dir }) {
       handle.db.exec('DELETE FROM beliefs')
       handle.db.exec('DELETE FROM belief_changes')
       handle.db.exec('DELETE FROM cognitive_profile_events')
+      // v3.1.0（Phase 3.2）：人格变化提议与关系历史同属记忆域。
+      handle.db.exec('DELETE FROM persona_changes')
+      handle.db.exec('DELETE FROM relationships')
+      handle.db.exec('DELETE FROM relationship_history')
+      handle.db.exec('DELETE FROM persona_baseline_meta')
       handle.db.exec('DELETE FROM characters')
       handle.db.exec('DELETE FROM character_versions')
       handle.db.exec('DELETE FROM memory_archives')
@@ -3302,6 +3318,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
     episodeRegistry = null
     caseRegistry = null
     cognitionRegistry = null
+    evolutionRegistry = null
     characters = null
     // v2.3.4：置信度计数随事实一起删了；待反馈的注入列表也一并清空。
     lastInjectedBySession.clear()
@@ -3330,6 +3347,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
       episodeRegistry = null
       caseRegistry = null
       cognitionRegistry = null
+      evolutionRegistry = null
       if (handle !== undefined) {
         try {
           if (markdownDirty) writeMarkdown(true)
@@ -3918,6 +3936,89 @@ export function createMemoryService({ ctx, config, log, dir }) {
       if (!store) return null
       const characterId = entityCharacterOf(options)
       return characterId === null ? null : store.buildCognitiveContext({ ...options, characterId })
+    },
+    /**
+     * v3.1.0（Phase 3.2）：人格与关系演化。
+     * 人格变化采用 提议 → 批准 → 应用；关系变化写历史。全部经 Boundary。
+     */
+    personaBaseline(options = {}) {
+      const store = evolutionStore()
+      if (!store) return null
+      const characterId = entityCharacterOf(options)
+      return characterId === null ? null : store.getBaseline({ characterId, side: options.side })
+    },
+    personaBaselineMetaUpdate(input = {}, options = {}) {
+      const store = evolutionStore()
+      if (!store) return null
+      const characterId = entityCharacterOf(options)
+      return characterId === null ? null : store.setBaselineMeta({ ...input, characterId })
+    },
+    personaTraits(options = {}) {
+      const store = evolutionStore()
+      if (!store) return null
+      const characterId = entityCharacterOf(options)
+      return characterId === null ? null : store.getTraits({ characterId, side: options.side })
+    },
+    personaProposeChange(input = {}, options = {}) {
+      const store = evolutionStore()
+      if (!store) return null
+      const characterId = entityCharacterOf(options)
+      return characterId === null ? null : store.proposeChange({ ...input, characterId })
+    },
+    personaApproveChange(changeId, options = {}) {
+      const store = evolutionStore()
+      if (!store) return null
+      const characterId = entityCharacterOf(options)
+      return characterId === null ? null : store.approveChange(changeId, { characterId })
+    },
+    personaApplyChange(changeId, options = {}) {
+      const store = evolutionStore()
+      if (!store) return null
+      const characterId = entityCharacterOf(options)
+      return characterId === null ? null : store.applyChange(changeId, { characterId })
+    },
+    personaRejectChange(changeId, options = {}) {
+      const store = evolutionStore()
+      if (!store) return null
+      const characterId = entityCharacterOf(options)
+      return characterId === null ? null : store.rejectChange(changeId, { ...options, characterId })
+    },
+    personaChanges(options = {}) {
+      const store = evolutionStore()
+      if (!store) return []
+      const characterId = entityCharacterOf(options)
+      return characterId === null ? [] : store.listChanges({ ...options, characterId })
+    },
+    relationshipUpsert(input = {}, options = {}) {
+      const store = evolutionStore()
+      if (!store) return null
+      const characterId = entityCharacterOf(options)
+      return characterId === null ? null : store.upsertRelationship({ ...input, characterId })
+    },
+    relationshipGet(options = {}) {
+      const store = evolutionStore()
+      if (!store) return null
+      const characterId = entityCharacterOf(options)
+      return characterId === null
+        ? null
+        : store.getRelationship({
+            characterId,
+            targetType: options.targetType,
+            targetId: options.targetId,
+            relationshipType: options.relationshipType,
+          })
+    },
+    relationshipList(options = {}) {
+      const store = evolutionStore()
+      if (!store) return []
+      const characterId = entityCharacterOf(options)
+      return characterId === null ? [] : store.listRelationships({ ...options, characterId })
+    },
+    relationshipHistory(relationshipId, options = {}) {
+      const store = evolutionStore()
+      if (!store) return []
+      const characterId = entityCharacterOf(options)
+      return characterId === null ? [] : store.relationshipHistory(relationshipId, { ...options, characterId })
     },
     /**
      * v2.3.0 表意识槽位 + 激活扩散：本轮在说谁。

@@ -28,11 +28,20 @@ $node = 'C:\Users\Administrator\.dsh\dsh-runtimes\dsh-next-primary-runtime\depen
 & $node test\phase2-3.test.mjs     # 11 项：v2.8.0 Phase 2.3 自动解析/指代
 & $node test\phase2-4.test.mjs     # 13 项：v2.9.0 Phase 2.4 患者/病例/就诊
 & $node test\phase3-1.test.mjs     # 11 项：v3.0.0 Phase 3.1 认知档案/观察/观点
+& $node test\phase3-2.test.mjs     # 11 项：v3.1.0 Phase 3.2 人格演化/关系
 & $node test\mood-fix-check.mjs   # 情绪回归探针
 & $node tools\verify-learning.mjs # 召回自学习端到端
 ```
 
 全部跑完都是退出码 0（`e2e.mjs` 在 v2.3.1 修好了收尾的 EPERM）。
+
+## v3.1.0 回归（`test/phase3-2.test.mjs`；schema 14 增量）
+
+- **人格基线**：按角色读取；普通变化不覆盖 baseline；元信息仅显式设置。
+- **人格变化**：提议→批准→应用；未批准不能应用；单次负面反馈拒绝后不变；
+  长期重复应用形成可演化特征并保留历史。
+- **关系**：按角色创建/合并状态，每次变化写历史；A/B 对同一目标互不影响。
+- **边界**：B 不能批准/应用 A 的变化；未绑定会话拒绝；情绪不自动改人格。
 
 ## v3.0.0 回归（`test/phase3-1.test.mjs`；schema 14 增量）
 

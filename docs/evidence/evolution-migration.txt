@@ -1,0 +1,9 @@
+﻿tables=["persona_baseline_meta","persona_changes","relationship_history","relationships"]
+proposed=proposed
+applied=applied
+warmth=0.9
+relationship=0.6
+history=1
+reopen_changes=1
+reopen_trait=0.9
+reopen_relationships=1
