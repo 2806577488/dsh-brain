@@ -301,9 +301,9 @@ const SCHEMA_SQL = [
      created_at TEXT NOT NULL,
      PRIMARY KEY(character_id, version)
    )`,
-  // 实体（患者 / 客户 / 项目 / 宠物…）：跨会话的对象档案。
-  // v2.3.3：`session_id` 只给「匿名病例」（kind='case'）用——用户不喊名字时按症状建的本会话对象，
-  // 不能跨会话复用同名的另一个病例。
+  // 实体（人 / 客户 / 项目 / 宠物…）：跨会话的对象档案。
+  // `session_id` 是核心列：可选领域扩展（如医疗匿名病例）需要「本会话对象」时使用，
+  // 核心不解释它的语义；扩展未启用时该列保持 NULL。
   `CREATE TABLE IF NOT EXISTS entities (
      id TEXT PRIMARY KEY,
      kind TEXT NOT NULL DEFAULT 'person',
@@ -408,51 +408,10 @@ const SCHEMA_SQL = [
      source_turn_id TEXT,
      at TEXT NOT NULL
    )`,
-  // v2.9.0（Phase 2.4）：Patient / Case / Encounter 分离。
-  // Patient 仍然是 `entities(kind='patient')`；这里只存"病例"和"一次就诊"，
-  // 不把 Episode 当患者，也不把不同患者的病例合并。
-  `CREATE TABLE IF NOT EXISTS cases (
-     id TEXT PRIMARY KEY,
-     character_id TEXT NOT NULL,
-     patient_entity_id TEXT NOT NULL,
-     title TEXT NOT NULL DEFAULT '',
-     status TEXT NOT NULL DEFAULT 'candidate',
-     hints TEXT NOT NULL DEFAULT '{}',
-     source_episode_id TEXT,
-     confidence REAL NOT NULL DEFAULT 0.5,
-     opened_at TEXT,
-     closed_at TEXT,
-     created_at TEXT NOT NULL,
-     updated_at TEXT NOT NULL
-   )`,
-  `CREATE TABLE IF NOT EXISTS encounters (
-     id TEXT PRIMARY KEY,
-     character_id TEXT NOT NULL,
-     case_id TEXT NOT NULL,
-     occurred_at TEXT NOT NULL,
-     summary TEXT NOT NULL DEFAULT '',
-     status TEXT NOT NULL DEFAULT 'completed',
-     source_session_id TEXT,
-     source_turn_id TEXT,
-     confidence REAL NOT NULL DEFAULT 0.5,
-     created_at TEXT NOT NULL,
-     updated_at TEXT NOT NULL,
-     UNIQUE(character_id, source_turn_id)
-   )`,
-  // 病例要点：症状/诊断/药物/检查/观察；source_type 区分用户陈述、推断、已核实。
-  `CREATE TABLE IF NOT EXISTS case_notes (
-     id TEXT PRIMARY KEY,
-     character_id TEXT NOT NULL,
-     case_id TEXT NOT NULL,
-     encounter_id TEXT,
-     kind TEXT NOT NULL,
-     text TEXT NOT NULL,
-     source_type TEXT NOT NULL DEFAULT 'user_said',
-     occurred_at TEXT,
-     source_turn_id TEXT,
-     confidence REAL NOT NULL DEFAULT 0.5,
-     created_at TEXT NOT NULL
-   )`,
+  // v3.5.1（Phase 2 解耦）：医疗表（cases / encounters / case_notes）**不在核心 schema 里**。
+  // 它们是可选 medical domain extension 的结构，由 `src/cases.js` 的
+  // `ensureMedicalSchema(db)` 在扩展首次加载时 `CREATE TABLE IF NOT EXISTS` 自建
+  // （与核心共用同一连接）。旧库残留的医疗表不会被删除，也不影响核心读写。
   // v3.0.0（Phase 3.1）：认知主体——档案 / 观察 / 观点 / 变化历史。
   // 全部按 character_id 独立；不建立全局 Profile，也不允许跨角色读取。
   `CREATE TABLE IF NOT EXISTS cognitive_profiles (
@@ -719,10 +678,8 @@ const INDEX_SQL = [
   'CREATE INDEX IF NOT EXISTS idx_episodes_character_type ON episodes(character_id, episode_type, started_at DESC)',
   'CREATE INDEX IF NOT EXISTS idx_episode_entities_entity ON episode_entities(entity_id, character_id)',
   'CREATE INDEX IF NOT EXISTS idx_episode_events_episode ON episode_events(episode_id, at DESC)',
-  // v2.9.0（Phase 2.4）：病例按角色+患者、就诊/要点按角色+病例+时间。
-  'CREATE INDEX IF NOT EXISTS idx_cases_patient ON cases(character_id, patient_entity_id, status)',
-  'CREATE INDEX IF NOT EXISTS idx_encounters_case ON encounters(character_id, case_id, occurred_at)',
-  'CREATE INDEX IF NOT EXISTS idx_case_notes_case ON case_notes(character_id, case_id, occurred_at)',
+  // v3.5.1（Phase 2 解耦）：病例/就诊/要点的索引随医疗表一起移出核心，
+  // 由 `src/cases.js` 的 `ensureMedicalSchema(db)` 自建。
   // v3.0.0（Phase 3.1）：认知按角色/实体/时间检索；观点按对象与状态。
   'CREATE INDEX IF NOT EXISTS idx_observations_character ON observations(character_id, observed_at DESC)',
   'CREATE INDEX IF NOT EXISTS idx_observations_entity ON observations(character_id, entity_id)',
@@ -755,6 +712,26 @@ const LEGACY_FILES = ['memory.json', 'mood.json', 'persona.json', 'state.json']
 /** 执行一组 DDL。 */
 function applySql(db, statements) {
   for (const sql of statements) db.exec(sql)
+}
+
+/**
+ * 表是否存在（v3.5.1：可选领域扩展的表可能不存在，核心流程先探测再操作）。
+ *
+ * 只读 `sqlite_master`，不抛错；连接不可用或表名非法时一律返回 false（fail-closed）。
+ * @param {import('node:sqlite').DatabaseSync} db 核心连接（扩展与核心共用）。
+ * @param {string} table 表名。
+ * @returns {boolean}
+ */
+export function tableExists(db, table) {
+  const name = String(table ?? '').trim()
+  if (name.length === 0) return false
+  try {
+    return (
+      db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) !== undefined
+    )
+  } catch {
+    return false
+  }
 }
 
 /** 读 meta 值。 */

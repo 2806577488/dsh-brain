@@ -17,6 +17,7 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
+import { createRequire } from 'node:module'
 
 import {
   acquireDatabase,
@@ -27,6 +28,7 @@ import {
   SCHEMA_VERSION,
   seedRecallFeatures,
   setMeta,
+  tableExists,
 } from './db.js'
 import {
   createAccessContext,
@@ -48,7 +50,6 @@ import { evaluateGuardrail as evaluateGuardrailPure, renderCompetenceLine, rende
 import { createCharacterStore } from './character.js'
 import { createEntityStore } from './entities.js'
 import { createEpisodeStore } from './episodes.js'
-import { createCaseStore } from './cases.js'
 import { createCognitionStore } from './cognition.js'
 import { createEvolutionStore } from './evolution.js'
 import { createSharingStore } from './sharing.js'
@@ -59,6 +60,16 @@ import { createLearningStore } from './learning.js'
 import { completeText, resolveRoute } from './llm.js'
 import { FACT_SYSTEM_PROMPT, SUMMARY_SYSTEM_PROMPT } from './prompts.js'
 import { clamp01, oneLine, shortId } from './store.js'
+
+/**
+ * v3.5.1（Phase 2 解耦）：可选领域扩展的**惰性加载器**。
+ *
+ * 核心模块不再静态 `import './cases.js'`；只有显式启用 `domains.medical` 时，
+ * 才在运行时同步 `require('./cases.js')` 加载医疗扩展（Node 22.12+ 默认支持
+ * 同步 require 无顶层 await 的 ESM；本包 type=module、零依赖）。
+ * 未启用时核心文件里没有任何指向医疗模块的静态依赖。
+ */
+const requireFromHere = createRequire(import.meta.url)
 
 /**
  * v3.3.6（U1 架构修复）：内部特权作用域。
@@ -764,6 +775,10 @@ export function stripNoisePieces(text) {
  * @param {string} options.dir 数据目录。
  */
 export function createMemoryService({ ctx, config, log, dir }) {
+  // v3.5.1（Phase 2 解耦）：领域扩展开关。默认 false（config.js 已归一化）；
+  // 只有显式 `domains: { medical: true }` 才加载医疗扩展、建医疗表、启用医疗分支。
+  const domains = Object.freeze({ medical: config?.domains?.medical === true })
+  const medicalEnabled = domains.medical
   const dbFile = typeof config.dbFile === 'string' && config.dbFile.trim().length > 0
     ? config.dbFile.trim()
     : path.join(dir, 'brain.db')
@@ -774,6 +789,8 @@ export function createMemoryService({ ctx, config, log, dir }) {
   let entities
   let episodeRegistry
   let caseRegistry
+  /** 医疗扩展模块（仅 `domains.medical` 启用时惰性 require）。 */
+  let casesModule
   let cognitionRegistry
   let evolutionRegistry
   let sharingRegistry
@@ -996,16 +1013,44 @@ export function createMemoryService({ ctx, config, log, dir }) {
   function episodeStore() {
     if (handle === undefined) return null
     if (episodeRegistry === null || episodeRegistry === undefined) {
-      episodeRegistry = createEpisodeStore({ db: handle.db, log })
+      // v3.5.1（Phase 2 解耦）：医疗类型/角色只在启用域时注册；核心默认集合不含它们。
+      episodeRegistry = createEpisodeStore({
+        db: handle.db,
+        log,
+        domainTypes: medicalEnabled ? ['case'] : [],
+        domainRoles: medicalEnabled ? ['patient', 'doctor'] : [],
+      })
     }
     return episodeRegistry
   }
 
-  /** Phase 2.4：病例/就诊仓库（懒创建，共用同一连接）。 */
+  /**
+   * v3.5.1（Phase 2 解耦）：病例/就诊仓库（**可选医疗扩展**，懒创建、共用同一连接）。
+   *
+   * - 未启用 `domains.medical` → 返回 null。11 个 `case*` / `encounter*` API 已有
+   *   `null` / `[]` / `{ok:false}` 的降级分支，调用方拿到降级值而**不会抛错**；
+   * - 启用时才惰性 `require('./cases.js')`（核心文件里没有指向它的静态 import），
+   *   并由 store 初始化时的 `ensureMedicalSchema` 自建医疗表（旧库已有表不受影响）。
+   */
   function caseStore() {
-    if (handle === undefined) return null
+    if (handle === undefined || !medicalEnabled) return null
     if (caseRegistry === null || caseRegistry === undefined) {
-      caseRegistry = createCaseStore({ db: handle.db, log })
+      if (casesModule === null || casesModule === undefined) {
+        try {
+          casesModule = requireFromHere('./cases.js')
+          log('medical-module-loaded', { module: 'cases.js' })
+        } catch (error) {
+          casesModule = null
+          log('medical-module-load-failed', { message: error?.message ?? String(error) })
+          return null
+        }
+      }
+      if (typeof casesModule?.createCaseStore !== 'function') {
+        log('medical-module-invalid', { module: 'cases.js' })
+        return null
+      }
+      caseRegistry = casesModule.createCaseStore({ db: handle.db, log })
+      log('medical-schema-ensured', { tables: ['cases', 'encounters', 'case_notes'] })
     }
     return caseRegistry
   }
@@ -3467,14 +3512,10 @@ export function createMemoryService({ ctx, config, log, dir }) {
       handle.db.exec('DELETE FROM episodes')
       handle.db.exec('DELETE FROM episode_entities')
       handle.db.exec('DELETE FROM episode_events')
-      // v2.9.0：病例 / 就诊 / 病例要点同属记忆域。
-      // v3.5.1（Phase 2 解耦）：医疗是可选扩展；表不存在不能让 reset 失败。
+      // v2.9.0：病例 / 就诊 / 病例要点同属记忆域（只在医疗扩展启用或旧库残留时存在）。
+      // v3.5.1（Phase 2 解耦）：先探测表存在再删；核心流程不依赖医疗表，也不吞掉真实 SQL 错误。
       for (const table of ['cases', 'encounters', 'case_notes']) {
-        try {
-          handle.db.exec(`DELETE FROM ${table}`)
-        } catch {
-          /* 可选医疗表不存在 */
-        }
+        if (tableExists(handle.db, table)) handle.db.exec(`DELETE FROM ${table}`)
       }
       // v3.0.0（Phase 3.1）：认知档案/观察/观点/变化历史同属记忆域。
       handle.db.exec('DELETE FROM cognitive_profiles')
@@ -3496,6 +3537,10 @@ export function createMemoryService({ ctx, config, log, dir }) {
       handle.db.exec('DELETE FROM shared_knowledge_assessments')
       // v3.5.1（P4-02）：Phase 4 持续事项与公共知识也属于记忆域；表可能未建，逐个守卫。
       for (const table of [
+        'continuity_artifacts',
+        'continuity_actions',
+        'continuity_decisions',
+        'continuity_knowledge',
         'continuity_timeline',
         'continuity_relations',
         'continuity_record_episodes',
@@ -3744,7 +3789,8 @@ export function createMemoryService({ ctx, config, log, dir }) {
     entities() {
       if (!handle) return null
       if (entities === null || entities === undefined) {
-        entities = createEntityStore({ db: handle.db, log })
+        // v3.5.1（Phase 2 解耦）：医疗字段白名单 / 匿名病例分支按域开关门禁。
+        entities = createEntityStore({ db: handle.db, log, domains })
       }
       return entities
     },
@@ -4150,6 +4196,26 @@ export function createMemoryService({ ctx, config, log, dir }) {
       const characterId = entityCharacterOf(options)
       return characterId === null ? [] : store.listObservations(characterId, options)
     },
+    observationBySource(sourceTurnId, options = {}) {
+      const store = cognitionStore()
+      if (!store) return null
+      const characterId = entityCharacterOf(options)
+      return characterId === null
+        ? null
+        : store.findObservationBySource(characterId, String(sourceTurnId ?? ''))
+    },
+    observationLink(observationId, input = {}, options = {}) {
+      const store = cognitionStore()
+      if (!store) return null
+      const characterId = entityCharacterOf(options)
+      return characterId === null
+        ? null
+        : store.linkObservation(String(observationId), {
+            entityId: input.entityId,
+            episodeId: input.episodeId,
+            characterId,
+          })
+    },
     observationLinkEpisode(observationId, episodeId, options = {}) {
       const store = cognitionStore()
       if (!store) return null
@@ -4545,7 +4611,13 @@ export function createMemoryService({ ctx, config, log, dir }) {
       const characterId = entityCharacterOf(options)
       return characterId === null
         ? []
-        : store.listRecords({ characterId, status: options.status, domainKey: options.domainKey, limit: options.limit })
+        : store.listRecords({
+            characterId,
+            status: options.status,
+            domainKey: options.domainKey,
+            recordType: options.recordType,
+            limit: options.limit,
+          })
     },
     continuityUpdateStatus(recordId, status, options = {}) {
       const store = continuityStore()
@@ -4556,7 +4628,8 @@ export function createMemoryService({ ctx, config, log, dir }) {
         : store.updateStatus(String(recordId), status, {
             characterId,
             reason: options.reason,
-            source: options.source,
+            actor: options.actor,
+            sourceTurnId: options.sourceTurnId,
           })
     },
     continuityLinkEntity(recordId, entityId, options = {}) {
@@ -4588,6 +4661,111 @@ export function createMemoryService({ ctx, config, log, dir }) {
       if (!store) return []
       const characterId = entityCharacterOf(options)
       return characterId === null ? [] : store.listTimeline(String(recordId), { characterId, limit: options.limit })
+    },
+    continuitySummary(recordId, summary, options = {}) {
+      const store = continuityStore()
+      if (!store) return null
+      const characterId = entityCharacterOf(options)
+      return characterId === null
+        ? null
+        : store.updateSummary(String(recordId), summary, {
+            characterId,
+            expectedVersion: options.expectedVersion,
+            reason: options.reason,
+            actor: options.actor,
+            sourceTurnId: options.sourceTurnId,
+          })
+    },
+    continuityKnowledgeAdd(input = {}, options = {}) {
+      const store = continuityStore()
+      if (!store) return null
+      const characterId = entityCharacterOf(options)
+      return characterId === null ? null : store.addKnowledge({ ...input, characterId })
+    },
+    continuityKnowledgeList(recordId, options = {}) {
+      const store = continuityStore()
+      if (!store) return []
+      const characterId = entityCharacterOf(options)
+      return characterId === null
+        ? []
+        : store.listKnowledge(String(recordId), {
+            characterId,
+            knowledgeType: options.knowledgeType,
+            status: options.status,
+            limit: options.limit,
+          })
+    },
+    continuityDecisionCreate(input = {}, options = {}) {
+      const store = continuityStore()
+      if (!store) return null
+      const characterId = entityCharacterOf(options)
+      return characterId === null ? null : store.createDecision({ ...input, characterId })
+    },
+    continuityDecisionList(recordId, options = {}) {
+      const store = continuityStore()
+      if (!store) return []
+      const characterId = entityCharacterOf(options)
+      return characterId === null
+        ? []
+        : store.listDecisions(String(recordId), { characterId, status: options.status, limit: options.limit })
+    },
+    continuityDecisionStatus(decisionId, status, options = {}) {
+      const store = continuityStore()
+      if (!store) return null
+      const characterId = entityCharacterOf(options)
+      return characterId === null
+        ? null
+        : store.updateDecisionStatus(String(decisionId), status, {
+            characterId,
+            reason: options.reason,
+            actor: options.actor,
+            sourceTurnId: options.sourceTurnId,
+          })
+    },
+    continuityActionCreate(input = {}, options = {}) {
+      const store = continuityStore()
+      if (!store) return null
+      const characterId = entityCharacterOf(options)
+      return characterId === null ? null : store.createAction({ ...input, characterId })
+    },
+    continuityActionList(recordId, options = {}) {
+      const store = continuityStore()
+      if (!store) return []
+      const characterId = entityCharacterOf(options)
+      return characterId === null
+        ? []
+        : store.listActions(String(recordId), { characterId, status: options.status, limit: options.limit })
+    },
+    continuityActionStatus(actionId, status, options = {}) {
+      const store = continuityStore()
+      if (!store) return null
+      const characterId = entityCharacterOf(options)
+      return characterId === null
+        ? null
+        : store.updateActionStatus(String(actionId), status, {
+            characterId,
+            reason: options.reason,
+            actor: options.actor,
+            sourceTurnId: options.sourceTurnId,
+          })
+    },
+    continuityArtifactAdd(input = {}, options = {}) {
+      const store = continuityStore()
+      if (!store) return null
+      const characterId = entityCharacterOf(options)
+      return characterId === null ? null : store.addArtifact({ ...input, characterId })
+    },
+    continuityArtifactList(recordId, options = {}) {
+      const store = continuityStore()
+      if (!store) return []
+      const characterId = entityCharacterOf(options)
+      return characterId === null
+        ? []
+        : store.listArtifacts(String(recordId), {
+            characterId,
+            artifactType: options.artifactType,
+            limit: options.limit,
+          })
     },
     /**
      * Phase 3：公共知识（系统规则；不隶属角色，不复制观察/观点）。

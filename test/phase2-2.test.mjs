@@ -1,6 +1,9 @@
 /**
  * Phase 2.2 回归：结构化 Episode、生命周期、参与者、幂等与角色隔离。
  *
+ * v3.5.1（Phase 2 解耦）：本套件是**通用门禁**，默认关域，主体改用
+ * project/person，参与者角色用核心枚举 owner/observer（不再借用 patient/doctor）。
+ *
  *   node test/phase2-2.test.mjs
  */
 import assert from 'node:assert/strict'
@@ -62,18 +65,18 @@ try {
   memory.setCharacter('s1', 'c-A')
   memory.setCharacter('s2', 'c-B')
   const store = memory.entities()
-  const patient = store.upsert({ kind: 'patient', name: '患者甲', characterId: 'c-A' })
-  const doctor = store.upsert({ kind: 'person', name: '医生乙', characterId: 'c-A' })
+  const project = store.upsert({ kind: 'project', name: '白鲸项目', characterId: 'c-A' })
+  const owner = store.upsert({ kind: 'person', name: '负责人乙', characterId: 'c-A' })
 
   const first = memory.episodeCreate(
     {
       type: 'conversation',
-      title: '第一次就诊',
-      summary: '患者甲主诉头痛',
+      title: '第一次评审',
+      summary: '白鲸项目进入评审',
       startedAt: '2026-01-01T09:00:00.000Z',
       sourceSessionId: 's1',
       sourceTurnId: 't-1',
-      participants: [{ entityId: patient.id, role: 'patient', confidence: 0.9 }],
+      participants: [{ entityId: project.id, role: 'owner', confidence: 0.9 }],
     },
     { sessionId: 's1' },
   )
@@ -99,19 +102,19 @@ try {
   const second = memory.episodeCreate(
     {
       type: 'task',
-      title: '第二次复诊',
-      summary: '复诊，咳嗽好转',
+      title: '第二次迭代',
+      summary: '评审通过，进入开发',
       startedAt: '2026-01-10T09:00:00.000Z',
       sourceTurnId: 't-2',
       participants: [
-        { entityId: patient.id, role: 'patient', confidence: 0.9 },
-        { entityId: doctor.id, role: 'doctor', confidence: 0.8 },
+        { entityId: project.id, role: 'owner', confidence: 0.9 },
+        { entityId: owner.id, role: 'observer', confidence: 0.8 },
       ],
     },
     { sessionId: 's1' },
   )
   check('同一实体可以拥有多段独立 Episode', () => {
-    const episodes = memory.episodeForEntity(patient.id, { sessionId: 's1' })
+    const episodes = memory.episodeForEntity(project.id, { sessionId: 's1' })
     assert.equal(episodes.length, 2)
     assert.deepEqual(
       episodes.map((item) => item.id).sort(),
@@ -123,8 +126,8 @@ try {
   check('参与者：多角色关联与按实体反查', () => {
     const participants = memory.episodeParticipants(second.id, { sessionId: 's1' })
     assert.equal(participants.length, 2)
-    assert.ok(participants.some((item) => item.entityId === doctor.id && item.role === 'doctor'))
-    assert.equal(memory.episodeForEntity(doctor.id, { sessionId: 's1' }).length, 1)
+    assert.ok(participants.some((item) => item.entityId === owner.id && item.role === 'observer'))
+    assert.equal(memory.episodeForEntity(owner.id, { sessionId: 's1' }).length, 1)
   })
 
   check('生命周期：合法迁移 + 每次变更留审计', () => {
@@ -153,7 +156,7 @@ try {
     assert.deepEqual(memory.episodeList({ sessionId: 's2' }), [])
     assert.deepEqual(memory.episodeParticipants(first.id, { sessionId: 's2' }), [])
     assert.deepEqual(memory.episodeEvents(first.id, { sessionId: 's2' }), [])
-    assert.equal(memory.episodeLinkEntity(first.id, patient.id, { sessionId: 's2' }), null)
+    assert.equal(memory.episodeLinkEntity(first.id, project.id, { sessionId: 's2' }), null)
   })
 
   check('未绑定会话：创建/查询/改状态全部拒绝', () => {
@@ -174,7 +177,7 @@ try {
         title: '带外来参与者',
         sourceTurnId: 't-3',
         participants: [
-          { entityId: patient.id, role: 'patient' },
+          { entityId: project.id, role: 'owner' },
           { entityId: foreign.id, role: 'observer' },
         ],
       },
@@ -182,14 +185,14 @@ try {
     )
     const participants = memory.episodeParticipants(episode.id, { sessionId: 's1' })
     assert.equal(participants.length, 1)
-    assert.equal(participants[0].entityId, patient.id)
+    assert.equal(participants[0].entityId, project.id)
   })
 
   check('归档后仍可检索（状态过滤生效）', () => {
     const archived = memory.episodeSetStatus(second.id, 'archived', { sessionId: 's1' })
     assert.equal(archived.ok, true)
     assert.equal(memory.episodeList({ sessionId: 's1', status: 'archived' }).length, 1)
-    assert.ok(memory.episodeForEntity(patient.id, { sessionId: 's1' }).some((item) => item.id === second.id))
+    assert.ok(memory.episodeForEntity(project.id, { sessionId: 's1' }).some((item) => item.id === second.id))
   })
 
   ctx.disposeAll()

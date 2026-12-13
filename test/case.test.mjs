@@ -9,6 +9,9 @@
  *   3. 显式换人（另一个/换个病人）→ 新建一个病例；
  *   4. 后来给出真名 → 病例的轮次/要点并入具名实体，病例消失；
  *   5. 注入渲染成「未命名患者（病例 · 头晕）」，不把症状当人名。
+ *
+ * v3.5.1（Phase 2 解耦）：匿名病例属于**可选医疗扩展**（`domains.medical`）。
+ * 本套件是医疗扩展自测，创建 store 时显式开启；默认关域时核心不建病例。
  */
 import assert from 'node:assert/strict'
 
@@ -134,7 +137,7 @@ check('kindLabelOf：病例 → 病例', () => {
 // ---------------------------------------------------------------------------
 {
   const db = createDb()
-  const store = createEntityStore({ db, log: () => {} })
+  const store = createEntityStore({ db, log: () => {}, domains: { medical: true } })
   const first = addTurn(db, { sessionId: 's1', user: '这个病人头晕三天' })
   const second = addTurn(db, { sessionId: 's1', user: '还是头晕，伴口干' })
   store.ingestTurns([first])
@@ -199,7 +202,7 @@ check('kindLabelOf：病例 → 病例', () => {
 // ---------------------------------------------------------------------------
 {
   const db = createDb()
-  const store = createEntityStore({ db, log: () => {} })
+  const store = createEntityStore({ db, log: () => {}, domains: { medical: true } })
   const turn = addTurn(db, { sessionId: 's2', user: '有个病人头晕' })
   store.ingestTurns([turn])
 
@@ -230,7 +233,7 @@ check('kindLabelOf：病例 → 病例', () => {
 // ---------------------------------------------------------------------------
 {
   const db = createDb()
-  const store = createEntityStore({ db, log: () => {} })
+  const store = createEntityStore({ db, log: () => {}, domains: { medical: true } })
   const turn = addTurn(db, { sessionId: 's4', user: '这个病人头痛' })
   store.ingestTurns([turn])
   const caseEntity = store.sessionCase('s4')

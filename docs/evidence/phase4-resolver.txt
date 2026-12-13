@@ -1,0 +1,13 @@
+﻿ok 1 - 状态枚举：Covered 7 个 Resolver 输出状态，纯函数工厂可重复创建
+ok 2 - 显式 record_id：置信度 1.0 + matched；不存在的 id 建议新建且不泄露他人记录
+ok 3 - 显式标题：完全一致与「消息包含标题」都 matched，并给出可解释理由
+ok 4 - 实体关联：单实体只到 candidate（中置信），双实体才 matched
+ok 5 - Episode 关联：中置信 candidate，理由带 episode id
+ok 6 - 无证据：空输入 unresolved / 闲聊 unrelated / 新事项 new_record，都不绑定最近记录
+ok 7 - 两候选歧义：同一实体指向两个事项 → ambiguous，limit 只截断输出不改状态
+ok 8 - 多事项：一条消息命中两个独立事项 → multi_related（不是串成一条）
+ok 9 - 角色隔离：A 的标题在 B 空间不命中；缺角色/空角色一律 unresolved
+ok 10 - 生命周期：completed/archived 不被自动识别，但显式 record_id 仍可命中
+ok 11 - 确定性且只读：同输入同输出，连续 resolve 不新增记录/时间线
+ok 12 - 兼容 store：鸭子类型只读对象可直接使用；缺方法受控降级为 unresolved
+phase4-resolver: 12 passed in 150 ms

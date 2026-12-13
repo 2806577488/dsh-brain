@@ -33,6 +33,18 @@ export const COLLECT_DEFAULTS = Object.freeze({
   includeSystemEvents: false,
 })
 
+/**
+ * v3.5.1（Phase 2 解耦）：可选领域扩展的默认开关。
+ *
+ * `medical` = Patient / Case / Encounter / CaseNote 医疗扩展。默认关闭：
+ * 核心不建 `cases` / `encounters` / `case_notes`，不加载 `src/cases.js`，
+ * 不写中医结构化字段，匿名病例分支也不启用。显式 `domains: { medical: true }`
+ * 才按 v3.5.1 之前的行为工作。
+ */
+export const DOMAIN_DEFAULTS = Object.freeze({
+  medical: false,
+})
+
 /** 记忆层默认值。 */
 export const DEFAULT_MEMORY_CONFIG = Object.freeze({
   dataDir: '',
@@ -40,6 +52,12 @@ export const DEFAULT_MEMORY_CONFIG = Object.freeze({
   dbFile: '',
   /** 是否启用本层（与行 enable/disable 互为补充，便于在 patch 里单独关掉采集）。 */
   enabled: true,
+  /**
+   * v3.5.1（Phase 2 解耦）：可选领域扩展的开关。默认全关——核心只依赖通用
+   * Entity / Alias / Episode / Reference，不建医疗表、不加载医疗模块、不写医疗字段。
+   * 启用 `medical: true` 时才会 `ensureMedicalSchema` 建表并加载 `cases.js`。
+   */
+  domains: DOMAIN_DEFAULTS,
   /** 记忆里保留的最近对话轮数。 */
   maxTurns: 60,
   /** 滚动摘要：每累计多少轮尝试一次（LLM，异步、失败静默）。 */
@@ -260,15 +278,45 @@ function collectConfig(input) {
   }
 }
 
+/**
+ * 归一化领域开关（v3.5.1）。
+ *
+ * 对象型配置做**逐键合并**：只认 `DOMAIN_DEFAULTS` 里已有的键，未识别键记 warning；
+ * 非布尔的 `medical` 回落默认 false（不猜测「字符串 'true' 也算开」）。
+ * 这样用户只传 `{ medical: true }` 时不会整体覆盖默认对象、丢掉其它域的默认值。
+ */
+function domainsConfig(input) {
+  const warnings = []
+  const raw = input?.domains
+  if (raw !== undefined && (raw === null || typeof raw !== 'object' || Array.isArray(raw))) {
+    warnings.push('dsh-memory domains 配置不是对象，已按默认值处理')
+    return { domains: Object.freeze({ ...DOMAIN_DEFAULTS }), warnings }
+  }
+  const value = raw ?? {}
+  for (const key of Object.keys(value)) {
+    if (!Object.hasOwn(DOMAIN_DEFAULTS, key)) warnings.push(`dsh-memory 未知领域开关 ${key} 已忽略`)
+  }
+  return {
+    domains: Object.freeze({
+      ...DOMAIN_DEFAULTS,
+      medical: typeof value.medical === 'boolean' ? value.medical : DOMAIN_DEFAULTS.medical,
+    }),
+    warnings,
+  }
+}
+
 /** 归一化记忆层配置。 */
 export function normalizeMemoryConfig(raw) {
   const { input, warnings } = prepare(raw, DEFAULT_MEMORY_CONFIG, 'dsh-memory')
+  const domains = domainsConfig(input)
+  warnings.push(...domains.warnings)
   return {
     warnings,
     config: Object.freeze({
       dataDir: typeof input.dataDir === 'string' ? input.dataDir.trim() : DEFAULT_MEMORY_CONFIG.dataDir,
       dbFile: typeof input.dbFile === 'string' ? input.dbFile.trim() : DEFAULT_MEMORY_CONFIG.dbFile,
       enabled: booleanOr(input.enabled, DEFAULT_MEMORY_CONFIG.enabled),
+      domains: domains.domains,
       maxTurns: integerOr(input.maxTurns, DEFAULT_MEMORY_CONFIG.maxTurns, 2, 500),
       summaryThreshold: integerOr(input.summaryThreshold, DEFAULT_MEMORY_CONFIG.summaryThreshold, 2, 500),
       summaryEnabled: booleanOr(input.summaryEnabled, DEFAULT_MEMORY_CONFIG.summaryEnabled),
@@ -494,4 +542,3 @@ export function normalizeContextConfig(raw) {
     }),
   }
 }
-

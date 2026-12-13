@@ -10,8 +10,17 @@
  */
 import { shortId } from './store.js'
 
-/** Episode 类型（2.2 先固定白名单；病例语义留 2.4）。 */
-export const EPISODE_TYPES = Object.freeze(['case', 'conversation', 'task', 'event', 'other'])
+/**
+ * v3.5.1（Phase 2 解耦）：核心默认 Episode 类型**不含医疗值**。
+ *
+ * `case`（病例）属于可选 medical domain extension：由扩展在加载时注册
+ * （`registerEpisodeTypes(['case'])` 或 `createEpisodeStore({ domainTypes: ['case'] })`）。
+ * 核心默认集合只保留通用经历/事件类型，避免医疗枚举反向污染通用层。
+ */
+export const CORE_EPISODE_TYPES = Object.freeze(['conversation', 'task', 'event', 'other'])
+
+/** 兼容旧导出：核心默认类型（不再包含 `case`）。 */
+export const EPISODE_TYPES = CORE_EPISODE_TYPES
 
 /** Episode 生命周期。 */
 export const EPISODE_STATUSES = Object.freeze([
@@ -33,8 +42,53 @@ const TRANSITIONS = Object.freeze({
   archived: [],
 })
 
-/** 参与者角色。 */
-export const PARTICIPANT_ROLES = Object.freeze(['patient', 'doctor', 'owner', 'observer', 'other'])
+/**
+ * v3.5.1（Phase 2 解耦）：核心默认参与者角色**不含医疗值**。
+ *
+ * `patient` / `doctor` 由医疗扩展注册；核心默认只有 owner / observer / other。
+ * 旧数据里已存在的 `patient` / `doctor` 角色读取时原样返回（读取放宽），
+ * 只有**写入**时才按当前注册表校验（未注册 → `other`）。
+ */
+export const CORE_PARTICIPANT_ROLES = Object.freeze(['owner', 'observer', 'other'])
+
+/** 兼容旧导出：核心默认角色（不再包含 `patient` / `doctor`）。 */
+export const PARTICIPANT_ROLES = CORE_PARTICIPANT_ROLES
+
+/** 扩展注册表（进程级；扩展/测试可在创建 store 前注册领域枚举值）。 */
+const REGISTERED_TYPES = new Set()
+const REGISTERED_ROLES = new Set()
+
+/**
+ * 注册扩展 Episode 类型（如医疗扩展注册 `case`）。幂等；只增不减。
+ * @param {string[]} values
+ */
+export function registerEpisodeTypes(values = []) {
+  for (const value of Array.isArray(values) ? values : []) {
+    const clean = String(value ?? '').trim()
+    if (clean.length > 0) REGISTERED_TYPES.add(clean)
+  }
+}
+
+/**
+ * 注册扩展参与者角色（如医疗扩展注册 `patient` / `doctor`）。幂等；只增不减。
+ * @param {string[]} values
+ */
+export function registerParticipantRoles(values = []) {
+  for (const value of Array.isArray(values) ? values : []) {
+    const clean = String(value ?? '').trim()
+    if (clean.length > 0) REGISTERED_ROLES.add(clean)
+  }
+}
+
+/** 当前允许的 Episode 类型（核心默认 + 已注册扩展值）。 */
+export function episodeTypes() {
+  return [...new Set([...CORE_EPISODE_TYPES, ...REGISTERED_TYPES])]
+}
+
+/** 当前允许的参与者角色（核心默认 + 已注册扩展值）。 */
+export function participantRoles() {
+  return [...new Set([...CORE_PARTICIPANT_ROLES, ...REGISTERED_ROLES])]
+}
 
 const clamp01 = (value, fallback = 0.5) => {
   const number = Number(value)
@@ -42,15 +96,37 @@ const clamp01 = (value, fallback = 0.5) => {
   return Math.min(1, Math.max(0, number))
 }
 
-const normalizeType = (value) => (EPISODE_TYPES.includes(value) ? value : 'event')
 const normalizeStatus = (value) => (EPISODE_STATUSES.includes(value) ? value : 'captured')
-const normalizeRole = (value) => (PARTICIPANT_ROLES.includes(value) ? value : 'other')
 const oneLine = (value, max) => {
   const text = String(value ?? '').replace(/\s+/gu, ' ').trim()
   return text.length <= max ? text : `${text.slice(0, max - 1)}…`
 }
 
-export function createEpisodeStore({ db, log, now = () => new Date().toISOString() }) {
+/**
+ * @param {{db: import('node:sqlite').DatabaseSync, log?: Function, now?: () => string,
+ *   domainTypes?: string[], domainRoles?: string[]}} input
+ *   `domainTypes` / `domainRoles`：领域扩展注册的类型/角色（实例级，避免多实例串味）。
+ */
+export function createEpisodeStore({
+  db,
+  log,
+  now = () => new Date().toISOString(),
+  domainTypes = [],
+  domainRoles = [],
+} = {}) {
+  // v3.5.1（Phase 2 解耦）：写入按「核心默认 + 扩展注册」白名单校验；读取不校验。
+  const allowedTypes = new Set([
+    ...CORE_EPISODE_TYPES,
+    ...REGISTERED_TYPES,
+    ...(Array.isArray(domainTypes) ? domainTypes : []),
+  ])
+  const allowedRoles = new Set([
+    ...CORE_PARTICIPANT_ROLES,
+    ...REGISTERED_ROLES,
+    ...(Array.isArray(domainRoles) ? domainRoles : []),
+  ])
+  const normalizeType = (value) => (allowedTypes.has(value) ? value : 'event')
+  const normalizeRole = (value) => (allowedRoles.has(value) ? value : 'other')
   const selectOne = db.prepare('SELECT * FROM episodes WHERE id = ? AND character_id = ?')
   const selectBySource = db.prepare(
     'SELECT * FROM episodes WHERE character_id = ? AND source_turn_id = ? LIMIT 1',
@@ -132,9 +208,11 @@ export function createEpisodeStore({ db, log, now = () => new Date().toISOString
       where.push('status = ?')
       params.push(status)
     }
-    if (typeof type === 'string' && EPISODE_TYPES.includes(type)) {
+    // v3.5.1：读取侧放宽——历史库里可能存着扩展注册过的类型（如医疗 `case`），
+    // 只要调用方显式传入就按原值过滤，不因当前注册表而不认旧数据。
+    if (typeof type === 'string' && type.trim().length > 0) {
       where.push('episode_type = ?')
-      params.push(type)
+      params.push(type.trim())
     }
     return db
       .prepare(

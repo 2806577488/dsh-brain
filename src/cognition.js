@@ -48,6 +48,43 @@ const parseRefs = (value) => {
   return []
 }
 
+/** v3.5.2：人格更新的默认阈值（证据条数 / 时间跨度天数）。 */
+export const PERSONA_UPDATE_DEFAULTS = Object.freeze({ minEvidence: 2, minSpanDays: 1 })
+
+/**
+ * v3.5.2（Phase 3 规范残余）：人格/稳定特征是否值得因这批证据更新。
+ *
+ * 纯函数（不读写库），供 memory 层在「提议 → 批准 → 应用」之前做门槛判断：
+ * - 单次证据（`evidenceCount < 2`）→ false：一次反馈不能改写人格；
+ * - 短跨度（`spanDays < 1`，即同一段时间里的一次性材料）→ false；
+ * - 有反向证据（`reverseEvidence === true`）→ false：不能只挑支持自己的证据；
+ * - 稳定特征（`stableTrait === true`）→ false：基线特征不因短期证据漂移。
+ *
+ * @param {{evidenceCount?: number, spanDays?: number, reverseEvidence?: boolean, stableTrait?: boolean}} [input]
+ * @param {{minEvidence?: number, minSpanDays?: number}} [options] 覆盖默认阈值。
+ * @returns {boolean} true 才允许进入人格更新流程。
+ */
+export function shouldUpdatePersona(input = {}, options = {}) {
+  const source = input !== null && typeof input === 'object' ? input : {}
+  const minEvidence = Math.max(
+    2,
+    Number.isFinite(Number(options?.minEvidence))
+      ? Number(options.minEvidence)
+      : PERSONA_UPDATE_DEFAULTS.minEvidence,
+  )
+  const minSpanDays = Math.max(
+    1,
+    Number.isFinite(Number(options?.minSpanDays)) ? Number(options.minSpanDays) : PERSONA_UPDATE_DEFAULTS.minSpanDays,
+  )
+  const evidenceCount = Number(source.evidenceCount)
+  if (!Number.isFinite(evidenceCount) || evidenceCount < minEvidence) return false
+  const spanDays = Number(source.spanDays)
+  if (!Number.isFinite(spanDays) || spanDays < minSpanDays) return false
+  if (source.reverseEvidence === true) return false
+  if (source.stableTrait === true) return false
+  return true
+}
+
 export function createCognitionStore({ db, log, now = () => new Date().toISOString() }) {
   const selectProfile = db.prepare('SELECT * FROM cognitive_profiles WHERE character_id = ?')
   const upsertProfile = db.prepare(
@@ -78,10 +115,6 @@ export function createCognitionStore({ db, log, now = () => new Date().toISOStri
        source_type, source_id, source_turn_id, confidence, observed_at, created_at)
      VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   )
-  const updateObservationEpisode = db.prepare(
-    'UPDATE observations SET episode_id = ? WHERE id = ? AND character_id = ?',
-  )
-
   const selectBelief = db.prepare('SELECT * FROM beliefs WHERE id = ? AND character_id = ?')
   const findBelief = db.prepare(
     `SELECT * FROM beliefs
@@ -108,6 +141,17 @@ export function createCognitionStore({ db, log, now = () => new Date().toISOStri
     'SELECT * FROM belief_changes WHERE belief_id = ? AND character_id = ? ORDER BY at ASC, id ASC LIMIT ?',
   )
   const selectEpisodeOwner = db.prepare('SELECT id FROM episodes WHERE id = ? AND character_id = ?')
+  // v3.5.2（Phase 3 规范残余）：观察关联实体的归属校验（实体按角色隔离）。
+  const selectEntityOwner = db.prepare('SELECT id FROM entities WHERE id = ? AND character_id = ?')
+  const updateObservationLinks = db.prepare(
+    'UPDATE observations SET entity_id = ?, episode_id = ? WHERE id = ? AND character_id = ?',
+  )
+  // 按来源轮次反查观察（同一轮可以有多条，取最新一条）。
+  const findObservationBySourceTurn = db.prepare(
+    `SELECT * FROM observations
+      WHERE character_id = ? AND source_turn_id = ?
+      ORDER BY COALESCE(observed_at, created_at) DESC, created_at DESC, id DESC LIMIT 1`,
+  )
 
   function rowToProfile(row) {
     if (!row) return null
@@ -282,14 +326,59 @@ export function createCognitionStore({ db, log, now = () => new Date().toISOStri
       .filter(Boolean)
   }
 
-  function linkObservationToEpisode(observationId, episodeId, { characterId } = {}) {
+  /**
+   * v3.5.2（Phase 3 规范残余）：按来源轮次反查角色自己的一条观察。
+   *
+   * 只查当前角色的观察（跨角色一律 null）；同一轮有多条时取最新一条。
+   *
+   * @param {string} characterId 角色 id。
+   * @param {string} sourceTurnId 来源轮次 id。
+   * @returns {object|null} 观察对象；参数缺失/角色不符/不存在时 null。
+   */
+  function findObservationBySource(characterId, sourceTurnId) {
     const scope = String(characterId ?? '').trim()
-    if (scope.length === 0) return null
-    const observation = rowToObservation(selectObservation.get(String(observationId), scope))
+    const turn = String(sourceTurnId ?? '').trim()
+    if (scope.length === 0 || turn.length === 0) return null
+    return rowToObservation(findObservationBySourceTurn.get(scope, turn))
+  }
+
+  /**
+   * v3.5.2：把观察关联到实体 / Episode（可只给其中一个）。
+   *
+   * 归属校验：观察、实体、Episode 必须都属于 `characterId` 这个角色；
+   * 任何一项不属于当前角色都返回 null，绝不跨角色挂接。
+   *
+   * @param {string} observationId 观察 id。
+   * @param {{entityId?: string, episodeId?: string, characterId?: string}} [links]
+   * @returns {object|null} 更新后的观察；失败时 null。
+   */
+  function linkObservation(observationId, { entityId, episodeId, characterId } = {}) {
+    const scope = String(characterId ?? '').trim()
+    const id = String(observationId ?? '').trim()
+    if (scope.length === 0 || id.length === 0) return null
+    const observation = rowToObservation(selectObservation.get(id, scope))
     if (!observation) return null
-    if (selectEpisodeOwner.get(String(episodeId), scope) === undefined) return null
-    updateObservationEpisode.run(String(episodeId), String(observationId), scope)
-    return rowToObservation(selectObservation.get(String(observationId), scope))
+    const entityKey = typeof entityId === 'string' && entityId.trim().length > 0 ? entityId.trim() : null
+    const episodeKey = typeof episodeId === 'string' && episodeId.trim().length > 0 ? episodeId.trim() : null
+    // 什么都没给：不修改，直接返回现状（不是错误）。
+    if (entityKey === null && episodeKey === null) return observation
+    if (entityKey !== null && selectEntityOwner.get(entityKey, scope) === undefined) return null
+    if (episodeKey !== null && selectEpisodeOwner.get(episodeKey, scope) === undefined) return null
+    updateObservationLinks.run(
+      entityKey ?? observation.entityId,
+      episodeKey ?? observation.episodeId,
+      id,
+      scope,
+    )
+    log?.('observation-linked', { id, characterId: scope, entityId: entityKey, episodeId: episodeKey })
+    return rowToObservation(selectObservation.get(id, scope))
+  }
+
+  /** 兼容旧入口：只挂 Episode（内部走 linkObservation，归属校验一致）。 */
+  function linkObservationToEpisode(observationId, episodeId, { characterId } = {}) {
+    const episodeKey = String(episodeId ?? '').trim()
+    if (episodeKey.length === 0) return null
+    return linkObservation(observationId, { episodeId: episodeKey, characterId })
   }
 
   /**
@@ -539,7 +628,11 @@ export function createCognitionStore({ db, log, now = () => new Date().toISOStri
     profileHistory,
     createObservation,
     listObservations,
+    findObservationBySource,
+    linkObservation,
     linkObservationToEpisode,
+    // v3.5.2：纯函数也挂在 store 上，调用方拿服务时不用单独 import。
+    shouldUpdatePersona,
     createBelief,
     listBeliefs,
     updateBelief,

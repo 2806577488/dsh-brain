@@ -9,4 +9,9 @@ ok 8 - Phase 4 / Public Knowledge 已接入 memory service
 ok 9 - P4-03：同一轮次可创建多个不同事项，不静默丢弃
 ok 10 - P4-01：options.characterId 不能覆盖 Boundary 解析出的角色
 ok 11 - R01：公共知识进入 Context Composer（PUBLIC_KNOWLEDGE）
-全部通过：11 项
+ok 12 - Phase 4.2 / observation 关联已接入 memory service
+ok 13 - P3-07：认知段预算按优先级装箱，先丢 PUBLIC/SHARED/长期，保留观察与档案
+ok 14 - P3-07：预算充足时低优先类别仍保留（不滥用预算）
+ok 15 - P3-08：观察按 sourceTurnId 查找，关联 Entity/Episode 校验归属
+ok 16 - P3-09：人格更新阈值拒绝单次证据 / 短跨度 / 稳定特征
+全部通过：16 项

@@ -20,6 +20,13 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v3.6.0：Phase 2 解耦、Phase 4.2/4.4、Phase 3 预算
+
+- Phase 2 医疗默认关闭：核心 schema 不建医疗表、动态加载扩展、实体/Episode 门禁；新增通用验收。
+- Phase 4.2：Structured Knowledge/Decision/Action/Artifact；4.4 Record Resolver；4.1 契约修复。
+- Phase 3：认知段预算、观察来源/关联、人格阈值。
+- 全量 35 个入口通过。
+
 ## v3.5.1：授权票据与 Phase 4 阻塞项修复
 
 - 授权审批改为宿主 HMAC 票据；字符串自称 user/system/admin 不能自批。

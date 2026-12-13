@@ -1,5 +1,17 @@
 # 变更记录
 
+## v3.6.0 — Phase 2 解耦、Phase 4.2/4.4、Phase 3 预算
+
+- Phase 2：医疗默认 `domains.medical=false`；核心 schema 不再建 cases/encounters/case_notes；
+  memory 动态加载医疗模块；实体中医字段/医患提示词/匿名病例门禁；Episode 类型与参与者可注册；
+  新增 `phase2-generic` 15 项通用验收。
+- Phase 4.2：新增 Structured Knowledge / Decision / Action / Artifact 四族 API；
+  4.1 契约修复（completed_at、actor/sourceTurnId、updateSummary、recordType、relation）。
+- Phase 4.4：新增 `continuity-resolver.js`，输出 matched/candidate/ambiguous/multi_related 等状态。
+- Phase 3：认知段预算/优先级、observation source 查询、Entity/Episode 关联、人格阈值纯函数。
+- memory 接线：continuity 4.2 方法、observationBySource/Link、reset 清 4.2 表。
+- 测试：全量 35 个入口通过。
+
 ## v3.5.1 — 授权票据与 Phase 4 阻塞项修复
 
 - 授权审批改为宿主签名票据（HMAC）：`issueApprovalTicket` + `approveGrant({ticket})`；

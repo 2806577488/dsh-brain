@@ -251,58 +251,143 @@ function workingBudgetOf(config, moodState, traitsUser) {
  * @param {string} [input.hardSafetyText] v2.3.6：命中硬安全时的"必须提示"约束（已渲染）。
  * @returns {{text: string, sections: string[], stats: object}}
  */
-/** v3.4.0（规范第九节）：把认知上下文渲染成带来源标签的短段落。 */
-function renderCognitiveContext(composed) {
-  if (!composed) return ''
-  const lines = []
-  const maxChars = 1000
-  const push = (line) => {
-    if (lines.join('\n').length + line.length + 1 > maxChars) return
-    lines.push(line)
+/** v3.5.2（Phase 3 规范残余）：认知段的默认总字符预算（约 1000）。 */
+export const COGNITIVE_BUDGET = 1000
+
+/** 认知段默认最多几行（预算之外的行数上限，最后一道保险）。 */
+export const COGNITIVE_MAX_LINES = 16
+
+/**
+ * v3.5.2（Phase 3 规范残余）：认知段的优先级分组。
+ *
+ * 数组顺序 = 渲染顺序 = 预算不足时的保留顺序：
+ *   当前观察 → 认知档案/状态 → 实体/Episode → 相关经历 → 观点 → 共享 → 长期。
+ * `cap` 是这一档的软上限：高优先档不能一家吃光预算（否则观点/共享永远进不来），
+ * 低优先档在总预算还有余量时仍可被回填进来；总预算不够时从最后一档起整档丢弃。
+ */
+const COGNITIVE_GROUPS = Object.freeze([
+  { key: 'observation', cap: 260 },
+  { key: 'archive', cap: 320 },
+  { key: 'experience', cap: 220 },
+  { key: 'relation', cap: 140 },
+  { key: 'belief', cap: 180 },
+  { key: 'shared', cap: 120 },
+  { key: 'longterm', cap: 100 },
+])
+
+/**
+ * v3.4.0（规范第九节）：把认知上下文渲染成带来源标签的短段落。
+ *
+ * v3.5.2：按规范优先级做**行级预算装箱**，不做字符级 `slice`：
+ *   - 一行是原子的：要么整行进，要么整行不进（半句比没有更糟）；
+ *   - 先按优先级 + 档位软上限装箱，再把被软上限压住的行按优先级回填；
+ *   - SELF_OBSERVATION / SELF_MEMORY 关键项排在最前，所以先丢的永远是
+ *     PUBLIC_KNOWLEDGE / SHARED_KNOWLEDGE / 长期关系这类低优先内容。
+ *
+ * @param {object|null} composed `memory.composeCognitiveContext()` 的结果。
+ * @param {{maxChars?: number, maxLines?: number}} [options] 预算（默认 1000 字符 / 16 行）。
+ * @returns {string} 空串表示没有可注入的认知内容。
+ */
+export function renderCognitiveContext(composed, options = {}) {
+  if (!composed || typeof composed !== 'object') return ''
+  const rawChars = Number(options.maxChars ?? COGNITIVE_BUDGET)
+  const maxChars = Number.isFinite(rawChars) && rawChars > 0 ? Math.max(80, rawChars) : COGNITIVE_BUDGET
+  const rawLines = Number(options.maxLines ?? COGNITIVE_MAX_LINES)
+  const maxLines = Number.isFinite(rawLines) && rawLines > 0 ? Math.max(1, rawLines) : COGNITIVE_MAX_LINES
+  /** 脏输入容错：非数组一律当空列表（纯函数不因脏数据抛错）。 */
+  const rowsOf = (value) => (Array.isArray(value) ? value : [])
+  /** @type {Array<{group: string, text: string, cost: number}>} 已按优先级排序。 */
+  const candidates = []
+  const push = (group, text) => {
+    const value = String(text ?? '').trim()
+    if (value.length === 0) return
+    candidates.push({ group, text: value, cost: value.length + 1 })
   }
   const profileSummary = composed.profile?.summary ?? composed.profile?.cognitiveSummary
-  if (profileSummary) {
-    push(`[SELF_MEMORY] 认知档案：${oneLine(profileSummary, 160)}`)
-  }
   const traits = composed.persona?.traits?.traits ?? composed.persona?.traits
+  // 1) 当前观察 —— 最高优先，预算再紧也先保住它。
+  for (const observation of rowsOf(composed.observations).slice(0, 4)) {
+    push('observation', `[SELF_OBSERVATION] ${oneLine(observation.content, 100)}`)
+  }
+  // 2) 认知档案 / 当前状态 / 人格倾向 —— 同属 SELF_MEMORY 关键项。
+  if (profileSummary) push('archive', `[SELF_MEMORY] 认知档案：${oneLine(profileSummary, 160)}`)
   if (traits && typeof traits === 'object' && Object.keys(traits).length > 0) {
     const entries = Object.entries(traits).filter(([, value]) => Number.isFinite(Number(value)))
-    push(
-      `[SELF_MEMORY] 人格倾向：${entries
-        .slice(0, 4)
-        .map(([key, value]) => `${key}=${Number(value).toFixed(2)}`)
-        .join(' / ')}`,
-    )
+    if (entries.length > 0) {
+      push(
+        'archive',
+        `[SELF_MEMORY] 人格倾向：${entries
+          .slice(0, 4)
+          .map(([key, value]) => `${key}=${Number(value).toFixed(2)}`)
+          .join(' / ')}`,
+      )
+    }
   }
   if (composed.mood) {
     push(
+      'archive',
       `[SELF_MEMORY] 当前状态：valence=${Number(composed.mood.valence).toFixed(2)} energy=${Number(composed.mood.energy).toFixed(2)}`,
     )
   }
-  for (const relationship of (composed.relationships ?? []).slice(0, 2)) {
+  // 3) 实体 / Episode —— 本轮相关的对象与经历。
+  const entityName = oneLine(composed.entity?.name ?? composed.entity?.title ?? '', 40)
+  if (entityName.length > 0) push('experience', `[SELF_MEMORY] 当前对象：${entityName}`)
+  if (composed.episode) {
+    push('experience', `[SELF_EXPERIENCE] 相关经历：${oneLine(composed.episode.summary ?? '', 120)}`)
+  }
+  // 4) 相关经历（关系互动状态）。
+  for (const relationship of rowsOf(composed.relationships).slice(0, 2)) {
     const relationType = relationship.relationshipType ?? relationship.relationship_type ?? relationship.type ?? '关系'
     const state = { ...(relationship.state ?? {}) }
     delete state._lastTurn
     push(
+      'relation',
       `[SELF_MEMORY] 与${relationship.targetType}:${relationship.targetId} 的${relationType}：${JSON.stringify(state)}`,
     )
   }
-  if (composed.episode) push(`[SELF_EXPERIENCE] 相关经历：${oneLine(composed.episode.summary ?? '', 120)}`)
-  for (const observation of (composed.observations ?? []).slice(0, 3)) {
-    push(`[SELF_OBSERVATION] ${oneLine(observation.content, 100)}`)
+  // 5) 观点 —— 低一档，预算不够时先丢。
+  for (const belief of rowsOf(composed.beliefs).slice(0, 3)) {
+    push('belief', `[${belief.sourceTag ?? 'SELF_BELIEF'}] ${oneLine(belief.proposition, 100)}`)
   }
-  for (const belief of (composed.beliefs ?? []).slice(0, 3)) {
-    push(`[${belief.sourceTag ?? 'SELF_BELIEF'}] ${oneLine(belief.proposition, 100)}`)
-  }
-  for (const shared of (composed.sharedKnowledge ?? []).slice(0, 3)) {
+  // 6) 共享知识 —— 更低一档。
+  for (const shared of rowsOf(composed.sharedKnowledge).slice(0, 3)) {
     push(
+      'shared',
       `[SHARED_KNOWLEDGE] 来自 ${shared.sourceCharacterId} 的共享知识：${oneLine(shared.content, 100)}`,
     )
   }
-  for (const item of (composed.publicKnowledge ?? []).slice(0, 3)) {
-    push(`[PUBLIC_KNOWLEDGE] ${oneLine(item.title, 60)}：${oneLine(item.content, 100)}`)
+  // 7) 长期知识 —— 最低一档，超预算时最先整档丢。
+  for (const item of rowsOf(composed.publicKnowledge).slice(0, 3)) {
+    push('longterm', `[PUBLIC_KNOWLEDGE] ${oneLine(item.title, 60)}：${oneLine(item.content, 100)}`)
   }
-  return lines.slice(0, 10).join('\n')
+  if (candidates.length === 0) return ''
+
+  const caps = new Map(COGNITIVE_GROUPS.map((group) => [group.key, group.cap]))
+  const groupUsed = new Map()
+  const picked = new Set()
+  let used = 0
+  // 第一遍：按优先级装箱，每档不超过自己的软上限（行是原子单位）。
+  for (const candidate of candidates) {
+    if (picked.size >= maxLines) break
+    if (used + candidate.cost > maxChars) continue
+    const cap = caps.get(candidate.group) ?? 0
+    const spent = groupUsed.get(candidate.group) ?? 0
+    if (spent + candidate.cost > cap) continue
+    picked.add(candidate)
+    used += candidate.cost
+    groupUsed.set(candidate.group, spent + candidate.cost)
+  }
+  // 第二遍：总预算还有余量时，把被档位软上限压住的行按优先级补回来。
+  for (const candidate of candidates) {
+    if (picked.size >= maxLines) break
+    if (picked.has(candidate)) continue
+    if (used + candidate.cost > maxChars) continue
+    picked.add(candidate)
+    used += candidate.cost
+  }
+  const lines = []
+  for (const candidate of candidates) if (picked.has(candidate)) lines.push(candidate.text)
+  return lines.slice(0, maxLines).join('\n')
 }
 
 export function buildContextText(input) {
@@ -826,6 +911,29 @@ export function buildContextText(input) {
     turnLimit: Math.max(1, Number(config.entityTurnLimit ?? 3)),
     related: entityRelated,
   })
+  // v3.5.2（Phase 3 规范残余）：认知段在**预算计算之前**渲染，长度从这里预留 ——
+  // 否则它会像早期的实体段一样挤爆 `maxChars`，最后把收尾提示/最后一行切掉。
+  let cognitiveSection = ''
+  const configuredCognitiveChars = Number(config.cognitiveMaxChars)
+  const cognitiveBudget =
+    Number.isFinite(configuredCognitiveChars) && configuredCognitiveChars > 0
+      ? Math.max(80, configuredCognitiveChars)
+      : COGNITIVE_BUDGET
+  try {
+    if (memory && typeof memory.composeCognitiveContext === 'function') {
+      const focusEntityId = entityProfiles.map((item) => item?.id).find((id) => typeof id === 'string' && id.length > 0)
+      cognitiveSection = renderCognitiveContext(
+        memory.composeCognitiveContext({
+          sessionId: typeof input?.sessionId === 'string' ? input.sessionId : undefined,
+          ...(focusEntityId ? { entityId: focusEntityId } : {}),
+          limit: 6,
+        }),
+        { maxChars: cognitiveBudget },
+      )
+    }
+  } catch {
+    cognitiveSection = ''
+  }
   // v2.3.5（P0.5）：U 层安全/共享字段先注入（预留预算、不参与配额/冷却），
   // 再加一行「当前角色 + 叙事态」——切换角色必须显式、且常驻可见。
   const profileSection = renderUserProfileSection(userProfile)
@@ -836,6 +944,7 @@ export function buildContextText(input) {
   const normalizedFeltText = typeof feltText === 'string' ? feltText.trim() : ''
   const reserved =
     (entitySection.length > 0 ? entitySection.length + 2 : 0) +
+    (cognitiveSection.length > 0 ? cognitiveSection.length + 2 : 0) +
     (profileSection.length > 0 ? profileSection.length + 2 : 0) +
     (characterLine.length > 0 ? characterLine.length + 2 : 0) +
     (normalizedCompetenceText.length > 0 ? normalizedCompetenceText.length + 2 : 0) +
@@ -874,22 +983,9 @@ export function buildContextText(input) {
   // v2.3.0：实体优先（本轮提到的对象档案）放在最前面 —— 预算不够时最后丢它。
   if (entitySection.length > 0) parts.push({ kind: 'entity', text: entitySection, ids: [] })
   // v3.4.0（规范第九节）：把角色认知上下文接入运行时组装（失败不影响 prompt）。
-  let cognitiveSection = ''
-  try {
-    if (memory && typeof memory.composeCognitiveContext === 'function') {
-      const entityId = entityProfiles.map((item) => item?.id).find((id) => typeof id === 'string' && id.length > 0)
-      cognitiveSection = renderCognitiveContext(
-        memory.composeCognitiveContext({
-          sessionId: typeof input?.sessionId === 'string' ? input.sessionId : undefined,
-          ...(entityId ? { entityId } : {}),
-          limit: 6,
-        }),
-      )
-    }
-  } catch {
-    cognitiveSection = ''
-  }
+  // v3.5.2：内容已在预算阶段渲染（含优先级装箱），这里只做拼接；字符数记进 stats。
   if (cognitiveSection.length > 0) parts.push({ kind: 'cognitive', text: cognitiveSection, ids: [] })
+  stats.cognitive = { chars: cognitiveSection.length, budget: cognitiveBudget }
   const workItems = included.work
   if (workItems.length > 0) {
     parts.push({
@@ -938,8 +1034,9 @@ export function buildContextText(input) {
     const hint = needsUncertainHint() ? UNCERTAIN_HINT : ''
     return [...parts.map((part) => part.text), ...(hint.length > 0 ? [hint] : []), PROMPT_HINT].join('\n\n')
   }
-  // 丢弃顺序：self → user → work（实体段最后，且只能按整行裁）。
-  for (const kind of ['self', 'user', 'work']) {
+  // 丢弃顺序：self → user → work → cognitive（实体段最后，且只能按整行裁）。
+  // v3.5.2：cognitive 进了预算预留，极端情况下也要能整段丢，保证总长不超 maxChars。
+  for (const kind of ['self', 'user', 'work', 'cognitive']) {
     if (renderParts().length <= maxChars) break
     const index = parts.findIndex((part) => part.kind === kind)
     if (index >= 0) parts.splice(index, 1)

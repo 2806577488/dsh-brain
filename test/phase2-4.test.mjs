@@ -50,7 +50,9 @@ function createFakeCtx() {
 
 function boot(dir) {
   const ctx = createFakeCtx()
-  memoryPlugin.apply(ctx, { dataDir: dir })
+  // v3.5.1（Phase 2 解耦）：Phase 2.4 是**可选医疗扩展**套件，必须显式开域。
+  // 默认 `domains.medical=false` 时核心不加载 cases.js、不建医疗表。
+  memoryPlugin.apply(ctx, { dataDir: dir, domains: { medical: true } })
   return ctx
 }
 

@@ -206,3 +206,226 @@ candidate ──→ active ──→ paused ──→ active (恢复)
 - 本阶段只交付 store 与测试；`memory.js` 尚未暴露 `continuity*` 服务方法，也未接
   Composer/Resolver 的上下文注入（需要单独评审，避免与 Phase 3 边界逻辑纠缠）。
 - Decision / Action / Artifact / Structured Knowledge / Domain Registry 的表与 API 尚未实现。
+
+### 10.8 v3.5.2 契约修订（Phase 4.1 回归修复）
+
+以下修订已落在代码与测试里，**与上文 10.1–10.7 冲突时以本节为准**（§10 的「尚未实现
+Decision/Action/Artifact/Structured Knowledge」与「全量 32 个入口」表述已过期，4.2 见 §12）：
+
+| 项 | 修订前 | 修订后 | 回归用例 |
+|---|---|---|---|
+| `completed_at` | 任何非 `completed` 目标都写 `NULL`，归档即丢完成时间 | `archived` 保留 `completed_at`；只有 re-open 回 `active` 才清空 | `phase4-1` #2 |
+| 状态/关联事件审计 | `linkEntity` / `linkEpisode` / `addRelation` 固定 `actor='system'`、不带来源轮次 | 三者都接受 `actor` / `sourceTurnId` 方法参数并落到 timeline | `phase4-1` #11 |
+| 摘要重建 | 无更新入口，§3「摘要可重建」无法执行 | 新增 `updateSummary(recordId, summary, { characterId, expectedVersion?, reason?, actor?, sourceTurnId? })`：只改派生字段、`version + 1`、`version-conflict` 乐观并发、每次更新写 `summary_updated` 事件 | `phase4-1` #12 |
+| 未知 domain | 原始值被不可逆丢弃 | `domain_key` 仍降级为 `general_event`，同时保留 `raw_domain_key`（旧库在 store 创建时 `ALTER TABLE` 补列） | `phase4-1` #10 |
+| Relation 查询 | `listRelations` 只返回原始行 | 增加 `direction: 'outgoing' / 'incoming'` 与 `relationType` 过滤；`from`/`to` 两侧都写索引事件（`relation_added` / `relation_received`） | `phase4-1` #13 |
+| `recordType` | 仅入库 | `create` 透传入库、返回与 `listRecords` 过滤均可见（与 `domainKey` 同等待遇） | `phase4-1` #14 |
+| timeline 幂等键 | `(character_id, record_id, event_type, source_turn_id)` | 增加 `ref_id`：一轮可记多条知识/决策/行动，重放同一事件仍只记一次 | `phase4-1` #11、`phase4-2` #12 |
+| 表数量 | 5 张 | 9 张（4.2 新增 4 张，见 §12.1）；存储层 `tables` 断言随之更新 | `phase4-1` #10 |
+| 缺 Phase 2 表 | store 创建时 `db.prepare('... FROM entities')` 直接抛错，整库不可用 | 可选表缺失降级为「无关联能力」（关联返回 `false` + `continuity-prepare-skipped` 日志），store 仍可用 | 手工迁移验证（见下） |
+
+`test/phase4-1.test.mjs` 由 10 项扩到 **14 项**（新增审计、摘要重建、关系方向、recordType）。
+
+旧库升级路径已手工验证：`continuity_records` 补 `raw_domain_key`、旧 timeline 索引替换为
+`idx_continuity_timeline_turn_ref`、4.2 表懒建、缺 Phase 2 表时降级、旧数据可读。
+
+> 已知但属 `memory.js` 范围（本轮未改，需另一处修复）：`continuityList` 未转发
+> `recordType`（P4-09）、`continuityUpdateStatus` 未转发 `actor/sourceTurnId` 且 `source`
+> 是死参数（P4-05）、`continuityLinkEntity` / `continuityLinkEpisode` 的 `...options` 可
+> 覆盖 `characterId`（P4-01）、`reset` 的清理列表尚未包含 4.2 四张新表（P4-02 扩展）。
+> store 层已支持正确参数，接线修复只需改 `memory.js`。
+
+---
+
+## 11. 实现映射（Phase 4.4：`src/continuity-resolver.js`）
+
+本节是**当前代码事实**。Resolver 是独立新文件：不改 `continuity.js`、不写库、无全局状态，
+也不接 Composer（接线留给后续评审）。
+
+### 11.1 模块与依赖
+
+`createContinuityResolver({ continuity, thresholds?, includeInactive? })`：
+
+- `continuity` 可以是 `createContinuityStore()` 的返回值，也可以是提供同名只读方法的兼容对象
+  （鸭子类型）：`listRecords` / `getRecord` / `listEntities` / `listEpisodes`；
+- 只调用只读方法；缺失或抛错的方法受控降级为「没有该证据」，不阻塞其它证据；
+- 返回 `{ resolve }`，`resolve` 无内部可变状态：同一输入永远得到同一输出；
+- 导出 `RESOLVER_STATUSES`（7 个输出状态）、`RESOLVER_THRESHOLDS`、`RESOLVER_EVIDENCE_WEIGHTS`。
+
+### 11.2 `resolve` 契约
+
+输入：
+
+| 字段 | 说明 |
+|---|---|
+| `characterId` | 必需；缺失/空白 → `unresolved` + `missing-character`（fail-closed） |
+| `text` | 消息原文；用于标题命中与关键词证据 |
+| `entityIds` / `episodeIds` | 已识别的 Phase 2 对象 id；只比较 id，不读别名/正文 |
+| `explicitRecordId` | 调用方已确定的事项 id；最高置信 |
+| `limit` | matches 条数上限（默认 5，最大 50） |
+
+输出：`{ status, matches: [{ recordId, confidence, reasons }], reason }`。
+`matches` 按置信度降序，**同分按 `record_id` 字典序**——从不参考 `updated_at` / 最近活动。
+
+### 11.3 证据与置信度
+
+证据权重（`RESOLVER_EVIDENCE_WEIGHTS`），概率式合并 `1 - Π(1 - w)`（单调、有界）：
+
+| 证据 | 权重 | 理由 key | 说明 |
+|---|---|---|---|
+| 显式 record_id | 1.0 | `explicit-record-id` | 直接 matched，不再计算其它证据 |
+| 标题完全一致（去标点归一后比较） | 0.88 | `title-exact` | |
+| 消息包含标题（标题 ≥ 4 字） | 0.78 | `title-contains` | |
+| 标题包含消息（消息 ≥ 6 字） | 0.50 | `title-partial` | 弱候选 |
+| 单个实体关联 | 0.55 | `entity:<id>` | 中置信 |
+| 单个 Episode 关联 | 0.50 | `episode:<id>` | 中置信 |
+| 关键词/标题相似 | ≤ 0.60 | `keyword-overlap:<n>` | 中文 2-gram + 英文词、去停用词；标题分词 < 2 不参与；单 token 需覆盖率 ≥ 60% |
+
+阈值：`match = 0.72`、`candidate = 0.3`、`nearTie = 0.12`。
+
+### 11.4 状态判定
+
+| 条件 | status | reason |
+|---|---|---|
+| 显式 record_id 命中（任意状态，含 completed/archived） | matched | explicit-record-id |
+| 显式 record_id 在当前角色下不存在 | new_record | explicit-record-id-missing |
+| 强证据（≥ 0.72）记录 ≥ 2，且证据来源共享（同一实体/Episode/同一标题/同一批关键词） | ambiguous | shared-evidence |
+| 强证据记录 ≥ 2，且证据来源互不相交 | multi_related | independent-evidence |
+| 唯一强证据，但次候选 ≥ candidate 且差值 < nearTie | ambiguous | shared-evidence / near-tie |
+| 唯一强证据 | matched | strong-evidence |
+| 仅中置信候选 | candidate | weak-evidence |
+| 中置信候选接近（差值 < nearTie） | ambiguous | near-tie |
+| 有事项信号（事项词 / entityIds / episodeIds）但无候选 | new_record | no-existing-record / no-matching-record |
+| 无事项信号且无候选 | unrelated | no-existing-record / no-matching-record |
+| 无任何输入（无文本、无 id） | unresolved | no-signal |
+| 缺 characterId | unresolved | missing-character |
+| store 不可用（无 listRecords/getRecord） | unresolved | resolver-unavailable |
+
+不变量：
+
+- 没有任何证据时 `matches` 必为空，绝不返回最近记录或低分记录顶替；
+- 单一实体/Episode 只到 candidate，不会单凭一个共享实体改写事项边界；
+- 同一实体同时指向两个记录 → ambiguous（证据共享），不能算 multi_related；
+- `multi_related` 是「一条消息并行涉及多个事项」，各事项保留自己的边界，不合并成一条。
+
+### 11.5 生命周期与角色边界
+
+- 自动识别只看未结束事项（`candidate/active/paused`）；`completed/archived` 只能被显式
+  `explicitRecordId` 命中（re-open 走显式路径），避免新消息被接进已结束事项；
+- `includeInactive: true` 可打开全状态识别（供管理/审计场景）；
+- 所有读取都带 `characterId`，并本地再校验记录的 `characterId` 归属（兼容不守边界的假 store）；
+- `record_id` 在角色内唯一：A 的 id 在 B 空间「不存在」，不会被跨角色读取；
+- 只读：`resolve` 前后 `continuity_records` / `continuity_timeline` 等表行数不变。
+
+### 11.6 测试
+
+`test/phase4-resolver.test.mjs`（`node test/phase4-resolver.test.mjs`）覆盖 12 项：
+状态枚举与工厂、显式 record_id（含不存在 / 跨角色）、显式标题（exact / contains）、实体关联
+（单实体 candidate、双实体 matched）、Episode 关联、无证据三态（空输入 unresolved / 闲聊
+unrelated / 新事项 new_record，均不绑定最近记录）、双候选歧义与 limit、多事项 multi_related、
+角色隔离与缺角色、生命周期过滤、确定性与只读（行数不变）、鸭子类型兼容 store。
+
+---
+
+## 12. 实现映射（Phase 4.2：Structured Knowledge / Decision / Action / Artifact）
+
+本节是**当前代码事实**（`src/continuity.js`，v3.5.2）。4.2 只扩 store 与表：不改 Phase 2/3
+表、不写 `db.js` 的 `SCHEMA_VERSION`；新表仍由 store 创建时 `CREATE TABLE IF NOT EXISTS`
+建（懒建表的已知限制见 §10.7 / P4-17）。
+
+### 12.1 新增表
+
+| 表 | 关键列 | 唯一 / 幂等约束 |
+|---|---|---|
+| `continuity_knowledge` | `knowledge_id, character_id, record_id, knowledge_type, content, status, confidence, source, ref_type, ref_id, content_hash, source_turn_id, created_at, updated_at` | 部分唯一索引 `(character_id, record_id, knowledge_type, content_hash, source_turn_id) WHERE source_turn_id IS NOT NULL`；普通索引 `(character_id, record_id, knowledge_type, created_at)` |
+| `continuity_decisions` | `decision_id, character_id, record_id, title, rationale, status, confidence, source, supersedes_decision_id, source_turn_id, decided_at, created_at, updated_at` | 部分唯一索引 `(character_id, record_id, source_turn_id, title) WHERE source_turn_id IS NOT NULL` |
+| `continuity_actions` | `action_id, character_id, record_id, title, detail, status, priority, owner, due_at, completed_at, source, source_turn_id, created_at, updated_at` | 部分唯一索引 `(character_id, record_id, source_turn_id, title) WHERE source_turn_id IS NOT NULL` |
+| `continuity_artifacts` | `artifact_id, character_id, record_id, artifact_type, title, ref_type, ref_id, description, source, source_turn_id, created_at` | 唯一索引 `(character_id, record_id, artifact_type, ref_id)` |
+
+边界：
+
+- 四张表全部带 `character_id` 与 `source_turn_id`；所有读写以角色为第一过滤条件，
+  缺角色一律 fail-closed（`null` / `[]`），不做单角色回退；
+- `continuity_artifacts` 只存引用（`ref_type` + `ref_id`：path / url / 实体 id）与 ≤500 字说明，
+  **没有 content/body 列**，不复制文件内容；
+- `continuity_knowledge` 正文 ≤2000 字；`ref_type/ref_id` 只引用 Phase 3 的 observation/belief id，
+  不复制其正文；`content_hash`（sha1 前 16 位）只用于去重，不是正文副本；
+- 决策的 `supersedes_decision_id` 指向同事项的旧决策，旧行永不删除（§6）。
+
+### 12.2 API
+
+| API | 说明 |
+|---|---|
+| `addKnowledge({ characterId, recordId, knowledgeType?, content, status?, confidence?, source?, refType?, refId?, sourceTurnId?, actor? })` | 追加知识；同轮同类型同内容幂等；空正文 / 缺记录 / 跨角色返回 `null` |
+| `listKnowledge(recordId, { characterId, knowledgeType?, status?, limit? })` | 按写入顺序；过滤条件「非空即生效」 |
+| `getKnowledge(knowledgeId, { characterId })` | 取回 |
+| `createDecision({ characterId, recordId, title, rationale?, status?, confidence?, source?, supersedesDecisionId?, sourceTurnId?, actor? })` | 建决策；同轮同标题幂等；替代目标必须存在且属于同一事项，否则 `null` |
+| `getDecision(decisionId, { characterId })` / `listDecisions(recordId, { characterId, status?, limit? })` | 取回 / 列表 |
+| `updateDecisionStatus(decisionId, nextStatus, { characterId, reason?, actor?, sourceTurnId? })` | 返回 `{ ok, decision?, reason?, changed? }` |
+| `createAction({ characterId, recordId, title, detail?, status?, priority?, owner?, dueAt?, source?, sourceTurnId?, actor? })` | 建行动；同轮同标题幂等 |
+| `getAction(actionId, { characterId })` / `listActions(recordId, { characterId, status?, limit? })` | 取回 / 列表 |
+| `updateActionStatus(actionId, nextStatus, { characterId, reason?, actor?, sourceTurnId? })` | 返回 `{ ok, action?, reason?, changed? }` |
+| `addArtifact({ characterId, recordId, artifactType?, title?, refType?, refId, description?, source?, sourceTurnId?, actor? })` | 只存引用；同类型同引用幂等；`title` 缺省取引用末段 |
+| `getArtifact(artifactId, { characterId })` / `listArtifacts(recordId, { characterId, artifactType?, limit? })` | 取回 / 列表 |
+
+### 12.3 状态机
+
+**决策**（旧决策不删除，`superseded` 为终态）：
+
+```
+proposed ──→ accepted / rejected / deferred / revised
+    │                 │
+    └─────────────────┴──→ superseded（被新决策替代 / 显式作废，不复活）
+```
+
+- 允许：`proposed → {accepted, rejected, deferred, revised, superseded}`；
+  `accepted / rejected → {revised, superseded}`；`deferred → {accepted, rejected, revised, superseded}`；
+  `revised → {accepted, rejected, superseded}`；`superseded → ∅`；
+- 同状态 no-op；`decided_at` 在离开 `proposed` 时写入，回 `proposed` 清空；
+- 每次真实变更写 `decision_status_changed`，`ref_id = <decision_id>#<新状态>`
+  （同轮多次变更各有审计，不被幂等键吞掉）。
+
+**Action**：
+
+```
+pending ⇄ in_progress ⇄ blocked
+   │            │
+   ├──→ completed ──→ pending / in_progress（re-open）
+   ├──→ cancelled ──→ pending
+   └──→ deferred ──→ pending / in_progress / cancelled
+```
+
+- `completed` 写 `completed_at`；re-open（→ `pending` / `in_progress`）清空；其它目标保留；
+- 同状态 no-op；每次真实变更写 `action_status_changed`，`ref_id = <action_id>#<新状态>`。
+
+### 12.4 幂等、审计与事务
+
+- **幂等**：知识 `(记录, 类型, 内容指纹, 轮次)`；决策 / 行动 `(记录, 轮次, 标题)`；
+  产物 `(记录, 类型, 引用)`。重放返回既有行且**不覆盖**原字段（内容 / 标题 / 置信度均不改写）；
+  同一轮多个不同知识 / 决策 / 行动可以并存（不重演 P4-03「一轮多事项被吞」）。
+- **审计**：每次真实写入追加一条 timeline 事件（`knowledge_added` / `decision_created` /
+  `decision_superseded` / `decision_status_changed` / `action_created` / `action_status_changed` /
+  `artifact_added`），只带引用 id、`actor`、`source_turn_id`，不复制正文；
+  被拒绝的调用（非法迁移 / 跨角色 / 缺记录）不写事件。
+- **事务**：主表 + 时间线 + `updated_at` 在同一 `BEGIN IMMEDIATE` 内；外层已有事务时加入外层，
+  失败向上抛由外层回滚，不留「主表已写、审计缺失」的半成品。
+- **受控降级**：未知 `knowledgeType` → `note`、未知知识 `status` → `active`、
+  未知决策 `status` → `proposed`、未知行动 `status` → `pending`、未知 `artifactType` → `other`，
+  均写日志、不抛错；过滤条件「非空即生效」，不静默忽略未知过滤值。
+
+### 12.5 测试
+
+`test/phase4-2.test.mjs`（`node test/phase4-2.test.mjs`）覆盖 13 项：知识 9 类型与过滤、
+知识幂等（同轮同类同内容只记一次 / 同类不同内容并存 / 不覆盖）、知识角色隔离、
+假设不升级事实与 disputed / Phase 3 引用、决策创建与幂等、决策状态机（含终态）、
+决策替代链（旧决策保留）、Action 状态机与 `completed_at` 语义、Action 幂等与隔离、
+Artifact 只引用不复制内容、未知枚举降级、审计事件与拒绝不留痕、表结构与幂等索引。
+
+`test/phase4-1.test.mjs` 同步扩到 14 项（见 §10.8）。
+
+### 12.6 尚未接线
+
+- `memory.js` 还未暴露 `continuity*Knowledge/Decision/Action/Artifact` 服务方法；
+  Composer 也未加载这些对象（§7 的上下文顺序留给后续接线评审）；
+- Domain Registry / Domain Extension 属 Phase 4.3；Record Resolver 见 §11；
+- `memory.reset` 的清理列表尚未包含 4.2 的四张表（属 `memory.js` 范围，见 §10.8 注）。

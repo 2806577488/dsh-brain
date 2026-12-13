@@ -6,11 +6,12 @@
  *
  * - 本模块是**可选医疗领域扩展**，不是 Phase 2 通用核心；Phase 2 验收项只有
  *   通用 Entity / Alias / Character Entity Knowledge / Episode / Reference Resolver。
- * - 通用核心**不得 import 本模块**，也不得依赖 `cases` / `encounters` / `case_notes`
- *   三张表（表由领域扩展自建，核心 schema 不反向污染）。
- * - 只有显式启用 `DOMAIN_KEY='medical'` 的 Domain Extension 才加载本模块；未启用时
- *   这些表可以不建、相关 API 返回 null / [] / {ok:false}，通用功能不受影响。
- * - 本次改动只加标注与常量，**不删除函数、不改任何函数行为**（Phase 2.4 交付保留）。
+ * - 通用核心**不得静态 import 本模块**，也不得依赖 `cases` / `encounters` /
+ *   `case_notes` 三张表（`MEDICAL_SCHEMA_SQL` 由本模块 `ensureMedicalSchema` 自建，
+ *   核心 schema 不再包含它们）。
+ * - 只有显式启用 `domains.medical` 时 `memory.js` 才惰性加载本模块（语法级
+ *   `require('./cases.js')`，核心文件里没有指向本模块的静态 import）；未启用时
+ *   这些表不建、相关 API 返回 null / [] / {ok:false}，通用功能不受影响。
  *
  * - Patient 仍是 `entities(kind='patient')`；
  * - Case 是"一次病例/诊疗过程"（可多段），不把 Episode 当患者；
@@ -26,6 +27,72 @@ export const DOMAIN_KEY = 'medical'
 
 /** 是否可选领域：true 表示不启用域扩展时核心不得依赖本模块及其数据表。 */
 export const OPTIONAL = true
+
+/**
+ * v3.5.1（Phase 2 解耦）：医疗扩展自带的 schema。
+ *
+ * 这三张表 + 三条索引原来混在核心 `src/db.js` 的 `SCHEMA_SQL` / `INDEX_SQL` 里，
+ * 现在移到这里，由扩展在首次加载时 `CREATE TABLE IF NOT EXISTS` 自建（与核心
+ * 共用同一 SQLite 连接）。因此：
+ * - 未启用 `domains.medical` 时核心**不建**这些表；
+ * - 旧库已存在同名表时 `IF NOT EXISTS` 幂等，不会重建/清空数据；
+ * - 核心 schema 演进不再需要改本模块，本模块演进也不再动核心。
+ */
+export const MEDICAL_SCHEMA_SQL = Object.freeze([
+  `CREATE TABLE IF NOT EXISTS cases (
+     id TEXT PRIMARY KEY,
+     character_id TEXT NOT NULL,
+     patient_entity_id TEXT NOT NULL,
+     title TEXT NOT NULL DEFAULT '',
+     status TEXT NOT NULL DEFAULT 'candidate',
+     hints TEXT NOT NULL DEFAULT '{}',
+     source_episode_id TEXT,
+     confidence REAL NOT NULL DEFAULT 0.5,
+     opened_at TEXT,
+     closed_at TEXT,
+     created_at TEXT NOT NULL,
+     updated_at TEXT NOT NULL
+   )`,
+  `CREATE TABLE IF NOT EXISTS encounters (
+     id TEXT PRIMARY KEY,
+     character_id TEXT NOT NULL,
+     case_id TEXT NOT NULL,
+     occurred_at TEXT NOT NULL,
+     summary TEXT NOT NULL DEFAULT '',
+     status TEXT NOT NULL DEFAULT 'completed',
+     source_session_id TEXT,
+     source_turn_id TEXT,
+     confidence REAL NOT NULL DEFAULT 0.5,
+     created_at TEXT NOT NULL,
+     updated_at TEXT NOT NULL,
+     UNIQUE(character_id, source_turn_id)
+   )`,
+  // 病例要点：症状/诊断/药物/检查/观察；source_type 区分用户陈述、推断、已核实。
+  `CREATE TABLE IF NOT EXISTS case_notes (
+     id TEXT PRIMARY KEY,
+     character_id TEXT NOT NULL,
+     case_id TEXT NOT NULL,
+     encounter_id TEXT,
+     kind TEXT NOT NULL,
+     text TEXT NOT NULL,
+     source_type TEXT NOT NULL DEFAULT 'user_said',
+     occurred_at TEXT,
+     source_turn_id TEXT,
+     confidence REAL NOT NULL DEFAULT 0.5,
+     created_at TEXT NOT NULL
+   )`,
+  'CREATE INDEX IF NOT EXISTS idx_cases_patient ON cases(character_id, patient_entity_id, status)',
+  'CREATE INDEX IF NOT EXISTS idx_encounters_case ON encounters(character_id, case_id, occurred_at)',
+  'CREATE INDEX IF NOT EXISTS idx_case_notes_case ON case_notes(character_id, case_id, occurred_at)',
+])
+
+/**
+ * 幂等建立医疗扩展 schema（扩展加载时调用一次即可；可在同一连接上重复调用）。
+ * @param {import('node:sqlite').DatabaseSync} db 核心连接。
+ */
+export function ensureMedicalSchema(db) {
+  for (const sql of MEDICAL_SCHEMA_SQL) db.exec(sql)
+}
 
 export const CASE_STATUSES = Object.freeze(['candidate', 'open', 'closed', 'archived'])
 export const ENCOUNTER_STATUSES = Object.freeze(['candidate', 'completed', 'archived'])
@@ -103,6 +170,10 @@ export function assessCaseContinuity({
 }
 
 export function createCaseStore({ db, log, now = () => new Date().toISOString() }) {
+  // v3.5.1（Phase 2 解耦）：store 初始化即自建扩展 schema（幂等；旧库已有表不受影响）。
+  // 必须在 prepare 之前执行：SQLite 在 prepare 阶段就会解析表名，表不存在会直接抛
+  // `no such table`。
+  ensureMedicalSchema(db)
   const selectOne = db.prepare('SELECT * FROM cases WHERE id = ? AND character_id = ?')
   const selectPatient = db.prepare('SELECT id, kind, status, merged_into FROM entities WHERE id = ? AND character_id = ?')
   const selectOpenByPatient = db.prepare(

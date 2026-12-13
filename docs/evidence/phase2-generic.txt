@@ -1,0 +1,16 @@
+﻿ok 1 - 默认配置：domains.medical=false（核心默认不加载医疗扩展）
+ok 2 - 通用实体：项目/人物可建，按规范名幂等
+ok 3 - 别名解析：结构化别名（含来源/置信度）可 resolved
+ok 4 - 歧义：同一别名两个实体 → ambiguous，不擅自选择
+ok 5 - 同一实体多段独立 Episode：标题/时间各自独立
+ok 6 - Episode 幂等：同一 (character, source_turn_id) 只建一条
+ok 7 - 参与者：多实体关联、按实体反查、不串到别的实体
+ok 8 - 时间线排序：episodeList 按 started_at 倒序
+ok 9 - 生命周期：合法迁移留审计，非法迁移拒绝
+ok 10 - A/B 隔离：B 读不到 A 的实体、别名、Episode
+ok 11 - 未绑定会话：实体/Episode 创建与查询 fail-closed
+ok 12 - 关域：核心不建 cases/encounters/case_notes（通用表仍在）
+ok 13 - 关域：11 个医疗 API 全走降级分支，不抛错
+ok 14 - 关域：通用抽取不产生 patient/case（医疗前缀退化为 person）
+ok 15 - 关域：reset()（表缺失）不抛错且清空通用记忆
+全部通过：15 项

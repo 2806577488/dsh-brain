@@ -26,7 +26,14 @@
 import { shortId } from './store.js'
 import { normalizeEntityAlias } from './db.js'
 
-/** 实体类型（按身份前缀推断）。 */
+/**
+ * 实体类型（按身份前缀推断）。
+ *
+ * v3.5.1（Phase 2 解耦）：`患者 / 病人 / 病号 → patient` 是**医疗领域**的类型词表，
+ * 只有启用 `domains.medical` 时才生效；医疗关闭时这些前缀退化为通用 `person`
+ * （「患者张三」仍然是一个可识别的人，只是不贴医疗标签）。
+ * 核心默认词表见 `CORE_ENTITY_KINDS`，不含任何医疗类型。
+ */
 export const ENTITY_KINDS = Object.freeze({
   患者: 'patient',
   病人: 'patient',
@@ -38,13 +45,36 @@ export const ENTITY_KINDS = Object.freeze({
   宠物: 'pet',
 })
 
+/** 核心默认实体类型（不含医疗值）。 */
+export const CORE_ENTITY_KINDS = Object.freeze({
+  客户: 'client',
+  来访者: 'client',
+  案主: 'client',
+  项目: 'project',
+  宠物: 'pet',
+})
+
 /**
- * 结构化字段的白名单（v2.3.0「睡眠期巩固」用）。
+ * 归一化领域开关。
  *
- * 规则抽取只能记住"原话片段"；真正有用的是字段化的东西：主诉、辨证、方药、复诊。
- * 这些由后台的低频 LLM 抽取，这里约束它只许写这几类，避免模型自由发挥出一堆没人看的键。
+ * 缺省（未传）= 医疗**开启**：低层函数/`createEntityStore` 被测试或旧调用方直接
+ * 使用时保持 v3.5.1 之前的行为。只有显式 `domains: { medical: false }` 才关闭，
+ * 这是 core 服务（`memory.js`）的默认路径。
  */
-export const ENTITY_FACT_KINDS = Object.freeze([
+function domainsOf(domains) {
+  const value = domains !== null && typeof domains === 'object' ? domains : {}
+  return { medical: value.medical !== false }
+}
+
+/** 按领域开关取实体类型词表（关闭医疗时不返回 `patient`）。 */
+export function entityKindsOf(domains) {
+  return domainsOf(domains).medical ? ENTITY_KINDS : CORE_ENTITY_KINDS
+}
+
+/**
+ * 医疗扩展的结构化字段白名单（中医/医疗专用）。核心默认不包含这些字段。
+ */
+export const MEDICAL_FACT_KINDS = Object.freeze([
   '主诉',
   '症状',
   '辨证',
@@ -54,8 +84,25 @@ export const ENTITY_FACT_KINDS = Object.freeze([
   '复诊',
   '检查',
   '过敏',
-  '备注',
 ])
+
+/** 核心默认结构化字段白名单（通用；不含医疗字段）。 */
+export const CORE_FACT_KINDS = Object.freeze(['备注', '要点', '约定', '进展'])
+
+/**
+ * 结构化字段的白名单（v2.3.0「睡眠期巩固」用）。
+ *
+ * 规则抽取只能记住"原话片段"；真正有用的是字段化的东西。v3.5.1 起医疗字段
+ * （主诉/辨证/处方…）属于 `MEDICAL_FACT_KINDS`，只在启用 `domains.medical`
+ * 时参与解析与写回；核心默认使用 `CORE_FACT_KINDS`。本导出保留「医疗开启时」
+ * 的完整列表，用于兼容直接用该常量的旧调用方。
+ */
+export const ENTITY_FACT_KINDS = Object.freeze([...MEDICAL_FACT_KINDS, '备注'])
+
+/** 按领域开关取结构化字段白名单。 */
+export function factKindsOf(domains) {
+  return domainsOf(domains).medical ? ENTITY_FACT_KINDS : CORE_FACT_KINDS
+}
 
 /**
  * 渲染时**不显示**类型标签的通用 fact.kind（v2.3.1）。
@@ -65,7 +112,10 @@ export const ENTITY_FACT_KINDS = Object.freeze([
  */
 const GENERIC_FACT_KINDS = new Set(['', 'note', 'mention', '备注', '通用', '普通'])
 
-/** 结构化抽取的 system prompt。 */
+/**
+ * 医疗域结构化抽取的 system prompt（`domains.medical: true` 时使用）。
+ * 默认提示词仍然指向医疗字段，保持低层直接调用（测试/旧调用方）的行为。
+ */
 export const ENTITY_EXTRACT_PROMPT = [
   '你在后台整理一段医患/客户对话里的对象要点。给你若干轮对话和一份已知对象名单。',
   '只输出一个 JSON 对象，不要 Markdown：',
@@ -75,8 +125,28 @@ export const ENTITY_EXTRACT_PROMPT = [
   'name 必须来自给定名单；没有可整理的返回 {"entities":[]}。',
 ].join('\n')
 
+/**
+ * 通用结构化抽取的 system prompt（`domains.medical: false` 时使用）。
+ *
+ * v3.5.1（Phase 2 解耦）：核心提示词不再出现「医患 / 主诉 / 辨证 / 处方」等医疗措辞，
+ * 只描述通用的「对象要点」，字段白名单也用核心的 `CORE_FACT_KINDS`。
+ */
+export const GENERIC_ENTITY_EXTRACT_PROMPT = [
+  '你在后台整理一段对话里的对象要点。给你若干轮对话和一份已知对象名单。',
+  '只输出一个 JSON 对象，不要 Markdown：',
+  '{"entities":[{"name":"张三","facts":[{"kind":"要点","text":"下周三前给出方案"},{"kind":"约定","text":"周五一起对齐进度"}]}]}',
+  `kind 只能取：${CORE_FACT_KINDS.join(' / ')}。`,
+  '要求：只写对话里明确出现的信息；每条 ≤ 40 字；不确定就不写；',
+  'name 必须来自给定名单；没有可整理的返回 {"entities":[]}。',
+].join('\n')
+
+/** 按领域开关取结构化抽取提示词（缺省 = 医疗开启，兼容旧调用方）。 */
+export function entityExtractPromptOf(domains) {
+  return domainsOf(domains).medical ? ENTITY_EXTRACT_PROMPT : GENERIC_ENTITY_EXTRACT_PROMPT
+}
+
 /** 组装结构化抽取的 messages（纯函数）。 */
-export function buildEntityExtractMessages({ turns = [], names = [] } = {}) {
+export function buildEntityExtractMessages({ turns = [], names = [], domains } = {}) {
   const body = [
     `已知对象：${names.join('、')}`,
     '',
@@ -87,11 +157,17 @@ export function buildEntityExtractMessages({ turns = [], names = [] } = {}) {
       return `${index + 1}. 用户：${user}\n   助手：${assistant}`
     }),
   ].join('\n')
-  return { system: ENTITY_EXTRACT_PROMPT, messages: [{ role: 'user', content: body }] }
+  return { system: entityExtractPromptOf(domains), messages: [{ role: 'user', content: body }] }
 }
 
-/** 解析模型返回的抽取 JSON（失败返回空数组，绝不抛）。 */
-export function parseEntityExtraction(text) {
+/**
+ * 解析模型返回的抽取 JSON（失败返回空数组，绝不抛）。
+ *
+ * v3.5.1：`options.domains` 控制字段白名单。医疗关闭时白名单只剩核心字段，
+ * 但**白名单外的 kind 原样保留**（不再静默改写成「备注」）——核心不再替扩展/
+ * 旧数据决定字段名，避免关闭域后存量字段被洗掉。
+ */
+export function parseEntityExtraction(text, options = {}) {
   const raw = String(text ?? '').replace(/```[a-zA-Z]*\n?/g, '')
   const start = raw.indexOf('{')
   const end = raw.lastIndexOf('}')
@@ -103,6 +179,8 @@ export function parseEntityExtraction(text) {
     return []
   }
   if (!decoded || typeof decoded !== 'object' || !Array.isArray(decoded.entities)) return []
+  const allowedKinds = factKindsOf(options.domains)
+  const medical = domainsOf(options.domains).medical
   const out = []
   for (const item of decoded.entities) {
     if (!item || typeof item !== 'object') continue
@@ -112,7 +190,7 @@ export function parseEntityExtraction(text) {
     for (const fact of Array.isArray(item.facts) ? item.facts : []) {
       if (!fact || typeof fact !== 'object') continue
       const kindRaw = String(fact.kind ?? '').trim()
-      const kind = ENTITY_FACT_KINDS.includes(kindRaw) ? kindRaw : '备注'
+      const kind = allowedKinds.includes(kindRaw) ? kindRaw : medical ? '备注' : kindRaw || '备注'
       const factText = flatten(fact.text ?? '', 120)
       if (factText.length === 0) continue
       facts.push({ kind, text: factText })
@@ -347,11 +425,18 @@ export function flatten(text, maxChars = 120) {
   return `${flat.slice(0, maxChars - 1)}…`
 }
 
-/** 从一句话里抽「候选实体」（规则；只认明确信号）。 */
-export function extractEntityCandidates(text) {
+/**
+ * 从一句话里抽「候选实体」（规则；只认明确信号）。
+ *
+ * v3.5.1：`options.domains.medical === false` 时医疗身份前缀（患者/病人/病号）
+ * 不再产出 `patient` 类型，而是退化为通用 `person`——通用抽取不贴医疗标签，
+ * 但人名仍然可识别（不丢信息、不误建医疗档案）。
+ */
+export function extractEntityCandidates(text, options = {}) {
   const source = String(text ?? '')
   if (source.trim().length === 0) return []
   const found = new Map()
+  const kinds = entityKindsOf(options.domains)
 
   const add = (kind, name) => {
     const clean = name.replace(/\s+/g, '').trim()
@@ -366,7 +451,7 @@ export function extractEntityCandidates(text) {
   const prefixPattern =
     /(患者|病人|病号|客户|来访者|案主|项目|宠物)\s*[:：]?\s*([\u4e00-\u9fa5A-Za-z][\u4e00-\u9fa5A-Za-z0-9]{1,11})/gu
   for (const match of source.matchAll(prefixPattern)) {
-    const kind = ENTITY_KINDS[match[1]] ?? 'person'
+    const kind = kinds[match[1]] ?? 'person'
     // 只有「人」才要求首字是常见姓氏；项目/宠物名字随便叫。
     const requireSurname = kind === 'patient' || kind === 'client' || kind === 'person'
     const name = pickName(match[2], { requireSurname })
@@ -504,7 +589,14 @@ export function kindLabelOf(kind) {
  *
  * @param {{db: import('node:sqlite').DatabaseSync, log?: Function, now?: () => string}} input
  */
-export function createEntityStore({ db, log, now = () => new Date().toISOString() }) {
+export function createEntityStore({ db, log, now = () => new Date().toISOString(), domains } = {}) {
+  // v3.5.1（Phase 2 解耦）：医疗扩展的字段白名单 / 匿名病例分支只在显式开启时生效。
+  // 缺省（未传 domains）= 开启，保持低层直接调用（entity.test / case.test）的旧行为；
+  // memory.js 作为核心入口总是显式传 `{ medical: config.domains.medical }`。
+  const medicalEnabled = domainsOf(domains).medical
+  const factKinds = medicalEnabled ? ENTITY_FACT_KINDS : CORE_FACT_KINDS
+  /** 传给纯函数的领域选项（抽取/解析按同一开关，避免 store 与纯函数不一致）。 */
+  const domainOptions = Object.freeze({ domains: Object.freeze({ medical: medicalEnabled }) })
   /** v2.3.5（P0.5）：角色过滤。缺省默认单角色 `'self'`（旧行为逐字不变）。 */
   const characterIdOf = (options = {}) =>
     typeof options?.characterId === 'string' && options.characterId.length > 0 ? options.characterId : 'self'
@@ -965,6 +1057,7 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
 
   /** 本会话的匿名病例（没有就返回 null；v2.3.5 起同一会话里再按角色区分）。 */
   function sessionCase(sessionId, options = {}) {
+    if (!medicalEnabled) return null
     const key = String(sessionId ?? '').trim()
     if (key.length === 0) return null
     return rowToEntity(selectCaseBySession.get(key, characterIdOf(options)))
@@ -972,6 +1065,7 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
 
   /** 建一个匿名病例（kind='case'，名字=症状锚）。 */
   function createCase({ sessionId, anchor, characterId } = {}) {
+    if (!medicalEnabled) return null
     const key = String(sessionId ?? '').trim()
     const scoped = characterIdOf({ characterId })
     const cleanAnchor = flatten(anchor ?? '未命名', 24)
@@ -987,6 +1081,7 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
 
   /** 本会话「眼下在说」的匿名病例（焦点里的 case；没有就 null）。 */
   function currentCase(sessionId, options = {}) {
+    if (!medicalEnabled) return null
     const scoped = characterIdOf(options)
     return (
       focusEntities(sessionId, { characterId: scoped }).find((entity) => entity && entity.kind === 'case') ?? null
@@ -998,6 +1093,7 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
    * @returns {object|null}
    */
   function ensureSessionCase({ sessionId, anchor, switched = false, characterId } = {}) {
+    if (!medicalEnabled) return null
     const key = String(sessionId ?? '').trim()
     if (key.length === 0) return null
     const scoped = characterIdOf({ characterId })
@@ -1015,6 +1111,7 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
    * @returns {number} 迁移的关联数
    */
   function upgradeCaseToEntity(caseId, entityId, options = {}) {
+    if (!medicalEnabled) return 0
     if (!caseId || !entityId || caseId === entityId) return 0
     const scoped = characterIdOf(options)
     const caseEntity = get(caseId, { characterId: scoped })
@@ -1090,7 +1187,7 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
       const text = `${turn.user ?? ''}\n${turn.assistant ?? ''}`
       if (text.trim().length === 0) continue
       const namedHere = []
-      for (const candidate of extractEntityCandidates(text)) {
+      for (const candidate of extractEntityCandidates(text, domainOptions)) {
         const before = findByName(candidate.name, { characterId: scoped })
         const entity = upsert({ kind: candidate.kind, name: candidate.name, characterId: scoped })
         if (!entity) continue
@@ -1103,27 +1200,30 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
         handleOne(entity, turn)
       }
       // v2.3.3：没有名字也行 —— 患者语境 + 症状 → 本会话匿名病例。
-      const anchorInfo = extractCaseAnchor(turn.user)
-      const namedEntity = namedHere.find((item) => item.kind !== 'case') ?? null
-      if (anchorInfo) {
-        const caseEntity = ensureSessionCase({
-          sessionId: turn.sessionId,
-          anchor: anchorInfo.anchor,
-          switched: anchorInfo.switched,
-          characterId: scoped,
-        })
-        if (caseEntity) {
-          if (namedEntity) {
-            // 同一轮/同会话里既说了症状又给了名字：病例并入具名对象。
-            upgradeCaseToEntity(caseEntity.id, namedEntity.id, { characterId: scoped })
-          } else {
-            handleOne(caseEntity, turn)
+      // v3.5.1（Phase 2 解耦）：这是医疗扩展分支，未启用 `domains.medical` 时不执行。
+      if (medicalEnabled) {
+        const anchorInfo = extractCaseAnchor(turn.user)
+        const namedEntity = namedHere.find((item) => item.kind !== 'case') ?? null
+        if (anchorInfo) {
+          const caseEntity = ensureSessionCase({
+            sessionId: turn.sessionId,
+            anchor: anchorInfo.anchor,
+            switched: anchorInfo.switched,
+            characterId: scoped,
+          })
+          if (caseEntity) {
+            if (namedEntity) {
+              // 同一轮/同会话里既说了症状又给了名字：病例并入具名对象。
+              upgradeCaseToEntity(caseEntity.id, namedEntity.id, { characterId: scoped })
+            } else {
+              handleOne(caseEntity, turn)
+            }
           }
+        } else if (namedEntity) {
+          // 之前是匿名病例，本轮才给出名字：并入具名对象（轮次/要点一起搬走）。
+          const existingCase = sessionCase(turn.sessionId, { characterId: scoped })
+          if (existingCase) upgradeCaseToEntity(existingCase.id, namedEntity.id, { characterId: scoped })
         }
-      } else if (namedEntity) {
-        // 之前是匿名病例，本轮才给出名字：并入具名对象（轮次/要点一起搬走）。
-        const existingCase = sessionCase(turn.sessionId, { characterId: scoped })
-        if (existingCase) upgradeCaseToEntity(existingCase.id, namedEntity.id, { characterId: scoped })
       }
     }
     return { entities: created, links }
@@ -1231,6 +1331,40 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
   }
 
   /**
+   * v3.5.1（通用兜底）：本会话「最近提到过」的具名对象。
+   *
+   * 关闭医疗后没有匿名病例兜底，但指代词（他/她/这个）仍应接回本会话最近聊到的
+   * 对象。只按 `entity_turns.session_id` + 角色过滤，不引入任何医疗语义。
+   * 语句懒编译（旧库/精简测试库缺 `status` 列时也用 `e.*` 兼容）。
+   */
+  let recentSessionEntitiesStmt = null
+  function recentSessionEntities(sessionId, limit = 2, options = {}) {
+    const key = String(sessionId ?? '').trim()
+    if (key.length === 0) return []
+    const scoped = characterIdOf(options)
+    const cap = Math.max(1, Number(limit) || 2)
+    if (recentSessionEntitiesStmt === null) {
+      recentSessionEntitiesStmt = db.prepare(
+        `SELECT e.* FROM entity_turns et
+           JOIN entities e ON e.id = et.entity_id
+          WHERE et.session_id = ? AND e.character_id = ?
+          GROUP BY e.id
+          ORDER BY MAX(COALESCE(et.at, e.created_at)) DESC
+          LIMIT ?`,
+      )
+    }
+    try {
+      return recentSessionEntitiesStmt
+        .all(key, scoped, cap)
+        .map(rowToEntity)
+        .filter((entity) => entity && entity.status === 'active')
+        .slice(0, cap)
+    } catch {
+      return []
+    }
+  }
+
+  /**
    * 本轮「在说谁」的完整解析（表意识）。
    *
    * 1. 用户这一句点了名 → 用它，并把焦点记下来；
@@ -1258,21 +1392,24 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
       const named = entities.find((item) => item.kind !== 'case')
       if (existingCase && named) upgradeCaseToEntity(existingCase.id, named.id, { characterId: scoped })
     } else {
-      // v2.3.3：没有名字时的对象识别 —— 先说「病例锚」，再退指代词。
       const source = String(text ?? '')
-      const anchorInfo = extractCaseAnchor(source)
       const hasAnaphor = ANAPHOR_RE.test(source)
       let caseEntity = null
-      if (anchorInfo) {
-        caseEntity = ensureSessionCase({
-          sessionId,
-          anchor: anchorInfo.anchor,
-          switched: anchorInfo.switched,
-          characterId: scoped,
-        })
-      } else if (hasAnaphor) {
-        // 已有病例 + 本轮在说「他/这个」→ 继续当前病例（焦点里的 case）。
-        caseEntity = currentCase(sessionId, { characterId: scoped })
+      if (medicalEnabled) {
+        // v2.3.3：没有名字时的对象识别 —— 先说「病例锚」，再退指代词。
+        // v3.5.1（Phase 2 解耦）：医疗关闭时不进入任何病例分支。
+        const anchorInfo = extractCaseAnchor(source)
+        if (anchorInfo) {
+          caseEntity = ensureSessionCase({
+            sessionId,
+            anchor: anchorInfo.anchor,
+            switched: anchorInfo.switched,
+            characterId: scoped,
+          })
+        } else if (hasAnaphor) {
+          // 已有病例 + 本轮在说「他/这个」→ 继续当前病例（焦点里的 case）。
+          caseEntity = currentCase(sessionId, { characterId: scoped })
+        }
       }
       if (caseEntity) {
         entities = [caseEntity]
@@ -1280,6 +1417,11 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
       } else if (hasAnaphor) {
         // v2.3.1：焦点继承必须有**指代词**；没有病例时才退回历史焦点。
         entities = focusEntities(sessionId, ttlMs === undefined ? { characterId: scoped } : { ttlMs, characterId: scoped })
+        // v3.5.1（通用兜底）：焦点未建立/已过期时，接回「本会话最近提到过的对象」。
+        // 这替代了匿名病例在通用路径里的兜底作用，且不引入任何医疗语义。
+        if (entities.length === 0) {
+          entities = recentSessionEntities(sessionId, limit, { characterId: scoped })
+        }
         viaFocus = entities.length > 0
       } else {
         return { profiles: [], viaFocus: false, related: [] }
@@ -1307,7 +1449,9 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
   /**
    * 应用结构化抽取结果（v2.3.0 睡眠期巩固）。
    *
-   * 只接受已知对象（名单由调用方给），同文本去重；`kind` 不在白名单里的一律落「备注」。
+   * 只接受已知对象（名单由调用方给），同文本去重。
+   * v3.5.1：`kind` 白名单按 `domains.medical` 切换；医疗关闭时未知 kind **原样保留**
+   * （不再由核心替扩展决定字段名），医疗开启时保持旧行为（白名单外落「备注」）。
    * @returns {number} 新增字段条数
    */
   function applyExtraction(name, items, options = {}) {
@@ -1320,9 +1464,8 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
       if (!fact || typeof fact !== 'object') continue
       const factText = flatten(fact.text ?? '', 120)
       if (factText.length === 0 || existing.has(factText)) continue
-      const kind = ENTITY_FACT_KINDS.includes(String(fact.kind ?? '').trim())
-        ? String(fact.kind).trim()
-        : '备注'
+      const rawKind = String(fact.kind ?? '').trim()
+      const kind = factKinds.includes(rawKind) ? rawKind : medicalEnabled ? '备注' : rawKind || '备注'
       const id = addFact(entity.id, { kind, text: factText, characterId: scoped })
       if (id) {
         created += 1

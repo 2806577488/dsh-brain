@@ -5,6 +5,9 @@
  *
  * 只验证 2.1 范围：实体跨会话识别、别名、候选/歧义、A/B 认知隔离、迁移。
  * Episode / 病例 / 指代解析属于 2.2–2.4。
+ *
+ * v3.5.1（Phase 2 解耦）：本套件是**通用门禁**，默认关域（`domains.medical=false`），
+ * 示例实体统一用通用 client/person/project，不再借用 `kind='patient'` 或医疗话术。
  */
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -75,8 +78,8 @@ try {
         id: 't1',
         sessionId: 's1',
         at: '2026-01-01T00:00:00.000Z',
-        user: '患者张三主诉头痛三天',
-        assistant: '先记录主诉',
+        user: '客户张三提到头痛三天',
+        assistant: '先记录要点',
       },
     ],
     { sessionId: 's1' },
@@ -111,11 +114,11 @@ try {
 
   check('歧义：同一别名对应两个实体时返回 ambiguous，不自动选择', () => {
     const store = memory.entities()
-    const first = store.upsert({ kind: 'patient', name: '甲患者', characterId: 'c-A' })
-    const second = store.upsert({ kind: 'patient', name: '乙患者', characterId: 'c-A' })
-    memory.entityAddAlias(first.id, { text: '那个病患', aliasType: 'description', confidence: 0.9, sessionId: 's1' })
-    memory.entityAddAlias(second.id, { text: '那个病患', aliasType: 'description', confidence: 0.9, sessionId: 's1' })
-    const result = memory.entityResolveEntity('那个病患', { sessionId: 's2' })
+    const first = store.upsert({ kind: 'client', name: '甲客户', characterId: 'c-A' })
+    const second = store.upsert({ kind: 'client', name: '乙客户', characterId: 'c-A' })
+    memory.entityAddAlias(first.id, { text: '那位负责人', aliasType: 'description', confidence: 0.9, sessionId: 's1' })
+    memory.entityAddAlias(second.id, { text: '那位负责人', aliasType: 'description', confidence: 0.9, sessionId: 's1' })
+    const result = memory.entityResolveEntity('那位负责人', { sessionId: 's2' })
     assert.equal(result.status, 'ambiguous', JSON.stringify(result))
     assert.equal(result.candidates.length, 2)
   })
@@ -184,7 +187,7 @@ try {
     )`)
     db.exec(
       `INSERT INTO entities(id, kind, name, aliases, character_id, created_at, updated_at)
-       VALUES('e-old', 'patient', '老李', '老李头,李师傅', 'c-A', '2026-01-01T00:00:00.000Z', '2026-01-02T00:00:00.000Z')`,
+       VALUES('e-old', 'client', '老李', '老李头,李师傅', 'c-A', '2026-01-01T00:00:00.000Z', '2026-01-02T00:00:00.000Z')`,
     )
     db.exec('PRAGMA user_version = 14')
     db.close()

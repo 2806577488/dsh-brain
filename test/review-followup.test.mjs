@@ -51,7 +51,9 @@ function createFakeCtx() {
 
 function boot(dir) {
   const ctx = createFakeCtx()
-  memoryPlugin.apply(ctx, { dataDir: dir })
+  // v3.5.1（Phase 2 解耦）：本套件含 2 项医疗用例（merged 患者建病例 / 读取侧病例），
+  // 显式开启 medical 域；默认关域时这些 API 按契约返回 null，不代表通用核心回归。
+  memoryPlugin.apply(ctx, { dataDir: dir, domains: { medical: true } })
   return ctx
 }
 

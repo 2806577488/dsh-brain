@@ -12,6 +12,8 @@ import * as memoryPlugin from '../src/plugins/memory.js'
 import * as personaPlugin from '../src/plugins/persona.js'
 import * as contextPlugin from '../src/plugins/context.js'
 import { approveGrant as approveWithTicket } from './grant-ticket.mjs'
+import { createCognitionStore, shouldUpdatePersona } from '../src/cognition.js'
+import { renderCognitiveContext } from '../src/context.js'
 
 function createCtx() {
   const services = new Map()
@@ -215,6 +217,137 @@ try {
     })
     const out = context.assemble({ sessionId: 's1', userText: '公开规则是什么' })
     assert.ok(out.text.includes('[PUBLIC_KNOWLEDGE]'))
+  })
+
+  check('Phase 4.2 / observation 关联已接入 memory service', () => {
+    const record = memory.continuityCreate({ title: '4.2 事项', domainKey: 'software_project' }, { sessionId: 's1' })
+    assert.ok(
+      memory.continuityKnowledgeAdd(
+        { recordId: record.recordId, knowledgeType: 'requirement', content: '需要支持导入' },
+        { sessionId: 's1' },
+      ) !== null,
+    )
+    assert.ok(
+      memory.continuityDecisionCreate(
+        { recordId: record.recordId, title: '采用 SQLite', decisionContent: '先用 SQLite' },
+        { sessionId: 's1' },
+      ) !== null,
+    )
+    assert.ok(
+      memory.continuityActionCreate(
+        { recordId: record.recordId, title: '补测试' },
+        { sessionId: 's1' },
+      ) !== null,
+    )
+    assert.ok(
+      memory.continuityArtifactAdd(
+        { recordId: record.recordId, artifactType: 'doc', title: '设计文档', refId: 'docs/x.md' },
+        { sessionId: 's1' },
+      ) !== null,
+    )
+    assert.equal(memory.continuityKnowledgeList(record.recordId, { sessionId: 's1' }).length, 1)
+    assert.equal(memory.continuityDecisionList(record.recordId, { sessionId: 's1' }).length, 1)
+    assert.equal(memory.continuityActionList(record.recordId, { sessionId: 's1' }).length, 1)
+    assert.equal(memory.continuityArtifactList(record.recordId, { sessionId: 's1' }).length, 1)
+    const obs = memory.observationList({ sessionId: 's1' }).find((item) => item.sourceTurnId)
+    assert.ok(obs !== undefined)
+    assert.ok(memory.observationBySource(obs.sourceTurnId, { sessionId: 's1' }) !== null)
+  })
+
+  check('P3-07：认知段预算按优先级装箱，先丢 PUBLIC/SHARED/长期，保留观察与档案', () => {
+    const composed = {
+      profile: { summary: '认知档案'.repeat(40) },
+      persona: { traits: { traits: { warmth: 0.6, detail: 0.5 } } },
+      mood: { valence: 0.5, energy: 0.5 },
+      observations: Array.from({ length: 6 }, (_, index) => ({ content: `观察${index}：${'细节'.repeat(40)}` })),
+      beliefs: [{ proposition: '一条观点', sourceTag: 'SELF_BELIEF' }],
+      sharedKnowledge: [{ sourceCharacterId: 'c-B', content: '共享的内容' }],
+      publicKnowledge: [{ title: '公开标题', content: '公开内容' }],
+      relationships: [],
+      episode: null,
+    }
+    const text = renderCognitiveContext(composed, { maxChars: 400 })
+    assert.ok(text.length > 0)
+    // 总预算硬上限（行级装箱，不是 slice）。
+    assert.ok(text.length <= 400, `chars=${text.length}`)
+    // 关键项先留：观察 + 档案。
+    assert.ok(text.includes('[SELF_OBSERVATION]'), text)
+    assert.ok(text.includes('[SELF_MEMORY]'), text)
+    // 低优先整档丢：共享 / 公开知识。
+    assert.ok(!text.includes('[SHARED_KNOWLEDGE]'), text)
+    assert.ok(!text.includes('[PUBLIC_KNOWLEDGE]'), text)
+    // 每一行都是完整行（有来源标签），说明没有字符级切半句。
+    const lines = text.split('\n')
+    assert.ok(lines.length > 0)
+    assert.ok(lines.every((item) => item.startsWith('[')), text)
+  })
+
+  check('P3-07：预算充足时低优先类别仍保留（不滥用预算）', () => {
+    const composed = {
+      profile: { summary: '简短档案' },
+      observations: [{ content: '一条观察' }],
+      beliefs: [{ proposition: '一条观点', sourceTag: 'SELF_BELIEF' }],
+      sharedKnowledge: [{ sourceCharacterId: 'c-B', content: '共享内容' }],
+      publicKnowledge: [{ title: '公开标题', content: '公开内容' }],
+    }
+    const text = renderCognitiveContext(composed, { maxChars: 1000 })
+    assert.ok(text.length <= 1000)
+    assert.ok(text.includes('[SELF_OBSERVATION]'), text)
+    assert.ok(text.includes('[SELF_MEMORY]'), text)
+    assert.ok(text.includes('[SELF_BELIEF]'), text)
+    assert.ok(text.includes('[SHARED_KNOWLEDGE]'), text)
+    assert.ok(text.includes('[PUBLIC_KNOWLEDGE]'), text)
+  })
+
+  check('P3-08：观察按 sourceTurnId 查找，关联 Entity/Episode 校验归属', () => {
+    const cognition = createCognitionStore({ db: memory.handle().db })
+    const entity = memory.entities().upsert({ kind: 'person', name: '关联实体', characterId: 'c-A' })
+    const foreignEntity = memory.entities().upsert({ kind: 'person', name: '别人的实体', characterId: 'c-B' })
+    const episode = memory.episodeCreate(
+      { title: '关联经历', summary: '一次可关联的经历', sourceTurnId: 'turn-link-source' },
+      { sessionId: 's1' },
+    )
+    assert.ok(entity?.id && foreignEntity?.id && episode?.id)
+    const observation = cognition.createObservation({
+      characterId: 'c-A',
+      content: '这条观察来自某一轮',
+      sourceTurnId: 'turn-link-source',
+    })
+    assert.ok(observation !== null)
+    // 按来源轮次反查：本角色查得到，别的角色查不到，不存在给 null。
+    assert.equal(cognition.findObservationBySource('c-A', 'turn-link-source')?.id, observation.id)
+    assert.equal(cognition.findObservationBySource('c-B', 'turn-link-source'), null)
+    assert.equal(cognition.findObservationBySource('c-A', 'turn-not-exist'), null)
+    // 关联实体 + Episode。
+    const linked = cognition.linkObservation(observation.id, {
+      entityId: entity.id,
+      episodeId: episode.id,
+      characterId: 'c-A',
+    })
+    assert.equal(linked?.entityId, entity.id)
+    assert.equal(linked?.episodeId, episode.id)
+    // 归属校验：别人的实体 / 不存在的 Episode 一律拒绝，且不改变已有关联。
+    assert.equal(cognition.linkObservation(observation.id, { entityId: foreignEntity.id, characterId: 'c-A' }), null)
+    assert.equal(cognition.linkObservation(observation.id, { episodeId: 'ep-not-exist', characterId: 'c-A' }), null)
+    const after = cognition.listObservations('c-A', { limit: 200 }).find((item) => item.id === observation.id)
+    assert.equal(after.entityId, entity.id)
+    assert.equal(after.episodeId, episode.id)
+  })
+
+  check('P3-09：人格更新阈值拒绝单次证据 / 短跨度 / 稳定特征', () => {
+    // 单次证据：拒绝。
+    assert.equal(shouldUpdatePersona({ evidenceCount: 1, spanDays: 30 }), false)
+    // 短跨度（同段时间里的一次性材料）：拒绝。
+    assert.equal(shouldUpdatePersona({ evidenceCount: 5, spanDays: 0 }), false)
+    // 稳定特征不该被短期证据改写：拒绝。
+    assert.equal(shouldUpdatePersona({ evidenceCount: 5, spanDays: 30, stableTrait: true }), false)
+    // 有反向证据：拒绝。
+    assert.equal(shouldUpdatePersona({ evidenceCount: 5, spanDays: 30, reverseEvidence: true }), false)
+    // 空/脏输入不崩。
+    assert.equal(shouldUpdatePersona({}), false)
+    assert.equal(shouldUpdatePersona(undefined), false)
+    // 多条证据 + 足够跨度：允许。
+    assert.equal(shouldUpdatePersona({ evidenceCount: 4, spanDays: 7 }), true)
   })
 } finally {
   ctx.disposeAll()

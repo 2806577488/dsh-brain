@@ -38,6 +38,9 @@ $node = 'C:\Users\Administrator\.dsh\dsh-runtimes\dsh-next-primary-runtime\depen
 & $node test\phase3-spec.test.mjs # 7 项：Phase 3 规范（自动认知/Composer/人格历史/curated）
 & $node test\phase4-1.test.mjs # 10 项：Phase 4.1 Continuity Record
 & $node test\phase3-public.test.mjs # 10 项：公共知识域隔离/软删除
+& $node test\phase4-2.test.mjs # 13 项：Structured Knowledge/Decision/Action/Artifact
+& $node test\phase4-resolver.test.mjs # 12 项：Record Resolver 状态机
+& $node test\phase2-generic.test.mjs # 15 项：无医疗的通用 Entity/Episode 验收
 & $node test\mood-fix-check.mjs   # 情绪回归探针
 & $node tools\verify-learning.mjs # 召回自学习端到端
 ```
