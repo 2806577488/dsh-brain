@@ -129,7 +129,7 @@ try {
   })
 
   check('M2：expired 列表不再被小 limit 截断；过去 expiresAt 创建即 expired', () => {
-    const fact = memory.upsertFact({ side: 'user', text: '过期事实', kind: 'other', characterId: 'c-A' }).fact
+    const fact = memory.upsertFact({ side: 'user', text: '过期事实', kind: 'other', sessionId: 's1' }).fact
     const expired = memory.accessGrantCreate(
       { recipientCharacterId: 'c-B', resourceType: 'memory_fact', resourceId: fact.id, expiresAt: '2020-01-01T00:00:00.000Z' },
       { sessionId: 's1' },
@@ -145,7 +145,7 @@ try {
   })
 
   check('M3：reevaluate 历史写入失败回滚；重试可补历史', () => {
-    const fact = memory.upsertFact({ side: 'user', text: '事务事实', kind: 'other', characterId: 'c-A' }).fact
+    const fact = memory.upsertFact({ side: 'user', text: '事务事实', kind: 'other', sessionId: 's1' }).fact
     const grant = memory.accessGrantCreate(
       { recipientCharacterId: 'c-B', resourceType: 'memory_fact', resourceId: fact.id, scope: 'single_resource' },
       { sessionId: 's1' },
@@ -168,7 +168,7 @@ try {
   })
 
   check('M5：belief 来源不一致（self_inference + sharedId）被拒绝', () => {
-    const fact = memory.upsertFact({ side: 'user', text: '来源一致性', kind: 'other', characterId: 'c-A' }).fact
+    const fact = memory.upsertFact({ side: 'user', text: '来源一致性', kind: 'other', sessionId: 's1' }).fact
     const grant = memory.accessGrantCreate(
       { recipientCharacterId: 'c-B', resourceType: 'memory_fact', resourceId: fact.id, scope: 'single_resource' },
       { sessionId: 's1' },
@@ -184,7 +184,7 @@ try {
   })
 
   check('M5：评估/交换路径也校验 grant 撤销', () => {
-    const fact = memory.upsertFact({ side: 'user', text: '撤销后评估', kind: 'other', characterId: 'c-A' }).fact
+    const fact = memory.upsertFact({ side: 'user', text: '撤销后评估', kind: 'other', sessionId: 's1' }).fact
     const grant = memory.accessGrantCreate(
       { recipientCharacterId: 'c-B', resourceType: 'memory_fact', resourceId: fact.id, scope: 'single_resource' },
       { sessionId: 's1' },
@@ -239,7 +239,7 @@ try {
   })
 
   check('U14：评估 confidence=null 保留旧值', () => {
-    const f = memory.upsertFact({ side: 'user', text: '评估置信度', kind: 'other', characterId: 'c-A' }).fact
+    const f = memory.upsertFact({ side: 'user', text: '评估置信度', kind: 'other', sessionId: 's1' }).fact
     const g = memory.accessGrantCreate(
       { recipientCharacterId: 'c-B', resourceType: 'memory_fact', resourceId: f.id, scope: 'single_resource' },
       { sessionId: 's1' },
@@ -256,7 +256,7 @@ try {
   })
 
   check('U12：撤销后的审计记录不再返回 content', () => {
-    const f = memory.upsertFact({ side: 'user', text: '审计内容', kind: 'other', characterId: 'c-A' }).fact
+    const f = memory.upsertFact({ side: 'user', text: '审计内容', kind: 'other', sessionId: 's1' }).fact
     const g = memory.accessGrantCreate(
       { recipientCharacterId: 'c-B', resourceType: 'memory_fact', resourceId: f.id, scope: 'single_resource' },
       { sessionId: 's1' },
@@ -274,7 +274,7 @@ try {
       kind: 'other',
       scopeKind: 'character',
       scopeId: 'c-A',
-      characterId: 'c-A',
+      sessionId: 's1',
     }).fact
     memory.rememberTurn({ user: 'U1 越权读取轮次', assistant: '好', sessionId: 's1', seq: 9001 })
     memory.rememberEpisode({ sessionId: 's1', summary: 'U1 越权读取情节', turnIds: [] })
@@ -308,6 +308,28 @@ try {
     const proxyCharacter = new Proxy({}, { get: () => 'c-A' })
     assert.deepEqual(memory.facts('user', proxyCharacter), [])
     assert.deepEqual(memory.recallOriginals('U1', proxyCharacter), [])
+  })
+
+  check('D2：写路径不再接受裸 characterId', () => {
+    assert.throws(
+      () => memory.upsertFact({ side: 'user', text: '裸角色写入', kind: 'other', characterId: 'c-A' }),
+      /可信角色上下文/,
+    )
+    const episode = memory.rememberEpisode({
+      sessionId: undefined,
+      characterId: 'c-A',
+      summary: '裸角色情节',
+      turnIds: [],
+    })
+    assert.equal(episode.inserted, 0)
+    assert.equal(memory.appendSummary('user', '裸角色摘要', { characterId: 'c-A' }), '')
+  })
+
+  check('D4：summaries 不再接受裸 characterId', () => {
+    assert.equal(memory.summaries('c-A').user.text, '')
+    assert.equal(memory.summaries({ characterId: 'c-A' }).user.text, '')
+    memory.appendSummary('user', 'D4 摘要', { sessionId: 's1' })
+    assert.ok(memory.summaries({ sessionId: 's1' }).user.text.includes('D4 摘要'))
   })
 
   ctx.disposeAll()

@@ -17,4 +17,6 @@ ok 16 - U14：评估 confidence=null 保留旧值
 ok 17 - U12：撤销后的审计记录不再返回 content
 ok 18 - U1：旧读取入口不接受裸 characterId / 伪造 boundary
 ok 19 - U1/Proxy：Proxy 不能伪造内部作用域或身份
-全部通过：19 项
+ok 20 - D2：写路径不再接受裸 characterId
+ok 21 - D4：summaries 不再接受裸 characterId
+全部通过：21 项

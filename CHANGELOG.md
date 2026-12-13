@@ -1,5 +1,17 @@
 # 变更记录
 
+## v3.3.8 — 写路径与摘要读取收口
+
+- `upsertFact` / `rememberEpisode` / `appendSummary` / `setSummary` 统一用
+  `scopeFromOptions`；裸 `characterId` 不再可写，多角色无绑定拒绝。
+- `summaries` 改为 boundary/sessionId 解析；内部改用
+  `summariesForCharacter`，不再暴露任意角色 id。
+- 测试迁移写入播种到 sessionId；`review-followup` 增至 21 项。
+- 全量 29 个入口通过。
+- 未关闭：`entities()`/`handle()` 内部 API、D7 多余信任参数、U2 信任根。
+
+## v3.3.7 — Proxy 绕过与视图修复
+
 ## v3.3.7 — Proxy 绕过与视图修复
 
 - 内部作用域从 Symbol 属性改为模块内 `WeakMap` 登记；Proxy 无法伪造。

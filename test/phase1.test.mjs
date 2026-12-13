@@ -216,7 +216,7 @@ try {
   evictMemory.setCharacter('evict-A', 'c-A')
   evictMemory.setCharacter('evict-B', 'c-B')
   check('事实淘汰：A 写满只淘汰 A，B 的事实原样保留', () => {
-    evictMemory.upsertFact({ side: 'user', text: 'B 的私有事实', kind: 'other', scopeKind: 'character', scopeId: 'c-B', characterId: 'c-B' })
+    evictMemory.upsertFact({ side: 'user', text: 'B 的私有事实', kind: 'other', scopeKind: 'character', scopeId: 'c-B', sessionId: 'evict-B' })
     for (let i = 0; i < 14; i += 1) {
       evictMemory.upsertFact({
         side: 'user',
@@ -224,7 +224,7 @@ try {
         kind: 'other',
         scopeKind: 'character',
         scopeId: 'c-A',
-        characterId: 'c-A',
+        sessionId: 'evict-A',
       })
     }
     const a = evictMemory.facts('user', { sessionId: 'evict-A' })
@@ -242,9 +242,9 @@ try {
   capMemory.setCharacter('cap-B', 'c-B')
   check('全局硬上限：只拒绝当前角色写入，不跨角色淘汰', () => {
     for (let i = 0; i < 5; i += 1) {
-      capMemory.upsertFact({ side: 'user', text: `A 满 ${i}`, kind: 'other', scopeKind: 'character', scopeId: 'c-A', characterId: 'c-A' })
+      capMemory.upsertFact({ side: 'user', text: `A 满 ${i}`, kind: 'other', scopeKind: 'character', scopeId: 'c-A', sessionId: 'cap-A' })
     }
-    capMemory.upsertFact({ side: 'user', text: 'B 想写入', kind: 'other', scopeKind: 'character', scopeId: 'c-B', characterId: 'c-B' })
+    capMemory.upsertFact({ side: 'user', text: 'B 想写入', kind: 'other', scopeKind: 'character', scopeId: 'c-B', sessionId: 'cap-B' })
     assert.equal(capMemory.facts('user', { sessionId: 'cap-A' }).length, 5)
     assert.equal(capMemory.facts('user', { sessionId: 'cap-B' }).length, 0)
   })
@@ -450,7 +450,7 @@ try {
     turnIds: [],
     at: new Date().toISOString(),
   })
-  strictMemory.appendSummary('user', 'A 的私有摘要：白鲸项目', { characterId: 'c-A' })
+  strictMemory.appendSummary('user', 'A 的私有摘要：白鲸项目', { sessionId: 'sess-A' })
   const brain = strictCtx.commandDefinitions.find((item) => item.name === 'brain')
   const runBrain = (rawInput, sessionId) => brain.handler({ rawInput, agent: { id: sessionId } })
 
@@ -474,8 +474,8 @@ try {
     })
     assert.ok(aEpisodes.length >= 1, 'A 没拿到自己的情节')
     assert.equal(bEpisodes.length, 0, 'B 拿到了 A 的情节')
-    assert.equal(strictMemory.summaries('c-B').user.text, '', 'c-B 继承了 A 的摘要')
-    assert.ok(strictMemory.summaries('c-A').user.text.includes('白鲸'))
+    assert.equal(strictMemory.summaries({ sessionId: 'sess-B' }).user.text, '', 'c-B 继承了 A 的摘要')
+    assert.ok(strictMemory.summaries({ sessionId: 'sess-A' }).user.text.includes('白鲸'))
     const aText = strictContext.assemble({ sessionId: 'sess-A', userText: '白鲸项目' }).text
     const bText = strictContext.assemble({ sessionId: 'sess-B', userText: '白鲸项目' }).text
     assert.ok(aText.includes('A 的私有摘要'), aText)
@@ -548,7 +548,7 @@ try {
       kind: 'other',
       scopeKind: 'session',
       scopeId: 'sess-shared',
-      characterId: 'c-P',
+      sessionId: 'sess-p',
     })
     acceptMemory.upsertFact({
       side: 'user',
@@ -556,7 +556,7 @@ try {
       kind: 'other',
       scopeKind: 'session',
       scopeId: 'sess-shared',
-      characterId: 'c-Q',
+      sessionId: 'sess-q',
     })
     assert.equal(acceptMemory.facts('user', { sessionId: 'sess-p' }).length, 1)
     assert.equal(acceptMemory.facts('user', { sessionId: 'sess-q' }).length, 1)
@@ -594,8 +594,8 @@ try {
   })
 
   check('P1-3：反馈按会话+角色隔离，A 的确认不影响 B', () => {
-    const factA = acceptMemory.upsertFact({ side: 'user', text: 'A 私有事实', kind: 'other', characterId: 'c-P' }).fact
-    const factB = acceptMemory.upsertFact({ side: 'user', text: 'B 私有事实', kind: 'other', characterId: 'c-Q' }).fact
+    const factA = acceptMemory.upsertFact({ side: 'user', text: 'A 私有事实', kind: 'other', sessionId: 'sess-p' }).fact
+    const factB = acceptMemory.upsertFact({ side: 'user', text: 'B 私有事实', kind: 'other', sessionId: 'sess-q' }).fact
     acceptMemory.markFactsInjected([factA.id, factB.id], { sessionId: 'sess-p', characterId: 'c-P' })
     acceptMemory.markFactsInjected([factB.id], { sessionId: 'sess-q', characterId: 'c-Q' })
     acceptMemory.observeFactFeedback('对', { sessionId: 'sess-p', characterId: 'c-P' })

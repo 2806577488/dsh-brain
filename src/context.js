@@ -324,7 +324,12 @@ export function buildContextText(input) {
   }
   // v2.5.0：摘要按当前角色取（拿不到角色时默认角色，但 denied 时 memory 已被上层置空）。
   const summaries =
-    memory && typeof memory.summaries === 'function' ? memory.summaries(scopedCharacter || 'self') : undefined
+    memory && typeof memory.summaries === 'function'
+      ? memory.summaries({
+          ...(typeof sessionId === 'string' && sessionId.length > 0 ? { sessionId } : {}),
+          ...(boundary !== undefined && boundary !== null ? { boundary } : {}),
+        })
+      : undefined
   const profile = memory && typeof memory.profile === 'function' ? memory.profile() : undefined
 
   // ---- v2.3.0：实体优先 + 表意识槽位 + 激活扩散 ----
@@ -2375,7 +2380,7 @@ function overview({ memory, mood, persona, context, config, sessionId = '' }) {
     const snapshot = memory.snapshot()
     const counts = snapshot.counts
     lines.push(`记忆：${counts.turns} 轮，user 侧 ${counts.facts.user} 条事实，self 侧 ${counts.facts.self} 条事实`)
-    const summaries = memory.summaries()
+    const summaries = memory.summaries({ sessionId })
     lines.push(`摘要：user ${summaries.user.text.length} 字 / self ${summaries.self.text.length} 字`)
     const parts = [
       `长期记忆：事实 ${counts.facts.user + counts.facts.self} / 情节 ${counts.episodes ?? 0} / 摘要 ${summaries.user.text.length + summaries.self.text.length} 字`,
@@ -2658,7 +2663,7 @@ function memoryView({ memory, context, sessionId = '' }) {
   // v2.5.0：摘要同样按角色取，命令面不展示其他角色。
   const viewSummaries =
     viewCharacter.length > 0 && typeof memory.summaries === 'function'
-      ? memory.summaries(viewCharacter)
+      ? memory.summaries({ sessionId })
       : { user: { text: '' }, self: { text: '' } }
   if (viewSummaries.user.text.length > 0) lines.push(`本角色用户侧摘要：${oneLine(viewSummaries.user.text, 120)}`)
   if (viewSummaries.self.text.length > 0) lines.push(`本角色助手侧摘要：${oneLine(viewSummaries.self.text, 120)}`)

@@ -81,15 +81,22 @@ sessionId → characterForSession()
 - 新增 Proxy 回归：`facts` / `recentTurns` / `recallOriginals` 对 Proxy
   返回空；`review-followup` 19 项。
 
+## v3.3.8：写路径与摘要读取收口
+
+- `upsertFact` / `rememberEpisode` / `appendSummary` / `setSummary` 统一用
+  `scopeFromOptions` 解析身份；裸 `characterId` 不再可写；多角色无绑定拒绝。
+- `summaries` 改为接受 boundary/sessionId；内部读取用
+  `summariesForCharacter`，不再暴露任意角色 id。
+- `memoryScopeOptions` / 情节视图 / 命令视图改用 session/boundary。
+- 测试：`review-followup` 21 项（新增 D2/D4）；全量 29 个入口通过。
+
 ## 仍未关闭（明确记录）
 
-- **D2 写路径**：`upsertFact` / `rememberEpisode` / `setSummary` /
-  `appendSummary` 仍可接受裸 characterId；跨角色写入需单独收紧。
 - **D3 内部暴露**：`memory.entities()` / `memory.handle()` 仍是受信任内部 API，
-  第三方插件不应使用；`entities.js` 的 `characterIdOf` 仅存在于 store 内部。
-- **D4 摘要读取**：`summaries(characterId)` 仍可指定角色；需改为
-  boundary/session 解析。
-- **D7/D8**：`queryTextFor`/`recentTextsFor` 仍传 session+character；
-  摘要写路径仍以 characterId 为身份。
+  第三方插件不应使用；`entities.js` 的 `characterIdOf` 只存在于 store 内部。
+- **D7**：`queryTextFor`/`recentTextsFor` 仍传 session+character（当前一致，
+  但多余信任参数）。
+- **D8**：部分内部摘要写路径（`setSummaryForCharacter`）仍以 characterId
+  为参数，仅限 memory 内部调用，不在 service 暴露。
 - **U2**：`boundaryFor` / `characterForSession` 是信任根，同进程插件威胁模型
   仍需宿主约束（见上文）。

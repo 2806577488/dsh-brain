@@ -61,7 +61,7 @@ try {
   const memory = ctx.get('brainMemory')
   memory.setCharacter('s1', 'c-A')
   memory.setCharacter('s2', 'c-B')
-  const fact = memory.upsertFact({ side: 'user', text: 'A 的事实', kind: 'other', characterId: 'c-A' }).fact
+  const fact = memory.upsertFact({ side: 'user', text: 'A 的事实', kind: 'other', sessionId: 's1' }).fact
   const grant = memory.accessGrantCreate(
     { recipientCharacterId: 'c-B', resourceType: 'memory_fact', resourceId: fact.id, scope: 'single_resource' },
     { sessionId: 's1' },
@@ -87,7 +87,7 @@ try {
   })
 
   check('M4：重新评估合并证据，不覆盖原有 refs', () => {
-    const fact5 = memory.upsertFact({ side: 'user', text: 'A 的第五条事实', kind: 'other', characterId: 'c-A' }).fact
+    const fact5 = memory.upsertFact({ side: 'user', text: 'A 的第五条事实', kind: 'other', sessionId: 's1' }).fact
     const grant5 = memory.accessGrantCreate(
       { recipientCharacterId: 'c-B', resourceType: 'memory_fact', resourceId: fact5.id, scope: 'single_resource' },
       { sessionId: 's1' },
@@ -176,7 +176,7 @@ try {
   })
 
   check('M2：懒过期 shared 可按 expired 查到，Composer 不注入', () => {
-    const fact2 = memory.upsertFact({ side: 'user', text: 'A 的第二条事实', kind: 'other', characterId: 'c-A' }).fact
+    const fact2 = memory.upsertFact({ side: 'user', text: 'A 的第二条事实', kind: 'other', sessionId: 's1' }).fact
     const grant2 = memory.accessGrantCreate(
       { recipientCharacterId: 'c-B', resourceType: 'memory_fact', resourceId: fact2.id, scope: 'single_resource' },
       { sessionId: 's1' },
@@ -232,7 +232,7 @@ try {
   })
 
   check('L1：评估部分更新保留旧 confidence/note', () => {
-    const fact3 = memory.upsertFact({ side: 'user', text: 'A 的第三条事实', kind: 'other', characterId: 'c-A' }).fact
+    const fact3 = memory.upsertFact({ side: 'user', text: 'A 的第三条事实', kind: 'other', sessionId: 's1' }).fact
     const grant3 = memory.accessGrantCreate(
       { recipientCharacterId: 'c-B', resourceType: 'memory_fact', resourceId: fact3.id, scope: 'single_resource' },
       { sessionId: 's1' },
@@ -245,7 +245,7 @@ try {
   })
 
   check('L3：已撤销 shared 再次交付返回 null', () => {
-    const fact4 = memory.upsertFact({ side: 'user', text: 'A 的第四条事实', kind: 'other', characterId: 'c-A' }).fact
+    const fact4 = memory.upsertFact({ side: 'user', text: 'A 的第四条事实', kind: 'other', sessionId: 's1' }).fact
     const grant4 = memory.accessGrantCreate(
       { recipientCharacterId: 'c-B', resourceType: 'memory_fact', resourceId: fact4.id, scope: 'single_resource' },
       { sessionId: 's1' },

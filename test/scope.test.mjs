@@ -233,7 +233,7 @@ try {
       kind: 'profile',
       scopeKind: 'character',
       scopeId: 'char-9',
-      characterId: 'char-9',
+      sessionId: 'scope-9',
     })
     const hit = memory
       .factsForPrompt('user', '我叫什么', 8, { sessionId: 'scope-9' })

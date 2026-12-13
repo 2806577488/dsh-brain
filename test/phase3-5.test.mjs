@@ -116,7 +116,7 @@ try {
     assert.equal(memory.cognitiveProfile({ sessionId: 's2' }), null, 'B 不应拥有 A 的档案')
   })
 
-  const fact = memory.upsertFact({ side: 'user', text: 'A 的私人事实', kind: 'other', characterId: 'c-A' }).fact
+  const fact = memory.upsertFact({ side: 'user', text: 'A 的私人事实', kind: 'other', sessionId: 's1' }).fact
   const grant = memory.accessGrantCreate(
     { recipientCharacterId: 'c-B', resourceType: 'memory_fact', resourceId: fact.id, scope: 'single_resource' },
     { sessionId: 's1' },
@@ -138,7 +138,7 @@ try {
   })
 
   check('H2：接收角色撤销 shared 后 get 返回 null', () => {
-    const fact2 = memory.upsertFact({ side: 'user', text: 'A 的第二条事实', kind: 'other', characterId: 'c-A' }).fact
+    const fact2 = memory.upsertFact({ side: 'user', text: 'A 的第二条事实', kind: 'other', sessionId: 's1' }).fact
     const grant2 = memory.accessGrantCreate(
       { recipientCharacterId: 'c-B', resourceType: 'memory_fact', resourceId: fact2.id, scope: 'single_resource' },
       { sessionId: 's1' },
@@ -150,7 +150,7 @@ try {
   })
 
   check('H2：共享知识过期后 get 返回 null', () => {
-    const fact3 = memory.upsertFact({ side: 'user', text: 'A 的第三条事实', kind: 'other', characterId: 'c-A' }).fact
+    const fact3 = memory.upsertFact({ side: 'user', text: 'A 的第三条事实', kind: 'other', sessionId: 's1' }).fact
     const grant3 = memory.accessGrantCreate(
       { recipientCharacterId: 'c-B', resourceType: 'memory_fact', resourceId: fact3.id, scope: 'single_resource' },
       { sessionId: 's1' },

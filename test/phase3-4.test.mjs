@@ -63,7 +63,7 @@ try {
   memory.setCharacter('s2', 'c-B')
   memory.setCharacter('s3', 'c-C')
 
-  const factA = memory.upsertFact({ side: 'user', text: 'A 的经验：风险评估优先', kind: 'other', characterId: 'c-A' }).fact
+  const factA = memory.upsertFact({ side: 'user', text: 'A 的经验：风险评估优先', kind: 'other', sessionId: 's1' }).fact
   const grant = memory.accessGrantCreate(
     { recipientCharacterId: 'c-B', resourceType: 'memory_fact', resourceId: factA.id, scope: 'single_resource' },
     { sessionId: 's1' },

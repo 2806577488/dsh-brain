@@ -15,6 +15,14 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v3.3.8：写路径与摘要读取收口
+
+- `upsertFact` / `rememberEpisode` / `appendSummary` / `setSummary` 只接受
+  boundary/sessionId；裸 characterId 不再可写。
+- `summaries` 改为 boundary/session 解析；内部用 `summariesForCharacter`。
+- 测试：`review-followup` 21 项；全量 29 个入口通过。
+- 未关闭：`entities()`/`handle()` 内部 API、D7 多余信任参数、U2 信任根。
+
 ## v3.3.7：Proxy 绕过与视图修复
 
 - 内部作用域改为模块内 `WeakMap` 登记，Proxy 无法伪造。

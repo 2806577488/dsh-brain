@@ -67,13 +67,13 @@ try {
     side: 'user',
     text: 'A 的私人事实一',
     kind: 'other',
-    characterId: 'c-A',
+    sessionId: 's1',
   }).fact
   const factA2 = memory.upsertFact({
     side: 'user',
     text: 'A 的私人事实二',
     kind: 'other',
-    characterId: 'c-A',
+    sessionId: 's1',
   }).fact
   const episodeA = memory.episodeCreate(
     { type: 'conversation', title: 'A 的经历摘要', summary: '只授权摘要', sourceTurnId: 'ep-share-1' },
@@ -231,7 +231,7 @@ try {
       { sessionId: 's1' },
     )
     assert.equal(memory.accessGrantRevoke(grant.id, { sessionId: 's2' }), null)
-    const foreignFact = memory.upsertFact({ side: 'user', text: 'B 的事实', kind: 'other', characterId: 'c-B' }).fact
+    const foreignFact = memory.upsertFact({ side: 'user', text: 'B 的事实', kind: 'other', sessionId: 's2' }).fact
     assert.equal(
       memory.accessGrantCreate(
         { recipientCharacterId: 'c-A', resourceType: 'memory_fact', resourceId: foreignFact.id },
@@ -256,7 +256,7 @@ try {
       side: 'user',
       text: 'A 后来新增的事实',
       kind: 'other',
-      characterId: 'c-A',
+      sessionId: 's1',
     }).fact
     const shared = memory.sharedKnowledgeDeliver(grant.id, { sessionId: 's2' })
     assert.equal(shared.sourceResourceId, factA1.id)

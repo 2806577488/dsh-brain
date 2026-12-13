@@ -1715,7 +1715,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
       for (const fact of selfFacts) {
         lines.push(`- [${kindLabel[fact.kind] ?? '其它'}] ${oneLine(fact.text, 120)}（权重 ${fact.weight.toFixed(2)}，见过 ${fact.hits} 次）`)
       }
-      const summaries = service.summaries(mirrorCharacter)
+      const summaries = summariesForCharacter(mirrorCharacter)
       lines.push('', '## 长期记忆摘要（user 侧）', '', summaries.user.text.length > 0 ? summaries.user.text : '（还没有生成）')
       lines.push('', '## 长期记忆摘要（self 侧）', '', summaries.self.text.length > 0 ? summaries.self.text : '（还没有生成）')
       // 情节记忆：后台消化产出的「小摘要 + 原文指针」，供工作记忆检索。
@@ -2210,29 +2210,10 @@ export function createMemoryService({ ctx, config, log, dir }) {
     const side = FACT_SIDES.includes(input?.side) ? input.side : 'user'
     const text = trimFactText(input?.text, config.maxFactChars)
     if (text.length === 0) throw new Error('事实文本不能为空')
-    // v2.5.0（验收修订）：角色必须来自显式 `characterId` / `scopeId` / 会话绑定；
-    // 不再回落到 `'self'`（缺角色 = 拒绝写入）。
-    const explicitCharacter =
-      typeof input?.characterId === 'string' && input.characterId.length > 0 ? input.characterId : ''
-    let characterId =
-      explicitCharacter.length > 0
-        ? explicitCharacter
-        : input?.scopeKind === 'character' && typeof input?.scopeId === 'string' && input.scopeId.length > 0
-          ? input.scopeId
-          : ''
-    if (characterId.length === 0 && typeof input?.sessionId === 'string' && input.sessionId.length > 0) {
-      const fromSession = characterForSession(input.sessionId)
-      if (fromSession !== null) characterId = fromSession
-    }
-    if (characterId.length === 0) {
-      // 代码适配层（不是数据库默认值）：仅单角色部署允许手工写入回退默认角色；
-      // 多角色部署缺角色 = 拒绝。
-      if (identityPolicyNow() === 'self-fallback') {
-        characterId = DEFAULT_CHARACTER_ID
-        log('fact-upsert-self-fallback', { side })
-      } else {
-        throw new Error('characterId 必须显式提供（多角色部署缺少角色时拒绝写入事实）')
-      }
+    // v3.3.8（复核 D2）：写入身份只能来自可信 boundary / sessionId / 单角色 self。
+    const characterId = scopeFromOptions(input)
+    if (characterId === null) {
+      throw new Error('事实写入缺少可信角色上下文（boundary/sessionId；多角色裸 characterId 拒绝）')
     }
     const before = new Set(facts(side, internalScope(characterId)).map((fact) => fact.id))
     const result = mergeIntoDb(side, [{ ...input, text }], {
@@ -2786,19 +2767,13 @@ export function createMemoryService({ ctx, config, log, dir }) {
     if (summary.length === 0) return { inserted: 0, episodeId: null }
     // v2.3.5（P0.5）：情节挂角色（调用方没给就按会话绑定推）。
     const sessionId = typeof input?.sessionId === 'string' ? input.sessionId : null
-    const characterId =
-      typeof input?.characterId === 'string' && input.characterId.length > 0
-        ? input.characterId
-        : sessionId !== null
-          ? characterForSession(sessionId)
-          : identityPolicyNow() === 'self-fallback'
-            ? DEFAULT_CHARACTER_ID
-            : null
+    // v3.3.8（复核 D2）：不再优先使用裸 characterId。
+    const characterId = scopeFromOptions(input)
     if (characterId === null) {
       quarantineRow('memory_episodes', input?.id ?? null, { summary, sessionId }, 'denied-session-episode')
       return { inserted: 0, episodeId: null, quarantined: true }
     }
-    if (sessionId === null && !(typeof input?.characterId === 'string' && input.characterId.length > 0)) {
+    if (sessionId === null) {
       log('episode-legacy-self-fallback', { characterId })
     }
     const entry = {
@@ -2934,7 +2909,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
   function appendSummary(side, text, options = {}) {
     const target = FACT_SIDES.includes(side) ? side : 'user'
     // v2.5.0（验收修订）：摘要同样是私人记忆，必须显式归属角色。
-    const characterId = summaryCharacterOf(options)
+    const characterId = scopeFromOptions(options)
     if (characterId === null) {
       log('summary-write-denied', { side, reason: 'no-character' })
       return ''
@@ -2943,28 +2918,14 @@ export function createMemoryService({ ctx, config, log, dir }) {
     const value = String(text ?? '')
       .replace(/\s+/gu, ' ')
       .trim()
-    if (value.length === 0) return summaries(characterId)[target].text
-    const previous = summaries(characterId)[target].text
+    if (value.length === 0) return summariesForCharacter(characterId)[target].text
+    const previous = summariesForCharacter(characterId)[target].text
     if (previous.includes(value)) return previous
     const piece = value.length <= Math.max(24, limit / 3) ? value : `${value.slice(0, Math.max(23, Math.floor(limit / 3) - 1))}…`
     let next = previous.length > 0 ? `${previous}；${piece}` : piece
     if (next.length > limit) next = `…${next.slice(next.length - limit + 1)}`
-    setSummary(target, next, characterId)
+    setSummaryForCharacter(target, next, characterId)
     return next
-  }
-
-  /**
-   * 解析摘要写入角色：显式 `characterId` → 会话绑定 → 单角色部署回退。
-   * 多角色部署无法确定时返回 null（拒绝写入，而不是写进 self）。
-   */
-  function summaryCharacterOf(options = {}) {
-    if (typeof options.characterId === 'string' && options.characterId.trim().length > 0) {
-      return options.characterId.trim()
-    }
-    if (typeof options.sessionId === 'string' && options.sessionId.length > 0) {
-      return characterForSession(options.sessionId)
-    }
-    return identityPolicyNow() === 'self-fallback' ? DEFAULT_CHARACTER_ID : null
   }
 
   /** 按关键词召回（side 可指定 user / self / both）。 */
@@ -2999,8 +2960,8 @@ export function createMemoryService({ ctx, config, log, dir }) {
     return scored.slice(0, limit).map((item) => item.turn)
   }
 
-  /** 某角色的双向摘要（v2.5.0：按角色隔离；默认默认角色）。 */
-  function summaries(characterId = DEFAULT_CHARACTER_ID) {
+  /** 内部：某角色的双向摘要（不对外暴露 characterId 身份）。 */
+  function summariesForCharacter(characterId = DEFAULT_CHARACTER_ID) {
     const result = {
       user: { text: '', updatedAt: null },
       self: { text: '', updatedAt: null },
@@ -3014,6 +2975,15 @@ export function createMemoryService({ ctx, config, log, dir }) {
     return result
   }
 
+  /** 公共读取：只接受可信 boundary / sessionId / 单角色 self 回退。 */
+  function summaries(options = {}) {
+    const characterId = scopeFromOptions(options)
+    if (characterId === null) {
+      return { user: { text: '', updatedAt: null }, self: { text: '', updatedAt: null } }
+    }
+    return summariesForCharacter(characterId)
+  }
+
   /** 清洗历史摘要里混入的模板化噪声（一次性、幂等；返回是否改动）。 */
   function scrubSummaryNoise() {
     try {
@@ -3021,7 +2991,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
       let changed = false
       for (const row of characters) {
         const characterId = typeof row.character_id === 'string' && row.character_id.length > 0 ? row.character_id : DEFAULT_CHARACTER_ID
-        const current = summaries(characterId)
+        const current = summariesForCharacter(characterId)
         for (const side of FACT_SIDES) {
           const text = current[side].text
           if (text.length === 0) continue
@@ -3031,7 +3001,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
             .filter((piece) => piece.length > 0 && !NOISE_SUMMARY.test(piece))
           const next = kept.join('；').slice(0, 600)
           if (next !== text) {
-            setSummary(side, next, characterId)
+            setSummaryForCharacter(side, next, characterId)
             changed = true
           }
         }
@@ -3060,8 +3030,8 @@ export function createMemoryService({ ctx, config, log, dir }) {
     }
   }
 
-  /** 覆盖摘要（入库前强制去除噪声分句）。 */
-  function setSummary(side, text, characterId = DEFAULT_CHARACTER_ID) {
+  /** 内部：覆盖指定角色摘要（入库前强制去除噪声分句）。 */
+  function setSummaryForCharacter(side, text, characterId = DEFAULT_CHARACTER_ID) {
     const target = FACT_SIDES.includes(side) ? side : 'user'
     const scope = String(characterId ?? DEFAULT_CHARACTER_ID)
     const value = stripNoisePieces(String(text ?? '')).trim()
@@ -3074,7 +3044,16 @@ export function createMemoryService({ ctx, config, log, dir }) {
       )
       .run(scope, target, value, value.length, updatedAt)
     writeMarkdown()
-    return summaries(scope)
+    return summariesForCharacter(scope)
+  }
+
+  /** 公共覆盖摘要：只接受可信 boundary / sessionId / 单角色 self。 */
+  function setSummary(side, text, options = {}) {
+    const characterId = scopeFromOptions(options)
+    if (characterId === null) {
+      return { user: { text: '', updatedAt: null }, self: { text: '', updatedAt: null } }
+    }
+    return setSummaryForCharacter(side, text, characterId)
   }
 
   /** 是否该做一次事实抽取。 */
@@ -3300,7 +3279,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
       )
       // v2.3.1：水位在 await 之前取（原因同 runFactExtraction）。
       const watermark = maxTurnRowid()
-      const previous = summaries()
+      const previous = summariesForCharacter(DEFAULT_CHARACTER_ID)
       const route = resolveRoute(ctx, {})
       const output = await completeText(ctx, {
         route,
@@ -3330,8 +3309,8 @@ export function createMemoryService({ ctx, config, log, dir }) {
       })
       const parsed = parseDualSummary(output)
       if (!parsed) return
-      if (parsed.user.length > 0) setSummary('user', parsed.user)
-      if (parsed.self.length > 0) setSummary('self', parsed.self)
+      if (parsed.user.length > 0) setSummaryForCharacter('user', parsed.user, DEFAULT_CHARACTER_ID)
+      if (parsed.self.length > 0) setSummaryForCharacter('self', parsed.self, DEFAULT_CHARACTER_ID)
       setMeta(handle, 'memory.last_summary_rowid', watermark)
       log('summary-updated', { user: parsed.user.length, self: parsed.self.length })
     } catch (error) {
@@ -3385,7 +3364,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
 
   /** 快照（命令 / 测试 / 其它插件用）。 */
   function snapshot() {
-    const summary = summaries()
+    const summary = summariesForCharacter(DEFAULT_CHARACTER_ID)
     return {
       summaries: summary,
       facts: { user: facts('user', internalScopeAll()), self: facts('self', internalScopeAll()) },
