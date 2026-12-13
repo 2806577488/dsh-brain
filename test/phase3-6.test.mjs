@@ -59,10 +59,17 @@ const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-brain-phase3-6-'))
 try {
   const ctx = boot(path.join(ROOT, 'live'))
   const memory = ctx.get('brainMemory')
+  function activeGrant(input, options = {}) {
+    const grant = memory.accessGrantCreate(input, options)
+    if (grant === null) return null
+    return (
+      memory.accessGrantApprove(grant.id, { ...options, approver: 'user', approverKind: 'user' }) ?? grant
+    )
+  }
   memory.setCharacter('s1', 'c-A')
   memory.setCharacter('s2', 'c-B')
   const fact = memory.upsertFact({ side: 'user', text: 'A 的事实', kind: 'other', sessionId: 's1' }).fact
-  const grant = memory.accessGrantCreate(
+  const grant = activeGrant(
     { recipientCharacterId: 'c-B', resourceType: 'memory_fact', resourceId: fact.id, scope: 'single_resource' },
     { sessionId: 's1' },
   )
@@ -88,7 +95,7 @@ try {
 
   check('M4：重新评估合并证据，不覆盖原有 refs', () => {
     const fact5 = memory.upsertFact({ side: 'user', text: 'A 的第五条事实', kind: 'other', sessionId: 's1' }).fact
-    const grant5 = memory.accessGrantCreate(
+    const grant5 = activeGrant(
       { recipientCharacterId: 'c-B', resourceType: 'memory_fact', resourceId: fact5.id, scope: 'single_resource' },
       { sessionId: 's1' },
     )
@@ -177,7 +184,7 @@ try {
 
   check('M2：懒过期 shared 可按 expired 查到，Composer 不注入', () => {
     const fact2 = memory.upsertFact({ side: 'user', text: 'A 的第二条事实', kind: 'other', sessionId: 's1' }).fact
-    const grant2 = memory.accessGrantCreate(
+    const grant2 = activeGrant(
       { recipientCharacterId: 'c-B', resourceType: 'memory_fact', resourceId: fact2.id, scope: 'single_resource' },
       { sessionId: 's1' },
     )
@@ -195,7 +202,7 @@ try {
 
   check('M6：非法 expiresAt 拒绝创建；过期 pending 不能激活', () => {
     assert.equal(
-      memory.accessGrantCreate(
+      activeGrant(
         {
           recipientCharacterId: 'c-B',
           resourceType: 'memory_fact',
@@ -217,13 +224,16 @@ try {
       { sessionId: 's1' },
     )
     assert.ok(pending !== null)
-    assert.equal(memory.accessGrantActivate(pending.id, { sessionId: 's1' }), null)
+    assert.equal(
+      memory.accessGrantApprove(pending.id, { sessionId: 's1', approver: 'user', approverKind: 'user' }),
+      null,
+    )
     assert.equal(memory.accessGrantList({ sessionId: 's1' }).find((item) => item.id === pending.id).status, 'expired')
   })
 
   check('L4：非法初始 status 拒绝', () => {
     assert.equal(
-      memory.accessGrantCreate(
+      activeGrant(
         { recipientCharacterId: 'c-B', resourceType: 'memory_fact', resourceId: fact.id, status: 'revoked' },
         { sessionId: 's1' },
       ),
@@ -233,7 +243,7 @@ try {
 
   check('L1：评估部分更新保留旧 confidence/note', () => {
     const fact3 = memory.upsertFact({ side: 'user', text: 'A 的第三条事实', kind: 'other', sessionId: 's1' }).fact
-    const grant3 = memory.accessGrantCreate(
+    const grant3 = activeGrant(
       { recipientCharacterId: 'c-B', resourceType: 'memory_fact', resourceId: fact3.id, scope: 'single_resource' },
       { sessionId: 's1' },
     )
@@ -246,7 +256,7 @@ try {
 
   check('L3：已撤销 shared 再次交付返回 null', () => {
     const fact4 = memory.upsertFact({ side: 'user', text: 'A 的第四条事实', kind: 'other', sessionId: 's1' }).fact
-    const grant4 = memory.accessGrantCreate(
+    const grant4 = activeGrant(
       { recipientCharacterId: 'c-B', resourceType: 'memory_fact', resourceId: fact4.id, scope: 'single_resource' },
       { sessionId: 's1' },
     )

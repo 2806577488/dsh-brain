@@ -5,4 +5,5 @@ ok 4 - Context Composer 接入运行时 prompt，带来源标签
 ok 5 - 人格自动演化也写变化历史
 ok 6 - curated_summary 授权可以交付固化内容
 ok 7 - 关系更新用 sourceTurnId 幂等
-全部通过：7 项
+ok 8 - Phase 4 / Public Knowledge 已接入 memory service
+全部通过：8 项

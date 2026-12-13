@@ -1,6 +1,17 @@
 /**
  * Phase 2.4：Patient / Case / Encounter 分离。
  *
+ * **领域归属（v3.4.1 范围修正，见 docs/ARCHITECTURE-unified.md §4 与
+ * docs/PHASE2-scope-revision.md）：medical domain extension（可选）。**
+ *
+ * - 本模块是**可选医疗领域扩展**，不是 Phase 2 通用核心；Phase 2 验收项只有
+ *   通用 Entity / Alias / Character Entity Knowledge / Episode / Reference Resolver。
+ * - 通用核心**不得 import 本模块**，也不得依赖 `cases` / `encounters` / `case_notes`
+ *   三张表（表由领域扩展自建，核心 schema 不反向污染）。
+ * - 只有显式启用 `DOMAIN_KEY='medical'` 的 Domain Extension 才加载本模块；未启用时
+ *   这些表可以不建、相关 API 返回 null / [] / {ok:false}，通用功能不受影响。
+ * - 本次改动只加标注与常量，**不删除函数、不改任何函数行为**（Phase 2.4 交付保留）。
+ *
  * - Patient 仍是 `entities(kind='patient')`；
  * - Case 是"一次病例/诊疗过程"（可多段），不把 Episode 当患者；
  * - Encounter 是病例下的一次就诊/复诊；
@@ -9,6 +20,12 @@
  * 本模块只做数据与确定性冲突判断，不调用模型；所有查询必须显式传入 character_id。
  */
 import { shortId } from './store.js'
+
+/** 领域扩展标识：本模块属于 `medical` 领域（可选），非 Phase 2 通用核心。 */
+export const DOMAIN_KEY = 'medical'
+
+/** 是否可选领域：true 表示不启用域扩展时核心不得依赖本模块及其数据表。 */
+export const OPTIONAL = true
 
 export const CASE_STATUSES = Object.freeze(['candidate', 'open', 'closed', 'archived'])
 export const ENCOUNTER_STATUSES = Object.freeze(['candidate', 'completed', 'archived'])

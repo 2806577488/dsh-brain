@@ -52,6 +52,8 @@ import { createCaseStore } from './cases.js'
 import { createCognitionStore } from './cognition.js'
 import { createEvolutionStore } from './evolution.js'
 import { createSharingStore } from './sharing.js'
+import { createContinuityStore } from './continuity.js'
+import { createPublicKnowledgeStore } from './public-knowledge.js'
 import { rankEntityResolution } from './resolver.js'
 import { createLearningStore } from './learning.js'
 import { completeText, resolveRoute } from './llm.js'
@@ -775,6 +777,8 @@ export function createMemoryService({ ctx, config, log, dir }) {
   let cognitionRegistry
   let evolutionRegistry
   let sharingRegistry
+  let continuityRegistry
+  let publicKnowledgeRegistry
   let closed = false
   let loaded = false
   let extracting = false
@@ -1031,6 +1035,24 @@ export function createMemoryService({ ctx, config, log, dir }) {
       sharingRegistry = createSharingStore({ db: handle.db, log })
     }
     return sharingRegistry
+  }
+
+  /** Phase 4.1：持续事项仓库（懒创建，共用同一连接）。 */
+  function continuityStore() {
+    if (handle === undefined) return null
+    if (continuityRegistry === null || continuityRegistry === undefined) {
+      continuityRegistry = createContinuityStore({ db: handle.db, log })
+    }
+    return continuityRegistry
+  }
+
+  /** Phase 3 公共知识（系统规则可读；不属于角色）。 */
+  function publicKnowledgeStore() {
+    if (handle === undefined) return null
+    if (publicKnowledgeRegistry === null || publicKnowledgeRegistry === undefined) {
+      publicKnowledgeRegistry = createPublicKnowledgeStore({ db: handle.db, log })
+    }
+    return publicKnowledgeRegistry
   }
 
   /**
@@ -4314,7 +4336,23 @@ export function createMemoryService({ ctx, config, log, dir }) {
       const store = sharingStore()
       if (!store) return null
       const characterId = entityCharacterOf(options)
-      return characterId === null ? null : store.activateGrant(grantId, { actorCharacterId: characterId })
+      if (characterId === null) return null
+      return store.approveGrant(grantId, {
+        approver: options.approver ?? characterId,
+        approverKind: options.approverKind,
+        reason: options.reason,
+      })
+    },
+    accessGrantApprove(grantId, options = {}) {
+      const store = sharingStore()
+      if (!store) return null
+      const characterId = entityCharacterOf(options)
+      if (characterId === null) return null
+      return store.approveGrant(grantId, {
+        approver: options.approver ?? characterId,
+        approverKind: options.approverKind,
+        reason: options.reason,
+      })
     },
     accessGrantRevoke(grantId, options = {}) {
       const store = sharingStore()
@@ -4464,6 +4502,89 @@ export function createMemoryService({ ctx, config, log, dir }) {
       if (shared === null || shared.recipientCharacterId !== recipient) return null
       const beliefs = reevaluateSharedBeliefs(shared, options.reason ?? 'manual-reevaluation')
       return { shared, beliefs }
+    },
+    /**
+     * Phase 4.1：持续事项（Continuity Record）。只引用 Entity/Episode，不复制。
+     */
+    continuityCreate(input = {}, options = {}) {
+      const store = continuityStore()
+      if (!store) return null
+      const characterId = entityCharacterOf(options)
+      if (characterId === null) return null
+      return store.createRecord({ ...input, characterId })
+    },
+    continuityGet(recordId, options = {}) {
+      const store = continuityStore()
+      if (!store) return null
+      const characterId = entityCharacterOf(options)
+      return characterId === null ? null : store.getRecord(String(recordId), { characterId })
+    },
+    continuityList(options = {}) {
+      const store = continuityStore()
+      if (!store) return []
+      const characterId = entityCharacterOf(options)
+      return characterId === null
+        ? []
+        : store.listRecords({ characterId, status: options.status, domainKey: options.domainKey, limit: options.limit })
+    },
+    continuityUpdateStatus(recordId, status, options = {}) {
+      const store = continuityStore()
+      if (!store) return null
+      const characterId = entityCharacterOf(options)
+      return characterId === null
+        ? null
+        : store.updateStatus(String(recordId), status, {
+            characterId,
+            reason: options.reason,
+            source: options.source,
+          })
+    },
+    continuityLinkEntity(recordId, entityId, options = {}) {
+      const store = continuityStore()
+      if (!store) return null
+      const characterId = entityCharacterOf(options)
+      return characterId === null
+        ? null
+        : store.linkEntity(String(recordId), String(entityId), { characterId, ...options })
+    },
+    continuityLinkEpisode(recordId, episodeId, options = {}) {
+      const store = continuityStore()
+      if (!store) return null
+      const characterId = entityCharacterOf(options)
+      return characterId === null
+        ? null
+        : store.linkEpisode(String(recordId), String(episodeId), { characterId, ...options })
+    },
+    continuityTimeline(recordId, options = {}) {
+      const store = continuityStore()
+      if (!store) return []
+      const characterId = entityCharacterOf(options)
+      return characterId === null ? [] : store.listTimeline(String(recordId), { characterId, limit: options.limit })
+    },
+    /**
+     * Phase 3：公共知识（系统规则；不隶属角色，不复制观察/观点）。
+     */
+    publicKnowledgePut(input = {}) {
+      const store = publicKnowledgeStore()
+      return store === null ? null : store.upsert(input)
+    },
+    publicKnowledgeGet(id, options = {}) {
+      const store = publicKnowledgeStore()
+      return store === null ? null : store.get(String(id), { domainKey: options.domainKey })
+    },
+    publicKnowledgeList(options = {}) {
+      const store = publicKnowledgeStore()
+      return store === null ? [] : store.list({ domainKey: options.domainKey, query: options.query, limit: options.limit })
+    },
+    publicKnowledgeDeactivate(id, options = {}) {
+      const store = publicKnowledgeStore()
+      return store === null
+        ? null
+        : store.deactivate(String(id), { domainKey: options.domainKey, reason: options.reason })
+    },
+    publicKnowledgeDomains() {
+      const store = publicKnowledgeStore()
+      return store === null ? [] : store.listDomains()
     },
     /**
      * v3.4.0（规范第三节 3.6 / 第七节）：Experience Integrator。

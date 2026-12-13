@@ -59,6 +59,13 @@ const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-brain-followup-'))
 try {
   const ctx = boot(path.join(ROOT, 'live'))
   const memory = ctx.get('brainMemory')
+  function activeGrant(input, options = {}) {
+    const grant = memory.accessGrantCreate(input, options)
+    if (grant === null) return null
+    const approved = memory.accessGrantApprove(grant.id, { ...options, approver: 'user', approverKind: 'user' })
+    if (approved !== null) return approved
+    return memory.accessGrantList(options).find((item) => item.id === grant.id) ?? grant
+  }
   memory.setCharacter('s1', 'c-A')
   memory.setCharacter('s2', 'c-B')
   const store = memory.entities()
@@ -130,7 +137,7 @@ try {
 
   check('M2：expired 列表不再被小 limit 截断；过去 expiresAt 创建即 expired', () => {
     const fact = memory.upsertFact({ side: 'user', text: '过期事实', kind: 'other', sessionId: 's1' }).fact
-    const expired = memory.accessGrantCreate(
+    const expired = activeGrant(
       { recipientCharacterId: 'c-B', resourceType: 'memory_fact', resourceId: fact.id, expiresAt: '2020-01-01T00:00:00.000Z' },
       { sessionId: 's1' },
     )
@@ -146,7 +153,7 @@ try {
 
   check('M3：reevaluate 历史写入失败回滚；重试可补历史', () => {
     const fact = memory.upsertFact({ side: 'user', text: '事务事实', kind: 'other', sessionId: 's1' }).fact
-    const grant = memory.accessGrantCreate(
+    const grant = activeGrant(
       { recipientCharacterId: 'c-B', resourceType: 'memory_fact', resourceId: fact.id, scope: 'single_resource' },
       { sessionId: 's1' },
     )
@@ -169,7 +176,7 @@ try {
 
   check('M5：belief 来源不一致（self_inference + sharedId）被拒绝', () => {
     const fact = memory.upsertFact({ side: 'user', text: '来源一致性', kind: 'other', sessionId: 's1' }).fact
-    const grant = memory.accessGrantCreate(
+    const grant = activeGrant(
       { recipientCharacterId: 'c-B', resourceType: 'memory_fact', resourceId: fact.id, scope: 'single_resource' },
       { sessionId: 's1' },
     )
@@ -185,7 +192,7 @@ try {
 
   check('M5：评估/交换路径也校验 grant 撤销', () => {
     const fact = memory.upsertFact({ side: 'user', text: '撤销后评估', kind: 'other', sessionId: 's1' }).fact
-    const grant = memory.accessGrantCreate(
+    const grant = activeGrant(
       { recipientCharacterId: 'c-B', resourceType: 'memory_fact', resourceId: fact.id, scope: 'single_resource' },
       { sessionId: 's1' },
     )
@@ -240,7 +247,7 @@ try {
 
   check('U14：评估 confidence=null 保留旧值', () => {
     const f = memory.upsertFact({ side: 'user', text: '评估置信度', kind: 'other', sessionId: 's1' }).fact
-    const g = memory.accessGrantCreate(
+    const g = activeGrant(
       { recipientCharacterId: 'c-B', resourceType: 'memory_fact', resourceId: f.id, scope: 'single_resource' },
       { sessionId: 's1' },
     )
@@ -257,7 +264,7 @@ try {
 
   check('U12：撤销后的审计记录不再返回 content', () => {
     const f = memory.upsertFact({ side: 'user', text: '审计内容', kind: 'other', sessionId: 's1' }).fact
-    const g = memory.accessGrantCreate(
+    const g = activeGrant(
       { recipientCharacterId: 'c-B', resourceType: 'memory_fact', resourceId: f.id, scope: 'single_resource' },
       { sessionId: 's1' },
     )
@@ -354,7 +361,7 @@ try {
 
   check('C13：接收者列表不暴露 owner metadata', () => {
     const f = memory.upsertFact({ side: 'user', text: '元数据事实', kind: 'other', sessionId: 's1' }).fact
-    const g = memory.accessGrantCreate(
+    const g = activeGrant(
       {
         recipientCharacterId: 'c-B',
         resourceType: 'memory_fact',

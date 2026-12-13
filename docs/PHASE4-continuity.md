@@ -109,3 +109,100 @@ Composer 按需加载：角色身份 → 相关认知 → 匹配 Record → 摘�
 - A 的 Record/Decision/Action 不被 B 默认读取；共享走授权。
 
 医疗病例只作为可选领域示例，不作为 Phase 4 完成前提。
+
+---
+
+## 10. 当前实现状态（v3.5.0）
+
+- `src/continuity.js` 已实现 5 张基础表与 Record/关联/时间线 API。
+- 已通过 `memory` service 暴露：`continuityCreate/Get/List/UpdateStatus/LinkEntity/LinkEpisode/Timeline`。
+- 尚未实现：Decision/Action/Artifact/Structured Knowledge/Domain Registry/Record Resolver（Phase 4.2–4.4）。
+- `test/phase4-1.test.mjs` 覆盖 10 个场景；全量测试 32 个入口通过。
+
+---
+
+## 10. 实现映射（Phase 4.1：`src/continuity.js`）
+
+本节是**当前代码事实**，不是设计愿望；未列出的对象（Decision / Action / Artifact /
+Structured Knowledge / Domain Extension）尚未实现，留给 Phase 4.2+。
+
+### 10.1 模块与建表
+
+`createContinuityStore({ db, log, now })`：`db` 是 `node:sqlite` 的 `DatabaseSync`
+（与 `episodes.js` / `cognition.js` 同签名）。五张表在 store 创建时
+`CREATE TABLE IF NOT EXISTS`（幂等，不写 `db.js` 的 `SCHEMA_VERSION`，避免与核心 schema 版本耦合）：
+
+| 表 | 关键列 | 唯一约束 |
+|---|---|---|
+| `continuity_records` | `record_id, character_id, domain_key, record_type, title, description, summary, status, priority, started_at, due_at, completed_at, version, source_session_id, source_turn_id, created_at, updated_at` | `UNIQUE(character_id, record_id)`；部分唯一索引 `(character_id, source_turn_id) WHERE source_turn_id IS NOT NULL` |
+| `continuity_record_entities` | `character_id, record_id, entity_id, relation_role, confidence, source, created_at` | `PRIMARY KEY(character_id, record_id, entity_id)` |
+| `continuity_record_episodes` | `character_id, record_id, episode_id, link_type, created_at` | `PRIMARY KEY(character_id, record_id, episode_id)` |
+| `continuity_relations` | `relation_id, character_id, from_record_id, to_record_id, relation_type, confidence, note, created_at` | `UNIQUE(character_id, from_record_id, to_record_id, relation_type)` |
+| `continuity_timeline` | `event_id, character_id, record_id, event_type, summary, ref_type, ref_id, actor, source_turn_id, at` | 部分唯一索引 `(character_id, record_id, event_type, source_turn_id) WHERE source_turn_id IS NOT NULL` |
+
+边界遵守（对应 §1/§8 与 `ARCHITECTURE-unified.md` §6）：
+
+- 关联表**只存 id + 元数据**，不复制 `entities` / `episodes` / `observations` / `beliefs` 的正文；
+- 每张表都有 `character_id`，所有读写都以它为第一过滤条件；
+- `record_id` 在**角色内**唯一的稳定标识（不是全局唯一：同名 id 在 A/B 空间可各自存在）；
+- 缺 `characterId` 的调用一律 fail-closed（返回 `null` / `[]`），不做单角色回退。
+
+### 10.2 API 与返回值
+
+| API | 说明 |
+|---|---|
+| `createRecord({ characterId, recordId?, domainKey, recordType, title, description, summary, status, priority, startedAt, dueAt, sourceSessionId, sourceTurnId })` | 建事项；按来源轮次幂等；缺角色或空标题返回 `null` |
+| `getRecord(recordId, { characterId })` | 取回；跨角色 / 缺角色返回 `null` |
+| `listRecords({ characterId, status?, domainKey?, recordType?, limit? })` | 按 `updated_at DESC` 列表 |
+| `updateStatus(recordId, nextStatus, { characterId, reason?, actor?, sourceTurnId? })` | 状态迁移；返回 `{ ok, record?, reason?, changed? }` |
+| `linkEntity(recordId, entityId, { characterId, role?, confidence?, source? })` | 只允许同角色实体；幂等，返回是否真的新增 |
+| `linkEpisode(recordId, episodeId, { characterId, linkType? })` | 只允许同角色 Episode；幂等 |
+| `addRelation(fromRecordId, toRecordId, { characterId, relationType?, confidence?, note? })` | 同角色两条记录；禁止自关联；同类型幂等返回既有关系 |
+| `listTimeline(recordId, { characterId, limit? })` | 按 `at ASC, rowid ASC`（同一时刻保留写入顺序） |
+| `addTimelineEvent(recordId, { characterId, eventType?, summary?, refType?, refId?, actor?, sourceTurnId?, at? })` | 自定义事件；同轮次同类型幂等 |
+| `listEntities` / `listEpisodes` / `listRelations` | 只读辅助（验证关联用） |
+
+### 10.3 状态机
+
+```
+candidate ──→ active ──→ paused ──→ active (恢复)
+                │           │
+                ├──→ completed ──→ archived
+                │        │             │
+                │        └──→ active   └──→ active   (re-open)
+                └──→ archived ──→ active
+```
+
+- 同状态调用是 no-op（`changed: false`，不写历史、不涨 `version`）；
+- 不允许的迁移返回 `{ ok: false, reason: 'invalid-transition', from, to }`；
+- 真实迁移 `version + 1`；`completed` 写 `completed_at`，re-open 清空（历史留在 timeline）；
+- 每次真实迁移写一条 `status_changed` 时间线事件（`ref_type='status'`、`ref_id=新状态`）。
+
+### 10.4 幂等与派生字段
+
+- **Record**：同一 `(character_id, source_turn_id)` 重放返回既有记录，**不覆盖**
+  `title / description / summary`；显式 `recordId` 已存在同样返回既有 —— 保证 `record_id` 稳定，
+  摘要作为派生数据可重建，但重建永远不改写原始记录。
+- **关联**：`INSERT OR IGNORE`，重复关联返回 `false`（不重复写时间线）。
+- **关系**：同类型重复调用返回既有关系；不同类型是另一条（旧关系不删除、不覆盖）。
+- **时间线**：同角色 + 记录 + 事件类型 + 来源轮次只记一次，重放不刷出重复事件。
+
+### 10.5 受控降级
+
+- 未知 `domain_key` → `general_event`，并写 `continuity-domain-unknown` 日志，不抛错；
+- 非法初始 `status` → `candidate`；非法下一状态 → `invalid-status`；
+- `entities` / `episodes` 表缺失或查询失败时，关联操作降级为「拒绝」，不破坏核心写入；
+- `now` 可注入（测试用固定时钟），所有时间戳都是 ISO 字符串。
+
+### 10.6 测试
+
+`test/phase4-1.test.mjs`（`node test/phase4-1.test.mjs`）覆盖 10 项：创建/取回与
+角色 fail-closed、状态机与 re-open、实体关联、Episode 关联、多事项并行不串线、
+角色隔离（同名 record_id 各归其主）、sourceTurnId 幂等与摘要不覆盖、timeline 顺序、
+事项关系幂等/禁自关联、未知领域受控降级与表结构（五表均带 `character_id`、关联表无正文列）。
+
+### 10.7 尚未接线
+
+- 本阶段只交付 store 与测试；`memory.js` 尚未暴露 `continuity*` 服务方法，也未接
+  Composer/Resolver 的上下文注入（需要单独评审，避免与 Phase 3 边界逻辑纠缠）。
+- Decision / Action / Artifact / Structured Knowledge / Domain Registry 的表与 API 尚未实现。

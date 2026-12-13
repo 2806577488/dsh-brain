@@ -1,5 +1,13 @@
 # 变更记录
 
+## v3.5.0 — 子代理团队：Phase 3 审批 / Phase 4 基础 / 公共知识 / Phase 2 范围修订
+
+- 授权审批：owner 创建默认 `pending`；只有 user/system/admin 能批准；model/自批拒绝；`accessGrantApprove` 新增。
+- Phase 4.1：新增 `src/continuity.js`（Continuity Record/关联/时间线/状态机/幂等），并接入 memory service。
+- 公共知识：新增 `src/public-knowledge.js`（public_knowledge 表、域隔离、软删除、来源保留），并接入 memory service。
+- Phase 2：`src/cases.js` 标记为可选 medical domain extension；新增 `docs/PHASE2-scope-revision.md`。
+- 测试：新增 `phase4-1` 10 项、`phase3-public` 10 项；grant 测试改为显式用户批准；全量 32 个入口通过。
+
 ## v3.4.0 — Phase 3 规范核心缺口修复
 
 - 新增 `cognitiveIngest`（Experience Integrator）：整理轮次时自动生成观察、观点、关系与认知档案，按 sourceTurnId 幂等。

@@ -59,12 +59,19 @@ const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-brain-phase3-4-'))
 try {
   const ctx = boot(path.join(ROOT, 'live'))
   const memory = ctx.get('brainMemory')
+  function activeGrant(input, options = {}) {
+    const grant = memory.accessGrantCreate(input, options)
+    if (grant === null) return null
+    return (
+      memory.accessGrantApprove(grant.id, { ...options, approver: 'user', approverKind: 'user' }) ?? grant
+    )
+  }
   memory.setCharacter('s1', 'c-A')
   memory.setCharacter('s2', 'c-B')
   memory.setCharacter('s3', 'c-C')
 
   const factA = memory.upsertFact({ side: 'user', text: 'A 的经验：风险评估优先', kind: 'other', sessionId: 's1' }).fact
-  const grant = memory.accessGrantCreate(
+  const grant = activeGrant(
     { recipientCharacterId: 'c-B', resourceType: 'memory_fact', resourceId: factA.id, scope: 'single_resource' },
     { sessionId: 's1' },
   )
@@ -140,7 +147,7 @@ try {
   })
 
   check('接收角色主动撤销共享知识：相关观点重新评估', () => {
-    const grant2 = memory.accessGrantCreate(
+    const grant2 = activeGrant(
       { recipientCharacterId: 'c-B', resourceType: 'memory_fact', resourceId: factA.id, scope: 'single_resource' },
       { sessionId: 's1' },
     )
@@ -154,7 +161,7 @@ try {
   })
 
   check('共享知识过期后重新评估：观点 challenged', () => {
-    const grant3 = memory.accessGrantCreate(
+    const grant3 = activeGrant(
       { recipientCharacterId: 'c-B', resourceType: 'memory_fact', resourceId: factA.id, scope: 'single_resource' },
       { sessionId: 's1' },
     )
@@ -170,7 +177,7 @@ try {
   })
 
   check('接收者校验：C 不能评估或转化 B 的共享知识', () => {
-    const grantC = memory.accessGrantCreate(
+    const grantC = activeGrant(
       { recipientCharacterId: 'c-B', resourceType: 'memory_fact', resourceId: factA.id, scope: 'single_resource' },
       { sessionId: 's1' },
     )

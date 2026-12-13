@@ -1,0 +1,11 @@
+﻿ok 1 - 创建 / 取回：字段完整、record_id 稳定、缺角色或空标题 fail-closed
+ok 2 - 状态流转：candidate→active→paused→completed→archived 可 re-open，非法迁移被拒
+ok 3 - 实体关联：只引用 id、幂等、跨角色实体与缺记录都拒绝
+ok 4 - Episode 关联：只引用 id、幂等、跨角色 Episode 拒绝
+ok 5 - 多事项并行：各自 timeline / 关联互不串线，listRecords 都返回
+ok 6 - 角色隔离：A 读不到 B 的 Record / 关联 / 时间线，同名 record_id 各归其主
+ok 7 - sourceTurnId 幂等：重放同一轮返回既有记录，title/description/summary 不被覆盖
+ok 8 - timeline 顺序：按 at 升序、只存引用不复制正文、可限制条数
+ok 9 - 事项关系：幂等、禁止自关联、跨角色不可见，旧关系不删除
+ok 10 - 受控降级：未知 domain / 非法 status 走默认值，不抛错、不破坏核心写入
+phase4-1: 10 passed in 125 ms

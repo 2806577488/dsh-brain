@@ -1,0 +1,11 @@
+﻿ok 1 - 写入后可读，字段完整且 active
+ok 2 - 域过滤：同标题跨域各自独立，跨域读取/列出不可见
+ok 3 - 读取必须显式带域（fail-closed）：缺域/非法域一律不返回
+ok 4 - 停用后不可读，行保留用于审计，重复停用幂等
+ok 5 - provenance 保留：对象原样回读，JSON 字符串被解析，重复写入更新来源
+ok 6 - 空白/超长内容拒绝，且不落库
+ok 7 - 幂等 upsert：同域同标题只一行，id/created_at 不变，updated_at 前进
+ok 8 - query 过滤：命中标题与正文，通配符按字面处理
+ok 9 - 系统视图只给域名与计数，不返回内容；公共知识不隶属角色、不复制观察/观点
+ok 10 - 停用后重新 upsert 恢复为 active（幂等键不变，不新增行）
+10 passed (public knowledge)

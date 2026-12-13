@@ -44,6 +44,12 @@ memoryPlugin.apply(ctx, { dataDir: dir })
 personaPlugin.apply(ctx, { dataDir: dir })
 contextPlugin.apply(ctx, { dataDir: dir })
 const memory = ctx.get('brainMemory')
+function activeGrant(input, options = {}) {
+  const grant = memory.accessGrantCreate(input, options)
+  if (grant === null) return null
+  return memory.accessGrantApprove(grant.id, { ...options, approver: 'user', approverKind: 'user' }) ?? grant
+}
+
 const persona = ctx.get('brainPersona')
 const context = ctx.get('brainContext')
 memory.setCharacter('s1', 'c-A')
@@ -117,7 +123,7 @@ try {
 
   check('curated_summary 授权可以交付固化内容', () => {
     const fact = memory.upsertFact({ side: 'user', text: 'curated 事实', kind: 'other', sessionId: 's1' }).fact
-    const grant = memory.accessGrantCreate(
+    const grant = activeGrant(
       {
         recipientCharacterId: 'c-B',
         resourceType: 'curated',
@@ -149,6 +155,22 @@ try {
       )
     }
     assert.equal(memory.relationshipList({ sessionId: 's1' }).length, before + 1)
+  })
+
+  check('Phase 4 / Public Knowledge 已接入 memory service', () => {
+    const record = memory.continuityCreate({ title: '接入测试事项', domainKey: 'general_task' }, { sessionId: 's1' })
+    assert.ok(record !== null)
+    assert.equal(memory.continuityGet(record.recordId, { sessionId: 's1' }).title, '接入测试事项')
+    assert.ok(memory.continuityList({ sessionId: 's1' }).some((item) => item.recordId === record.recordId))
+    memory.continuityUpdateStatus(record.recordId, 'active', { sessionId: 's1' })
+    const knowledge = memory.publicKnowledgePut({
+      domainKey: 'general',
+      title: '公共知识',
+      content: '公开内容',
+      provenance: { source: 'test' },
+    })
+    assert.ok(knowledge !== null)
+    assert.ok(memory.publicKnowledgeList({ domainKey: 'general' }).some((item) => item.id === knowledge.id))
   })
 } finally {
   ctx.disposeAll()

@@ -59,6 +59,13 @@ const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-brain-phase3-5-'))
 try {
   const ctx = boot(path.join(ROOT, 'live'))
   const memory = ctx.get('brainMemory')
+  function activeGrant(input, options = {}) {
+    const grant = memory.accessGrantCreate(input, options)
+    if (grant === null) return null
+    return (
+      memory.accessGrantApprove(grant.id, { ...options, approver: 'user', approverKind: 'user' }) ?? grant
+    )
+  }
   memory.setCharacter('s1', 'c-A')
   memory.setCharacter('s2', 'c-B')
 
@@ -67,7 +74,7 @@ try {
     assert.equal(memory.observationCreate({ content: '越权观察' }, { characterId: 'c-A' }), null)
     assert.equal(memory.beliefCreate({ proposition: '越权观点' }, { characterId: 'c-A' }), null)
     assert.equal(
-      memory.accessGrantCreate(
+      activeGrant(
         { recipientCharacterId: 'c-B', resourceType: 'curated' },
         { characterId: 'c-A' },
       ),
@@ -93,7 +100,7 @@ try {
     assert.equal(memory.cognitiveProfileUpdate('伪造边界', { boundary: forged }), null)
     assert.equal(memory.composeCognitiveContext({ boundary: forged }), null)
     assert.equal(
-      memory.accessGrantCreate(
+      activeGrant(
         { recipientCharacterId: 'c-B', resourceType: 'curated' },
         { boundary: forged },
       ),
@@ -117,7 +124,7 @@ try {
   })
 
   const fact = memory.upsertFact({ side: 'user', text: 'A 的私人事实', kind: 'other', sessionId: 's1' }).fact
-  const grant = memory.accessGrantCreate(
+  const grant = activeGrant(
     { recipientCharacterId: 'c-B', resourceType: 'memory_fact', resourceId: fact.id, scope: 'single_resource' },
     { sessionId: 's1' },
   )
@@ -139,7 +146,7 @@ try {
 
   check('H2：接收角色撤销 shared 后 get 返回 null', () => {
     const fact2 = memory.upsertFact({ side: 'user', text: 'A 的第二条事实', kind: 'other', sessionId: 's1' }).fact
-    const grant2 = memory.accessGrantCreate(
+    const grant2 = activeGrant(
       { recipientCharacterId: 'c-B', resourceType: 'memory_fact', resourceId: fact2.id, scope: 'single_resource' },
       { sessionId: 's1' },
     )
@@ -151,7 +158,7 @@ try {
 
   check('H2：共享知识过期后 get 返回 null', () => {
     const fact3 = memory.upsertFact({ side: 'user', text: 'A 的第三条事实', kind: 'other', sessionId: 's1' }).fact
-    const grant3 = memory.accessGrantCreate(
+    const grant3 = activeGrant(
       { recipientCharacterId: 'c-B', resourceType: 'memory_fact', resourceId: fact3.id, scope: 'single_resource' },
       { sessionId: 's1' },
     )
