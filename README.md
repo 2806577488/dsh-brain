@@ -1,5 +1,10 @@
 # @shenyue/dsh-brain
 
+## 架构基线（Phase 1–5）
+
+- [统一架构与数据模型规范](docs/ARCHITECTURE-unified.md)：阶段职责、概念唯一职责、角色所有权契约、Phase 2 医疗模型降级、Phase 3 授权审批修正。
+- [Phase 4 通用事项连续性设计](docs/PHASE4-continuity.md)：Continuity Record / Decision / Action / Artifact / Timeline / Domain Extension，明确禁止复制 Phase 2/3 模型。
+
 把「AI 助手的大脑」做成 5 个 **DSH 原生插件**（4 个 Host 层 + 1 个 Web 界面），按人的记忆分层来搭：
 
 - 前三层是**长期记忆面（潜意识）**：`dsh-memory` 存原文/事实/情节，`dsh-mood` 存情绪，
