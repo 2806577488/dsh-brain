@@ -526,6 +526,141 @@ try {
     replayCtx.disposeAll()
   })
 
+  // -------------------------------------------------------------------------
+  // 9. P1 修复验收（v2.5.1）
+  // -------------------------------------------------------------------------
+  const acceptDir = path.join(ROOT, 'acceptance')
+  const acceptCtx = boot({ dir: acceptDir })
+  const acceptMemory = acceptCtx.get('brainMemory')
+  const acceptContext = acceptCtx.get('brainContext')
+  const acceptBrain = acceptCtx.commandDefinitions.find((item) => item.name === 'brain')
+  acceptMemory.setCharacter('sess-p', 'c-P')
+  acceptMemory.setCharacter('sess-q', 'c-Q')
+
+  check('P1-1：A/B 写相同作用域同一事实，各自保留独立记录', () => {
+    acceptMemory.upsertFact({
+      side: 'user',
+      text: '同一句事实',
+      kind: 'other',
+      scopeKind: 'session',
+      scopeId: 'sess-shared',
+      characterId: 'c-P',
+    })
+    acceptMemory.upsertFact({
+      side: 'user',
+      text: '同一句事实',
+      kind: 'other',
+      scopeKind: 'session',
+      scopeId: 'sess-shared',
+      characterId: 'c-Q',
+    })
+    assert.equal(acceptMemory.facts('user', { characterId: 'c-P' }).length, 1)
+    assert.equal(acceptMemory.facts('user', { characterId: 'c-Q' }).length, 1)
+    const count = acceptMemory
+      .handle()
+      .prepare('SELECT COUNT(*) AS c FROM memory_facts WHERE norm = ?')
+      .get('同一句事实')?.c
+    assert.equal(Number(count), 2, '唯一键仍然跨角色吞事实')
+  })
+
+  await checkAsync('P1-2：搜索/召回缺 sessionId（undefined/null/空串）一律拒绝', async () => {
+    const originalSearch = acceptMemory.searchTurns
+    const originalRecall = acceptMemory.recallOriginals
+    let calls = 0
+    acceptMemory.searchTurns = (...args) => {
+      calls += 1
+      return originalSearch.apply(acceptMemory, args)
+    }
+    acceptMemory.recallOriginals = (...args) => {
+      calls += 1
+      return originalRecall.apply(acceptMemory, args)
+    }
+    try {
+      for (const id of [undefined, null, '']) {
+        const search = await acceptBrain.handler({ rawInput: 'memory 同一句事实', agent: { id } })
+        assert.ok(search.text.includes('拒绝'), `memory ${String(id)}: ${search.text}`)
+        const recall = await acceptBrain.handler({ rawInput: 'recall 同一句事实', agent: { id } })
+        assert.ok(recall.text.includes('拒绝'), `recall ${String(id)}: ${recall.text}`)
+      }
+      assert.equal(calls, 0, `缺 sessionId 仍执行了 ${calls} 次查询`)
+    } finally {
+      acceptMemory.searchTurns = originalSearch
+      acceptMemory.recallOriginals = originalRecall
+    }
+  })
+
+  check('P1-3：反馈按会话+角色隔离，A 的确认不影响 B', () => {
+    const factA = acceptMemory.upsertFact({ side: 'user', text: 'A 私有事实', kind: 'other', characterId: 'c-P' }).fact
+    const factB = acceptMemory.upsertFact({ side: 'user', text: 'B 私有事实', kind: 'other', characterId: 'c-Q' }).fact
+    acceptMemory.markFactsInjected([factA.id, factB.id], { sessionId: 'sess-p', characterId: 'c-P' })
+    acceptMemory.markFactsInjected([factB.id], { sessionId: 'sess-q', characterId: 'c-Q' })
+    acceptMemory.observeFactFeedback('对', { sessionId: 'sess-p', characterId: 'c-P' })
+    assert.equal(acceptMemory.confidenceOf(factA.id).nPlus, 1)
+    assert.equal(acceptMemory.confidenceOf(factB.id).nPlus, 0, 'A 的确认改到了 B 的事实')
+    // 即使把 B 的事实 id 塞进 A 的待反馈列表，确认时也必须按 character_id 拒绝。
+    acceptMemory.markFactsInjected([factB.id], { sessionId: 'sess-p', characterId: 'c-P' })
+    acceptMemory.observeFactFeedback('对', { sessionId: 'sess-p', characterId: 'c-P' })
+    assert.equal(acceptMemory.confidenceOf(factB.id).nPlus, 0, '跨角色确认没有被拒绝')
+  })
+
+  check('P1/P2-4：同一会话切角色不继承临时用户文本', () => {
+    const session = { id: 'sess-p', header: { id: 'sess-p' } }
+    acceptCtx.emit('session/event', session, {
+      type: 'user/message',
+      seq: 1,
+      time: Date.now(),
+      data: {
+        role: 'user',
+        content: [{ type: 'text', text: 'A 的临时话题' }],
+        source: { kind: 'user' },
+      },
+    })
+    const before = acceptContext.assemble({ sessionId: 'sess-p' })
+    assert.ok(before.stats.workingMemory.queryChars > 0, 'A 的临时文本没有被记录')
+    acceptMemory.setCharacter('sess-p', 'c-Q')
+    const after = acceptContext.assemble({ sessionId: 'sess-p' })
+    assert.equal(after.stats.workingMemory.queryChars, 0, '切角色后仍继承了旧角色的临时文本')
+  })
+
+  check('关系成长权重按角色轮数统计，而不是全库轮次', () => {
+    const relDir = path.join(ROOT, 'relation')
+    const relCtx = boot({ dir: relDir, withContext: false })
+    const relMemory = relCtx.get('brainMemory')
+    relMemory.setCharacter('sess-r1', 'c-R1')
+    relMemory.setCharacter('sess-r2', 'c-R2')
+    for (let i = 1; i <= 2; i += 1) {
+      relMemory.rememberTurn({ user: `R1 第 ${i} 轮`, assistant: '好', sessionId: 'sess-r1', seq: i })
+    }
+    for (let i = 1; i <= 10; i += 1) {
+      relMemory.rememberTurn({ user: `R2 第 ${i} 轮`, assistant: '好', sessionId: 'sess-r2', seq: i })
+    }
+    const relationOf = (characterId) =>
+      relMemory.facts('self', { characterId }).find((fact) => fact.kind === 'relation')
+    const r1 = relationOf('c-R1')
+    const r2 = relationOf('c-R2')
+    assert.ok(r1 !== undefined && r2 !== undefined)
+    assert.ok(r1.weight < 0.35, `R1 关系权重被全库轮次推高了：${r1.weight}`)
+    assert.ok(r2.weight > r1.weight, `R2 关系权重没有随自己的轮数增长：${r2.weight} vs ${r1.weight}`)
+    relCtx.disposeAll()
+  })
+
+  await checkAsync('/brain mood|persona 读取当前会话绑定角色', async () => {
+    acceptMemory.setCharacter('sess-m', 'c-M')
+    const mood = acceptCtx.get('brainMood')
+    const persona = acceptCtx.get('brainPersona')
+    mood.update({ userText: '我今天特别开心，谢谢你', assistantText: '不客气', characterId: 'c-M' })
+    persona.collect({ userText: '短', assistantText: '好', characterId: 'c-M' })
+    const moodText = (await acceptBrain.handler({ rawInput: 'mood', agent: { id: 'sess-m' } })).text
+    const personaText = (await acceptBrain.handler({ rawInput: 'persona', agent: { id: 'sess-m' } })).text
+    assert.ok(moodText.includes('角色：c-M'), moodText)
+    assert.ok(personaText.includes('角色：c-M'), personaText)
+    assert.ok(personaText.includes(persona.render('c-M').text), '人格文本不是 c-M 的')
+    const deniedMood = await acceptBrain.handler({ rawInput: 'mood', agent: { id: 'sess-none' } })
+    const deniedPersona = await acceptBrain.handler({ rawInput: 'persona', agent: { id: 'sess-none' } })
+    assert.ok(deniedMood.text.includes('拒绝'), deniedMood.text)
+    assert.ok(deniedPersona.text.includes('拒绝'), deniedPersona.text)
+  })
+
   console.log(`\n全部通过：${passed} 项`)
 } finally {
   closeAllDatabases()

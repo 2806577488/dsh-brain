@@ -107,6 +107,10 @@ memory_summaries(character_id, side, ..., PRIMARY KEY(character_id, side))
 
 - 现有记忆表的 `character_id` 就是架构文档里的 `owner_character_id`，**不新增重复列**；
 - `cognitive_spaces` 只做权威映射与迁移落点，不复制数据；
+- `memory_facts` 的唯一键为 `UNIQUE(character_id, side, scope_kind, scope_id, norm)`：
+  不同角色写同一作用域、同一文本时各自保留（v2.5.1 修复跨角色静默吞事实）；
+- 运行时注入反馈（`markFactsInjected` / `observeFactFeedback`）与临时用户文本
+  （`recentUserBySession`）同样按 `sessionId + characterId` 隔离；
 - **运行时新写入必须显式提供 `character_id`**：新库的表定义没有默认值，缺角色时
   `insertFactRow` / `mergeIntoDb` 拒绝写入并记录 `fact-missing-character`；
   多角色部署缺绑定的写入进隔离区，不会被数据库默认值接管；

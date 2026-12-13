@@ -1,5 +1,21 @@
 # 变更记录
 
+## v2.5.1 — Phase 1 验收补丁（schema 14，无版本号变更）
+
+> 只修 P1 边界缺陷，不扩大范围；测试 20 → 26 项，17 个入口全过。
+
+1. **`memory_facts` 唯一键补角色**：`UNIQUE(character_id, side, scope_kind, scope_id, norm)`；
+   旧库由 `ensureFactCharacterUniqueness()` 真实重建，空角色行进隔离区。修复 A/B 写同一
+   作用域同一事实时 B 被静默忽略的问题。
+2. **搜索/召回命令 fail-closed**：`memorySearchView` / `recallView` 无条件调用
+   `boundaryFor(sessionId ?? '')`；`undefined` / `null` / 空串一律拒绝且不执行查询。
+3. **注入反馈按会话+角色隔离**：`lastInjectedFacts` 改为 `sessionId + characterId` 映射；
+   `confirmFact` 带角色再校验。单角色 legacy 无参调用落专用键，多角色缺身份拒绝。
+4. **临时用户文本按角色隔离**：`recentUserBySession` 键改为 `sessionId + characterId`，
+   同一会话切角色不继承旧角色的临时文本。
+5. **关系成长按角色轮数**：`totalTurns` 只统计当前 `character_id`，不再用全库轮次。
+6. **`/brain mood` / `/brain persona` 读取当前会话角色**；无绑定时拒绝。
+
 ## v2.5.0 — Phase 1：认知隔离（schema 14）
 
 > 最高约束：**认知隔离，实体连续**。任何召回率/容量优化都不得凌驾于角色记忆安全边界之上。

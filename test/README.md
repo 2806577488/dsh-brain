@@ -22,7 +22,7 @@ $node = 'C:\Users\Administrator\.dsh\dsh-runtimes\dsh-next-primary-runtime\depen
 & $node test\access-auto.test.mjs # 17 项：v2.3.8 access auto 切换判据（统计/ready/切序/meta/命令）
 & $node test\felt.test.mjs        # 17 项：v2.3.7 即时体验 felt（7 标签/顺序/注入/落库/开关）
 & $node test\felt-regression.test.mjs # 20 项：v2.3.8 felt 阈值边界/幂等/阈值配置/阈值版本
-& $node test\phase1.test.mjs       # 20 项：v2.5.0 Phase 1 认知隔离（schema 14）
+& $node test\phase1.test.mjs       # 26 项：v2.5.0 Phase 1 + v2.5.1 P1 补丁（schema 14）
 & $node test\mood-fix-check.mjs   # 情绪回归探针
 & $node tools\verify-learning.mjs # 召回自学习端到端
 ```
@@ -42,6 +42,9 @@ $node = 'C:\Users\Administrator\.dsh\dsh-runtimes\dsh-next-primary-runtime\depen
 - **采集顺序**：落库失败保留 pending、不推进助手水位；成功后清理并可重放。
 - **验收补强**：`/brain memory <关键词>` 跨角色隔离、情节/摘要隔离、未绑定原文检索拒绝、
   多角色缺绑定写入进隔离区、同会话切角色不继承上下文/冷却、Pending 重放幂等。
+- **v2.5.1 P1 补丁**：facts 唯一键含角色（A/B 同事实各留一条）、搜索/召回缺 `sessionId`
+  （`undefined`/`null`/空串）一律拒绝、注入反馈按会话+角色、临时用户文本按角色、
+  关系权重按角色轮数、`/brain mood|persona` 读取当前角色。
 
 ## v2.3.8 回归（`test/access-auto.test.mjs` + `test/felt-regression.test.mjs`；schema 13 不变、默认行为不变）
 

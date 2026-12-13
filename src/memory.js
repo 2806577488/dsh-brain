@@ -770,8 +770,11 @@ export function createMemoryService({ ctx, config, log, dir }) {
       dbFile,
     }
   }
-  /** v2.3.4（P0a）：上一轮真正注入过的事实 id（下一轮用户文本用来做确认/否定计数）。 */
-  let lastInjectedFacts = []
+  /**
+   * v2.5.1（P1-3）：上一轮注入的事实 id，按 `sessionId + characterId` 隔离。
+   * 键 = `${sessionId}\u0000${characterId}`；并发 A/B 会话不会互相覆盖或误确认。
+   */
+  const lastInjectedBySession = new Map()
   /** v2.3.6（P0.6）：能力档案仓库（用户级；懒创建同 DB 连接）。 */
   let competence
   /** 当前默认域（context 层按 role.domain 设置；证据信号按它记账）。 */
@@ -1628,7 +1631,9 @@ export function createMemoryService({ ctx, config, log, dir }) {
       const relation = handle
         .prepare("SELECT * FROM memory_facts WHERE side = 'self' AND kind = 'relation' AND character_id = ? LIMIT 1")
         .get(characterId)
-      const totalTurns = Number(handle.prepare('SELECT COUNT(*) AS c FROM memory_turns').get()?.c) || 1
+      // v2.5.1：关系成长只按**本角色**的轮数计，不用全库轮次（否则别的角色聊得多会把关系推高）。
+      const totalTurns =
+        Number(handle.prepare('SELECT COUNT(*) AS c FROM memory_turns WHERE character_id = ?').get(characterId)?.c) || 1
       if (relation === undefined) {
         insertFactRow({
           id: shortId('fact'),
@@ -2073,7 +2078,13 @@ export function createMemoryService({ ctx, config, log, dir }) {
    */
   function confirmFact(id, options = {}) {
     if (typeof id !== 'string' || id.length === 0) return null
-    const row = handle.prepare('SELECT id, weight FROM memory_facts WHERE id = ?').get(id)
+    // v2.5.1（P1-3）：带角色确认时再次校验事实归属，防止跨角色误确认。
+    const expectedCharacter =
+      typeof options?.characterId === 'string' && options.characterId.length > 0 ? options.characterId : ''
+    const row =
+      expectedCharacter.length > 0
+        ? handle.prepare('SELECT id, weight FROM memory_facts WHERE id = ? AND character_id = ?').get(id, expectedCharacter)
+        : handle.prepare('SELECT id, weight FROM memory_facts WHERE id = ?').get(id)
     if (row === undefined) return null
     const delta = Number.isFinite(Number(options?.delta)) ? Number(options.delta) : 1
     if (delta < 0) {
@@ -2101,40 +2112,62 @@ export function createMemoryService({ ctx, config, log, dir }) {
     return info
   }
 
+  /** v2.5.1：注入反馈键（会话+角色）；缺任一项返回 null（不记录、不误确认）。 */
+  function lastInjectedKey(sessionId, characterId) {
+    const sid = typeof sessionId === 'string' ? sessionId : ''
+    const cid = typeof characterId === 'string' ? characterId : ''
+    if (sid.length > 0 && cid.length > 0) return `${sid}\u0000${cid}`
+    // 单角色部署的代码适配层：旧调用（无会话/角色）落在专用键，仍只影响默认角色；
+    // 多角色部署缺身份 = 不记录，绝不跨角色确认。
+    return identityPolicyNow() === 'self-fallback' ? '\u0000__legacy_self__' : null
+  }
+
   /**
    * v2.3.4：记住本轮真正注入过的事实 id（下一轮用户文本用它做确认/否定计数）。
    *
-   * 说明：服务级单列表，只认"紧邻的上一轮"（每次 sectionText 覆盖）。
-   * 基线是单会话进程；手机端多会话并发时，按最后注入的那批算——P0a 的最小实现。
+   * v2.5.1（P1-3）：按 `sessionId + characterId` 隔离；并发 A/B 会话不会互相覆盖。
+   * 缺会话或角色时不记录（宁可不计数，也不误确认别的角色）。
+   *
+   * @param {string[]} ids 本轮注入的事实 id。
+   * @param {{sessionId?: string, characterId?: string}} [options]
+   * @returns {number} 实际记录的条数。
    */
-  function markFactsInjected(ids) {
+  function markFactsInjected(ids, options = {}) {
     const unique = Array.isArray(ids)
       ? [...new Set(ids.filter((id) => typeof id === 'string' && id.length > 0))].slice(0, 50)
       : []
-    lastInjectedFacts = unique
+    const key = lastInjectedKey(options.sessionId, options.characterId)
+    if (key === null) return 0
+    lastInjectedBySession.set(key, unique)
+    while (lastInjectedBySession.size > 128) {
+      const oldest = lastInjectedBySession.keys().next().value
+      if (oldest === undefined) break
+      lastInjectedBySession.delete(oldest)
+    }
     return unique.length
   }
 
   /**
    * v2.3.4（P0a 最简反馈）：下一轮用户文本命中确认/否定词 → 给上一轮注入的事实计数。
    *
-   * 只认句首短确认/否定（`detectFactFeedback`）。**每条用户消息都会清空待反馈列表**：
-   * 确认/否定只对"紧邻的上一轮注入"生效，用户说别的话就不再回头算旧账。
-   * 应用后同样清空（同一条事实不会因为用户重复说「对」被连点）。
+   * v2.5.1（P1-3）：只取**当前会话+角色**的待反馈列表；确认时再次校验 `character_id`。
    *
    * @param {string} userText 下一轮用户输入。
+   * @param {{sessionId?: string, characterId?: string}} [options]
    * @returns {{signal: 'confirm'|'deny'|null, applied: number, ids: string[]}}
    */
-  function observeFactFeedback(userText) {
-    const ids = lastInjectedFacts
-    lastInjectedFacts = []
+  function observeFactFeedback(userText, options = {}) {
+    const key = lastInjectedKey(options.sessionId, options.characterId)
+    const ids = key === null ? [] : lastInjectedBySession.get(key) ?? []
+    if (key !== null) lastInjectedBySession.delete(key)
     const signal = detectFactFeedback(userText)
     if (signal === null || ids.length === 0) return { signal, applied: 0, ids: [] }
     const delta = signal === 'confirm' ? 1 : -1
+    const characterId = typeof options.characterId === 'string' ? options.characterId : ''
     let applied = 0
     for (const id of ids) {
       try {
-        if (confirmFact(id, { delta }) !== null) applied += 1
+        if (confirmFact(id, { delta, characterId }) !== null) applied += 1
       } catch (error) {
         log('fact-feedback-failed', { id, message: error?.message ?? String(error) })
       }
@@ -3201,7 +3234,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
     entities = null
     characters = null
     // v2.3.4：置信度计数随事实一起删了；待反馈的注入列表也一并清空。
-    lastInjectedFacts = []
+    lastInjectedBySession.clear()
     // v2.3.6：能力仓库是懒创建的；清表后丢掉缓存实例（计数在 meta 里已清）。
     competence = undefined
     writeMarkdown(true)

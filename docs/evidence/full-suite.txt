@@ -1,20 +1,18 @@
-﻿✔ test\access-auto.test.mjs (835.7429ms)
-✔ test\access-shadow.test.mjs (837.7588ms)
-✔ test\access.test.mjs (854.2828ms)
-✔ test\case.test.mjs (799.0128ms)
-✔ test\character.test.mjs (760.6993ms)
-✔ test\competence.test.mjs (706.0022ms)
-✔ test\confidence.test.mjs (840.8317ms)
-✔ test\e2e.mjs (1597.7515ms)
-✔ test\entity.test.mjs (1232.5894ms)
-✔ test\felt-regression.test.mjs (462.7283ms)
-✔ test\felt.test.mjs (709.7013ms)
-✔ test\fixes.test.mjs (520.373ms)
-✔ test\isolation.test.mjs (904.3553ms)
-✔ test\phase1.test.mjs (1328.2719ms)
-✔ test\role.test.mjs (237.268ms)
-✔ test\scope.test.mjs (625.8179ms)
-✔ test\smoke.mjs (5998.3872ms)
-ℹ tests 17
-ℹ pass 17
-ℹ fail 0
+PASS test\access-auto.test.mjs
+PASS test\access-shadow.test.mjs
+PASS test\access.test.mjs
+PASS test\case.test.mjs
+PASS test\character.test.mjs
+PASS test\competence.test.mjs
+PASS test\confidence.test.mjs
+PASS test\entity.test.mjs
+PASS test\felt-regression.test.mjs
+PASS test\felt.test.mjs
+PASS test\fixes.test.mjs
+PASS test\isolation.test.mjs
+PASS test\phase1.test.mjs
+PASS test\role.test.mjs
+PASS test\scope.test.mjs
+PASS test\smoke.mjs
+PASS test\e2e.mjs
+TOTAL=17 FAIL=0

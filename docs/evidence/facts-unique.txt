@@ -1,0 +1,6 @@
+﻿before_rows=1
+old_unique=true
+new_unique_has_character=true
+b_added=1
+rows_by_character=[{"character_id":"c-A","c":1},{"character_id":"c-B","c":1}]
+total=2

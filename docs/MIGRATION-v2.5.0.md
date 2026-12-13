@@ -11,8 +11,10 @@
 3. 重建 `mood_state / persona_traits / persona_baseline`（加 `character_id`），
    `mood_history` 补列；
 4. 重建 `memory_summaries`（摘要按角色；旧快照里仍是 `side` 主键的库会由幂等补迁移处理）；
-5. 处理无法确认归属的数据（见下表）；
-6. `schema_version` 13 → 14。
+5. 重建 `memory_facts` 的唯一键为 `UNIQUE(character_id, side, scope_kind, scope_id, norm)`
+   （旧 v14 库由幂等补迁移处理；空角色行进隔离区）；
+6. 处理无法确认归属的数据（见下表）；
+7. `schema_version` 13 → 14。
 
 ## 旧数据归属规则
 
@@ -55,6 +57,8 @@ SELECT source_table, reason, COUNT(*) FROM memory_quarantine GROUP BY source_tab
 | 初始化失败 | 静默半初始化 | `health()=unavailable`、不订阅采集、fail-closed |
 | 运行时缺 `character_id` 写入 | 数据库默认归 `self` | 拒绝写入；多角色进隔离区；单角色由代码适配层显式回退并记日志 |
 | `/brain search|memory <词>` | 全库检索 | 按当前会话角色过滤；未绑定拒绝 |
+| 同作用域同文本事实 | 后写入者被唯一键静默忽略 | 按角色各自保留一条 |
+| 注入反馈 / 临时用户文本 | 全局单例 | 按会话+角色隔离 |
 
 单角色部署默认行为保持不变；升级后无需改配置。
 

@@ -78,7 +78,7 @@ const MEMORY_FACTS_SQL = `CREATE TABLE IF NOT EXISTS memory_facts (
      n_plus INTEGER NOT NULL DEFAULT 0,
      n_minus INTEGER NOT NULL DEFAULT 0,
      character_id TEXT NOT NULL,
-     UNIQUE(side, scope_kind, scope_id, norm)
+     UNIQUE(character_id, side, scope_kind, scope_id, norm)
    )`
 
 /** dbFile → 连接句柄（进程内单例）。 */
@@ -515,6 +515,8 @@ function ensureSchema(db, meta) {
   const cognitiveMigration = migrateCognitiveSchema(db, meta.log)
   // 摘要表补迁移必须幂等且不依赖版本号（旧 v14 快照里摘要仍是 side 主键）。
   ensureSummaryCharacter(db, meta.log)
+  // 事实唯一键补 character_id（旧 v14 库的 UNIQUE 不含角色，会跨角色吞事实）。
+  ensureFactCharacterUniqueness(db, meta.log)
   // 迁移失败时的兜底：保证下面的索引引用的列一定存在（旧代码仍按默认 self 工作）。
   ensureColumn(db, 'mood_history', 'character_id', "character_id TEXT NOT NULL DEFAULT 'self'")
   // 索引在补列之后创建：v2.3.5 的角色索引引用了上面才补出来的 `character_id`。
@@ -920,6 +922,68 @@ function ensureSummaryCharacter(db, log) {
       /* 回滚失败保留原错误 */
     }
     log?.('summary-ownership-migrate-failed', { message: error?.message ?? String(error) })
+    return false
+  }
+}
+
+/**
+ * v2.5.1（P1-1）：`memory_facts` 唯一键补 `character_id`。
+ *
+ * 旧约束 `UNIQUE(side, scope_kind, scope_id, norm)` 不含角色：A 与 B 写同一条事实时，
+ * 第二条会被 `INSERT OR IGNORE` 静默忽略（跨角色唯一冲突）。这里重建表为
+ * `UNIQUE(character_id, side, scope_kind, scope_id, norm)`。
+ *
+ * 幂等：检查 `sqlite_master` 里的建表 SQL；空角色行进隔离区，不复制。
+ */
+function ensureFactCharacterUniqueness(db, log) {
+  let table
+  try {
+    table = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'memory_facts'").get()
+  } catch {
+    return false
+  }
+  if (table === undefined || typeof table.sql !== 'string') return false
+  if (/UNIQUE\s*\(\s*character_id\s*,/iu.test(table.sql)) return false
+
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    db.exec('DROP TABLE IF EXISTS memory_facts_legacy_v14')
+    db.exec('ALTER TABLE memory_facts RENAME TO memory_facts_legacy_v14')
+    db.exec(MEMORY_FACTS_SQL)
+    // 空角色行进隔离区，绝不默认归某个角色。
+    const insertQuarantine = db.prepare(
+      `INSERT INTO memory_quarantine(id, source_table, source_id, payload, reason, schema_from, created_at)
+       VALUES(?, 'memory_facts', ?, ?, 'missing-character', ?, ?)`,
+    )
+    for (const row of db
+      .prepare("SELECT * FROM memory_facts_legacy_v14 WHERE character_id IS NULL OR character_id = ''")
+      .all()) {
+      insertQuarantine.run(
+        `q-${Date.now().toString(36)}-f-${Math.random().toString(36).slice(2, 6)}`,
+        row.id,
+        JSON.stringify(row),
+        SCHEMA_VERSION,
+        new Date().toISOString(),
+      )
+    }
+    db.exec(`INSERT INTO memory_facts(
+        id, side, text, norm, kind, weight, hits, created_at, last_seen_at,
+        scope_kind, scope_id, source_session, source_kind, n_plus, n_minus, character_id)
+      SELECT id, side, text, norm, kind, weight, hits, created_at, last_seen_at,
+        scope_kind, scope_id, source_session, source_kind, n_plus, n_minus, character_id
+        FROM memory_facts_legacy_v14
+       WHERE character_id IS NOT NULL AND character_id <> ''`)
+    db.exec('DROP TABLE memory_facts_legacy_v14')
+    db.exec('COMMIT')
+    log?.('facts-character-unique-migrated', {})
+    return true
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK')
+    } catch {
+      /* 回滚失败保留原错误 */
+    }
+    log?.('facts-character-unique-migrate-failed', { message: error?.message ?? String(error) })
     return false
   }
 }

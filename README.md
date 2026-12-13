@@ -40,8 +40,10 @@ DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关�
   turn id 对同一 `(session,seq)` 确定性生成，重放幂等（`INSERT OR IGNORE` + `UNIQUE(session_id,seq)`）。
 - **降级可见**：任一层 `init` 失败仍加载但暴露 `health()`；记忆层失败时边界 fail-closed
   （不注入、不检索）。新增 `/brain health`（含 schema、身份策略、隔离区条数、降级原因）。
-- **测试**：新增 `test/phase1.test.mjs`（20 项），覆盖 `/brain search` 跨角色、情节/摘要隔离、
-  未绑定原文检索、缺绑定写入隔离、同会话切角色、Pending 幂等；原有 16 个测试入口全部保留并通过。
+- **测试**：新增 `test/phase1.test.mjs`（v2.5.1 补丁后 **26 项**），覆盖 `/brain search` 跨角色、
+  情节/摘要隔离、未绑定原文检索、缺绑定写入隔离、同会话切角色、Pending 幂等，以及
+  facts 唯一键、缺 session 拒绝、反馈隔离、关系轮次、mood/persona 角色读取；
+  原有 16 个测试入口全部保留并通过。
 
 ## v2.4.0：Web 界面（设置 → 大脑）
 
