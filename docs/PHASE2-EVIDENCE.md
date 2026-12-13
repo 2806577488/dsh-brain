@@ -1,8 +1,8 @@
 # Phase 2 交付证据
 
-**当前阶段：** 2.1（实体/别名/角色认知）+ 2.2（结构化 Episode）
-**代码版本：** v2.7.0（schema 14 增量）
-**设计：** [DESIGN-phase2-entity.md](DESIGN-phase2-entity.md) / [DESIGN-phase2-episode.md](DESIGN-phase2-episode.md)
+**当前阶段：** 2.1（实体/别名/角色认知）+ 2.2（结构化 Episode）+ 2.3（自动解析/指代）
+**代码版本：** v2.8.0（2.3 无 schema 变更）
+**设计：** [DESIGN-phase2-entity.md](DESIGN-phase2-entity.md) / [DESIGN-phase2-episode.md](DESIGN-phase2-episode.md) / [DESIGN-phase2-resolver.md](DESIGN-phase2-resolver.md)
 **迁移：** [MIGRATION-phase2-1.md](MIGRATION-phase2-1.md) / [MIGRATION-phase2-2.md](MIGRATION-phase2-2.md)
 
 ---
@@ -39,9 +39,23 @@
 
 ---
 
+## 2.5 Phase 2.3 交付（v2.8.0，无 schema 变更）
+
+| 要求 | 实现 |
+|---|---|
+| 候选排序 | 名字 0.95 > 高置信别名 > 提及 0.8 > 焦点 0.7 > Episode 参与者 0.6 |
+| 指代解析 | 焦点仅在指代/回溯信号存在时参与；普通陈述句不接管 |
+| 低置信隔离 | 别名 confidence <0.8 保持 candidate；ambiguous 不自动选择 |
+| 自动记录 | `resolveTurnAndRecord()` 只调用 2.2 幂等入口；resolved→captured，其余→candidate |
+| 边界 | 全部经 Boundary；未绑定/跨角色拒绝 |
+
+测试：`test/phase2-3.test.mjs` 11 项；输出 [evidence/phase2-3.txt](evidence/phase2-3.txt)。
+
+---
+
 ## 3. 全量测试
 
-19 个入口串行执行：
+20 个入口串行执行：
 
 ```text
 PASS test\access-auto.test.mjs
@@ -59,14 +73,15 @@ PASS test\isolation.test.mjs
 PASS test\phase1.test.mjs
 PASS test\phase2-1.test.mjs
 PASS test\phase2-2.test.mjs
+PASS test\phase2-3.test.mjs
 PASS test\role.test.mjs
 PASS test\scope.test.mjs
 PASS test\smoke.mjs
 PASS test\e2e.mjs
-TOTAL=19 FAIL=0
+TOTAL=20 FAIL=0
 ```
 
-完整列表：[evidence/full-suite-phase2-2.txt](evidence/full-suite-phase2-2.txt)。
+完整列表：[evidence/full-suite-phase2-3.txt](evidence/full-suite-phase2-3.txt)。
 
 ---
 
@@ -96,6 +111,10 @@ reopen_list=1
 reopen_status=captured
 ```
 
+### 2.3：无 schema 变更
+
+2.3 只新增 `src/resolver.js` 与 memory API，不建表、不迁移；旧库直接可用。
+
 ---
 
 ## 5. 失败与降级策略
@@ -113,7 +132,6 @@ reopen_status=captured
 
 ## 6. 尚未承诺的范围
 
-- 2.3：从对话自动识别候选实体/Episode、指代消歧；
 - 2.4：Patient / Case / Encounter 分离、病例时间线与冲突保护；
 - Phase 3：跨角色授权共享；
 - 旧版本回滚不保证实体/Episode 隔离（文档已注明）。

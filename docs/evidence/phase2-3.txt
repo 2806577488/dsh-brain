@@ -1,0 +1,12 @@
+﻿ok 1 - 名字精确匹配 → resolved，且候选排第一
+ok 2 - 高置信别名 → resolved
+ok 3 - 低置信别名 → candidate，不强行确认
+ok 4 - 同一别名对应多实体 → ambiguous，不自动选择
+ok 5 - 指代：先建立焦点，下一轮「他」接回同一实体
+ok 6 - 无焦点的指代 → unresolved，不猜测
+ok 7 - 类型过滤：只保留对应 kind 的候选
+ok 8 - 自动记录：resolved → captured Episode + 参与者，重复 turn 幂等
+ok 9 - 自动记录：candidate/ambiguous → candidate Episode，无错误参与者
+ok 10 - 自动记录：unresolved 不建 Episode
+ok 11 - A/B 隔离：B 解析不到 A 的实体；未绑定 denied
+全部通过：11 项

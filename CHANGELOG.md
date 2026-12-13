@@ -1,5 +1,19 @@
 # 变更记录
 
+## v2.8.0 — Phase 2.3：自动实体解析与指代消歧（无 schema 变更）
+
+> 设计见 `docs/DESIGN-phase2-resolver.md`。只做 2.3；病例/患者分离仍属 2.4。
+
+- 新增 `src/resolver.js`（纯函数）：候选打分与
+  resolved/candidate/ambiguous/unresolved 判定。
+- 候选来源：名字 0.95、结构化别名 confidence、别名子串、提及 0.8、
+  会话焦点 0.7、最近 Episode 参与者 0.6；同一实体取最高分。
+- 指代门控：只有出现指代/回溯信号才使用焦点，避免普通陈述被焦点接管。
+- 低置信别名（<0.8）不会因焦点升级为 resolved；多候选接近保持 ambiguous。
+- `memory.resolveTurnEntities()` 只读解析；`resolveTurnAndRecord()` 使用 2.2
+  幂等入口记录 Episode（resolved→captured，其余→candidate，unresolved 不建）。
+- 测试：`test/phase2-3.test.mjs` 11 项；全量入口 19 → 20，全部通过。
+
 ## v2.7.0 — Phase 2.2：结构化 Episode（schema 14 增量）
 
 > 设计见 `docs/DESIGN-phase2-episode.md`，迁移见 `docs/MIGRATION-phase2-2.md`。

@@ -548,6 +548,7 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
   const selectAliasesForCharacterStmt = db.prepare(
     'SELECT entity_id, alias_text FROM entity_aliases WHERE character_id = ?',
   )
+  const selectAllAliasesStmt = db.prepare('SELECT * FROM entity_aliases WHERE character_id = ?')
   const insertAliasStmt = db.prepare(
     `INSERT OR IGNORE INTO entity_aliases(
        id, character_id, entity_id, alias_text, alias_norm, alias_type, source, confidence, created_at)
@@ -854,6 +855,25 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
       .all(scoped, norm)
       .map((row) => get(row.entity_id, { characterId: scoped }))
       .filter((entity) => entity && entity.status === 'active')
+  }
+
+  /**
+   * 文本中出现的结构化别名（子串匹配，按别名长度降序）。
+   * 只返回本角色 active 实体；低置信别名由调用方决定是否作为候选。
+   */
+  function matchAliases(text, options = {}) {
+    const scoped = characterIdOf(options)
+    const source = String(text ?? '')
+    if (source.trim().length === 0) return []
+    const hits = []
+    for (const row of selectAllAliasesStmt.all(scoped)) {
+      const alias = rowToAlias(row)
+      if (alias.text.length < 2 || !source.includes(alias.text)) continue
+      const entity = get(row.entity_id, { characterId: scoped })
+      if (!entity || entity.status !== 'active') continue
+      hits.push({ entity, alias })
+    }
+    return hits.sort((left, right) => right.alias.text.length - left.alias.text.length)
   }
 
   // ---------------------------------------------------------------------------
@@ -1228,6 +1248,7 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
     addAlias,
     aliases,
     findByAlias,
+    matchAliases,
     resolveEntity,
     knowledgeOf,
     noteKnowledge,

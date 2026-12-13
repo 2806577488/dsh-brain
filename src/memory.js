@@ -46,6 +46,7 @@ import { evaluateGuardrail as evaluateGuardrailPure, renderCompetenceLine, rende
 import { createCharacterStore } from './character.js'
 import { createEntityStore } from './entities.js'
 import { createEpisodeStore } from './episodes.js'
+import { rankEntityResolution } from './resolver.js'
 import { createLearningStore } from './learning.js'
 import { completeText, resolveRoute } from './llm.js'
 import { FACT_SYSTEM_PROMPT, SUMMARY_SYSTEM_PROMPT } from './prompts.js'
@@ -3614,6 +3615,117 @@ export function createMemoryService({ ctx, config, log, dir }) {
       const characterId = entityCharacterOf(options)
       if (characterId === null) return { ok: false, reason: 'denied' }
       return store.setStatus(id, status, { ...options, characterId })
+    },
+    /**
+     * v2.8.0（Phase 2.3）：一轮文本的实体解析与候选排序。
+     *
+     * 只读、不写库；返回 resolved / candidate / ambiguous / unresolved / denied。
+     * 候选来源：名字/别名精确匹配、提及、会话焦点、最近 Episode 参与者。
+     */
+    resolveTurnEntities(text, options = {}) {
+      const store = service.entities()
+      const query = String(text ?? '')
+      const empty = { status: 'unresolved', matches: [], focusUsed: false, query, reasons: [] }
+      if (!store) return { ...empty, status: 'unavailable', reasons: ['no-store'] }
+      const characterId = entityCharacterOf(options)
+      if (characterId === null) return { ...empty, status: 'denied', reasons: ['boundary-denied'] }
+      const sessionId = typeof options.sessionId === 'string' ? options.sessionId : ''
+      const kind = typeof options.kind === 'string' ? options.kind : ''
+      const exact = store.resolveEntity(query, { characterId, kind })
+      const mentioned = store.resolveMentions(query, 5, { characterId })
+      const aliasHits =
+        typeof store.matchAliases === 'function' ? store.matchAliases(query, { characterId }) : []
+      // 焦点只在出现指代/回溯信号时参与；普通陈述句不应被"最近聊过谁"强行接管。
+      const hasAnaphora = /(?:他|她|它|他们|她们|它们|这个|那个|这位|那位|该|其|上面|刚才|之前|上次|后来)/u.test(
+        query,
+      )
+      const focused =
+        sessionId.length > 0 && hasAnaphora
+          ? store.focusEntities(sessionId, { characterId, ttlMs: options.focusTtlMs })
+          : []
+      const episodeParticipants = []
+      const registry = episodeStore()
+      if (registry !== null && focused.length > 0) {
+        const seen = new Set(focused.map((entity) => entity.id))
+        for (const entity of focused.slice(0, 2)) {
+          for (const episode of registry.forEntity(entity.id, { characterId, limit: 3 })) {
+            for (const participant of registry.participants(episode.id, { characterId })) {
+              if (seen.has(participant.entityId)) continue
+              const found = store.get(participant.entityId, { characterId })
+              if (found !== null) {
+                seen.add(participant.entityId)
+                episodeParticipants.push(found)
+              }
+            }
+          }
+        }
+      }
+      return rankEntityResolution({
+        query,
+        kind,
+        exact,
+        aliasHits,
+        mentioned,
+        focused,
+        episodeParticipants,
+        limit: options.limit,
+      })
+    },
+    /**
+     * v2.8.0（Phase 2.3）：解析一轮并记录 Episode。
+     *
+     * 高置信 resolved → 建 captured Episode，参与者取置信度 ≥0.8 的候选；
+     * candidate / ambiguous → 建 candidate Episode，不写参与者；
+     * unresolved / denied → 不建 Episode（返回 episode:null）。
+     * 写入只走 2.2 的幂等入口（同一 source_turn_id 不会重复建）。
+     */
+    resolveTurnAndRecord(turn, options = {}) {
+      const source = turn !== null && typeof turn === 'object' ? turn : {}
+      const sessionId =
+        typeof options.sessionId === 'string' && options.sessionId.length > 0
+          ? options.sessionId
+          : typeof source.sessionId === 'string'
+            ? source.sessionId
+            : ''
+      const resolution = service.resolveTurnEntities(source.user ?? '', { ...options, sessionId })
+      if (!['resolved', 'candidate', 'ambiguous'].includes(resolution.status)) {
+        return { resolution, episode: null }
+      }
+      const registry = episodeStore()
+      if (registry === null) return { resolution, episode: null }
+      const characterId = entityCharacterOf({ ...options, sessionId })
+      if (characterId === null) return { resolution, episode: null }
+      const participants =
+        resolution.status === 'resolved'
+          ? resolution.matches
+              .filter((match) => match.confidence >= 0.8)
+              .slice(0, 3)
+              .map((match) => ({
+                entityId: match.entity.id,
+                role: 'other',
+                confidence: match.confidence,
+                source: 'resolver',
+              }))
+          : []
+      const sourceTurnId =
+        typeof source.id === 'string' && source.id.length > 0
+          ? source.id
+          : typeof source.seq === 'number' && Number.isFinite(source.seq) && sessionId.length > 0
+            ? `turn-${sessionId}-${source.seq}`
+            : undefined
+      const episode = registry.create({
+        characterId,
+        type: 'conversation',
+        title: oneLine(source.user ?? '', 60) || '对话事件',
+        summary: oneLine(source.user ?? '', 200),
+        startedAt: typeof source.at === 'string' ? source.at : undefined,
+        status: resolution.status === 'resolved' ? 'captured' : 'candidate',
+        sourceSessionId: sessionId,
+        sourceTurnId,
+        confidence: resolution.matches[0]?.confidence ?? 0.5,
+        participants,
+      })
+      return { resolution, episode }
     },
     /**
      * v2.3.0 表意识槽位 + 激活扩散：本轮在说谁。

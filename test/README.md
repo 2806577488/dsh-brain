@@ -25,11 +25,20 @@ $node = 'C:\Users\Administrator\.dsh\dsh-runtimes\dsh-next-primary-runtime\depen
 & $node test\phase1.test.mjs       # 26 项：v2.5.0 Phase 1 + v2.5.1 P1 补丁（schema 14）
 & $node test\phase2-1.test.mjs     # 10 项：v2.6.0 Phase 2.1 实体/别名/角色认知
 & $node test\phase2-2.test.mjs     # 10 项：v2.7.0 Phase 2.2 结构化 Episode
+& $node test\phase2-3.test.mjs     # 11 项：v2.8.0 Phase 2.3 自动解析/指代
 & $node test\mood-fix-check.mjs   # 情绪回归探针
 & $node tools\verify-learning.mjs # 召回自学习端到端
 ```
 
 全部跑完都是退出码 0（`e2e.mjs` 在 v2.3.1 修好了收尾的 EPERM）。
+
+## v2.8.0 回归（`test/phase2-3.test.mjs`；无 schema 变更）
+
+- **候选排序**：名字/高置信别名 resolved；低置信别名 candidate；多候选 ambiguous。
+- **指代**：先建立焦点，「他」接回同一实体；无焦点或普通陈述不猜测；kind 过滤生效。
+- **自动记录**：resolved → captured Episode + 参与者且重复 turn 幂等；
+  candidate/ambiguous → candidate Episode 无参与者；unresolved 不建 Episode。
+- **隔离**：B 解析不到 A 的实体；未绑定 denied。
 
 ## v2.7.0 回归（`test/phase2-2.test.mjs`；schema 14 增量）
 

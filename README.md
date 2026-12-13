@@ -15,6 +15,22 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v2.8.0：Phase 2.3 自动实体解析与指代消歧（无 schema 变更）
+
+> 设计：[docs/DESIGN-phase2-resolver.md](docs/DESIGN-phase2-resolver.md)。
+
+- **候选排序**：名字 > 高置信别名 > 提及 > 会话焦点 > 最近 Episode 参与者；
+  同一实体取最高分并记录来源。
+- **指代门控**：只有出现「他/她/这个/那个/上次…」等指代信号时才使用会话焦点；
+  普通陈述句不会被最近聊过的人接管。
+- **低置信隔离**：别名 confidence <0.8 或候选接近时保持 candidate/ambiguous，
+  不自动选择、不自动合并。
+- **自动记录**：`resolveTurnAndRecord()` 只调用 2.2 的幂等入口；
+  resolved → captured Episode + 参与者，candidate/ambiguous → candidate Episode 无参与者，
+  unresolved 不建 Episode。
+- **边界**：全部经 Boundary；未绑定/跨角色拒绝。
+- **测试**：`test/phase2-3.test.mjs`（11 项）；全量入口增至 20 个。
+
 ## v2.7.0：Phase 2.2 结构化 Episode（schema 14 增量）
 
 > 设计：[docs/DESIGN-phase2-episode.md](docs/DESIGN-phase2-episode.md)；
