@@ -29,11 +29,20 @@ $node = 'C:\Users\Administrator\.dsh\dsh-runtimes\dsh-next-primary-runtime\depen
 & $node test\phase2-4.test.mjs     # 13 项：v2.9.0 Phase 2.4 患者/病例/就诊
 & $node test\phase3-1.test.mjs     # 11 项：v3.0.0 Phase 3.1 认知档案/观察/观点
 & $node test\phase3-2.test.mjs     # 11 项：v3.1.0 Phase 3.2 人格演化/关系
+& $node test\phase3-3.test.mjs     # 13 项：v3.2.0 Phase 3.3 跨角色授权/共享
 & $node test\mood-fix-check.mjs   # 情绪回归探针
 & $node tools\verify-learning.mjs # 召回自学习端到端
 ```
 
 全部跑完都是退出码 0（`e2e.mjs` 在 v2.3.1 修好了收尾的 EPERM）。
+
+## v3.2.0 回归（`test/phase3-3.test.mjs`；schema 14 增量）
+
+- **授权**：无授权拒绝；单资源授权只交付该资源；不能扩大范围。
+- **生命周期**：pending 不生效；撤销后立即拒绝并级联 shared revoked；过期拒绝。
+- **接收者**：B 不能冒用 C 的授权；不能撤销 A 的授权或替 A 创建。
+- **未来记忆**：旧授权不覆盖新增资源；共享知识内容为快照。
+- **隔离**：未绑定会话拒绝授权与共享知识读写。
 
 ## v3.1.0 回归（`test/phase3-2.test.mjs`；schema 14 增量）
 

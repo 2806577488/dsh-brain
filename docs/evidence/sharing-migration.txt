@@ -1,0 +1,7 @@
+﻿tables=["memory_access_grants","shared_knowledge"]
+grant_status=active
+shared_source=c-A
+shared_content=[事实/user] A 的私人事实
+revoked_shared=1
+reopen_grants=1
+reopen_shared=1

@@ -15,6 +15,22 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v3.2.0：Phase 3.3 受控跨角色授权与 Shared Knowledge（schema 14 增量）
+
+> 设计：[docs/DESIGN-phase3-sharing.md](docs/DESIGN-phase3-sharing.md)；
+> 迁移：[docs/MIGRATION-phase3-3.md](docs/MIGRATION-phase3-3.md)。
+
+- **Memory Access Grants**：`memory_access_grants` 明确 owner/recipient/资源/
+  范围/权限/状态/过期；默认拒绝，未授权不能读取。
+- **范围**：single_resource / episode_summary / entity_facts /
+  selected_observations / curated_summary；禁止 all_memory 等全量范围。
+- **生命周期**：pending → active → revoked / expired；未生效、撤销、过期均拒绝。
+- **撤销**：owner 撤销后立即拒绝，关联 shared_knowledge 级联 revoked。
+- **Shared Knowledge**：接收端内容快照 + 来源角色/资源/grant/时间/置信度；
+  共享不等于继承，不写入接收角色的经历。
+- **未来记忆**：旧授权只覆盖创建时资源，不自动纳入新增。
+- **测试**：`test/phase3-3.test.mjs`（13 项）；全量入口增至 24 个。
+
 ## v3.1.0：Phase 3.2 人格与关系演化（schema 14 增量）
 
 > 设计：[docs/DESIGN-phase3-evolution.md](docs/DESIGN-phase3-evolution.md)；

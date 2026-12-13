@@ -1,5 +1,22 @@
 # 变更记录
 
+## v3.2.0 — Phase 3.3：受控跨角色授权与 Shared Knowledge（schema 14 增量）
+
+> 设计见 `docs/DESIGN-phase3-sharing.md`，迁移见 `docs/MIGRATION-phase3-3.md`。
+> 只做 3.3；知识交流与 Context Composer 完整升级（3.4）仍待做。
+
+- 新增 `memory_access_grants`：owner/recipient/资源类型/资源 ID/范围/权限/
+  状态/granted_by/过期/撤销时间。
+- 新增 `shared_knowledge`：接收端内容快照 + 来源角色/资源/grant/时间/
+  置信度/provenance。
+- 授权范围：single_resource / episode_summary / entity_facts /
+  selected_observations / curated_summary；禁止 all_memory 等全量范围。
+- 生命周期：pending → active → revoked / expired；未生效、撤销、过期均拒绝交付。
+- 撤销 grant 级联把关联 shared_knowledge 标记 revoked。
+- memory API：accessGrantCreate/List/Activate/Revoke、
+  sharedKnowledgeDeliver/List/Get/Revoke；全部经 Boundary。
+- 测试：`test/phase3-3.test.mjs` 13 项；全量入口 23 → 24，全部通过。
+
 ## v3.1.0 — Phase 3.2：人格与关系演化（schema 14 增量）
 
 > 设计见 `docs/DESIGN-phase3-evolution.md`，迁移见 `docs/MIGRATION-phase3-2.md`。

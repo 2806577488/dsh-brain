@@ -555,6 +555,38 @@ const SCHEMA_SQL = [
      evidence_refs TEXT NOT NULL DEFAULT '[]',
      created_at TEXT NOT NULL
    )`,
+  // v3.2.0（Phase 3.3）：跨角色授权与共享知识。
+  // 授权与普通检索分离；只有明确授权、未撤销/未过期的资源可以交付。
+  `CREATE TABLE IF NOT EXISTS memory_access_grants (
+     grant_id TEXT PRIMARY KEY,
+     owner_character_id TEXT NOT NULL,
+     recipient_character_id TEXT NOT NULL,
+     resource_type TEXT NOT NULL,
+     resource_id TEXT,
+     scope TEXT NOT NULL,
+     permission TEXT NOT NULL,
+     status TEXT NOT NULL DEFAULT 'active',
+     granted_by TEXT,
+     created_at TEXT NOT NULL,
+     expires_at TEXT,
+     revoked_at TEXT,
+     metadata TEXT NOT NULL DEFAULT '{}'
+   )`,
+  `CREATE TABLE IF NOT EXISTS shared_knowledge (
+     shared_knowledge_id TEXT PRIMARY KEY,
+     recipient_character_id TEXT NOT NULL,
+     source_character_id TEXT NOT NULL,
+     source_resource_type TEXT NOT NULL,
+     source_resource_id TEXT,
+     grant_id TEXT NOT NULL,
+     content TEXT NOT NULL,
+     provenance TEXT NOT NULL DEFAULT '{}',
+     received_at TEXT NOT NULL,
+     status TEXT NOT NULL DEFAULT 'active',
+     confidence REAL NOT NULL DEFAULT 0.5,
+     revoked_at TEXT,
+     expires_at TEXT
+   )`,
   // v2.3.0：表意识槽位（"眼下在说谁"）。
   //
   // 会话是线性的，用户下一句常说「他今天怎么样」「那个患者呢」——没有名字。
@@ -686,6 +718,11 @@ const INDEX_SQL = [
   'CREATE INDEX IF NOT EXISTS idx_persona_changes_character ON persona_changes(character_id, status, created_at DESC)',
   'CREATE INDEX IF NOT EXISTS idx_relationships_target ON relationships(character_id, target_type, target_id)',
   'CREATE INDEX IF NOT EXISTS idx_relationship_history_rel ON relationship_history(relationship_id, created_at DESC)',
+  // v3.2.0（Phase 3.3）：授权按所有者/接收者；共享知识按接收者/授权。
+  'CREATE INDEX IF NOT EXISTS idx_access_grants_owner ON memory_access_grants(owner_character_id, status)',
+  'CREATE INDEX IF NOT EXISTS idx_access_grants_recipient ON memory_access_grants(recipient_character_id, status)',
+  'CREATE INDEX IF NOT EXISTS idx_shared_knowledge_recipient ON shared_knowledge(recipient_character_id, status)',
+  'CREATE INDEX IF NOT EXISTS idx_shared_knowledge_grant ON shared_knowledge(grant_id)',
   // v2.3.6（P0.6）：护栏日志按时间/会话回放。
   'CREATE INDEX IF NOT EXISTS idx_guardrail_log_at ON guardrail_log(at DESC)',
   'CREATE INDEX IF NOT EXISTS idx_guardrail_log_session ON guardrail_log(session_id, at DESC)',

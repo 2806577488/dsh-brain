@@ -1,0 +1,401 @@
+/**
+ * Phase 3.3：跨角色授权与共享知识。
+ *
+ * 授权与普通检索分离：只有明确授权、未撤销、未过期、资源匹配的 grant 才能交付；
+ * 接收角色获得独立的 shared_knowledge 记录，不直接读取源角色的数据库。
+ *
+ * 本模块不做业务资源读取（由 memory 层筛选内容），只负责授权/共享记录与生命周期。
+ */
+import { shortId } from './store.js'
+
+export const GRANT_SCOPES = Object.freeze([
+  'single_resource',
+  'episode_summary',
+  'entity_facts',
+  'selected_observations',
+  'curated_summary',
+])
+export const GRANT_PERMISSIONS = Object.freeze(['read', 'receive', 'reference'])
+export const GRANT_STATUSES = Object.freeze(['pending', 'active', 'revoked', 'expired'])
+export const GRANT_RESOURCE_TYPES = Object.freeze(['memory_fact', 'episode', 'observation', 'entity', 'curated'])
+export const FORBIDDEN_SCOPES = Object.freeze([
+  'all_memory',
+  'all_episodes',
+  'full_cognitive_profile',
+  'all_relationships',
+  'unrestricted_future_memory',
+])
+
+const SCOPE_RESOURCE = Object.freeze({
+  single_resource: ['memory_fact', 'episode', 'observation', 'entity'],
+  episode_summary: ['episode'],
+  entity_facts: ['entity'],
+  selected_observations: ['observation'],
+  curated_summary: ['curated'],
+})
+
+const clamp01 = (value, fallback = 0.5) => {
+  const number = Number(value)
+  if (!Number.isFinite(number)) return fallback
+  return Math.min(1, Math.max(0, number))
+}
+
+const parseJson = (value, fallback) => {
+  if (value !== null && typeof value === 'object') return value
+  if (typeof value === 'string' && value.length > 0) {
+    try {
+      return JSON.parse(value)
+    } catch {
+      return fallback
+    }
+  }
+  return fallback
+}
+
+export function createSharingStore({ db, log, now = () => new Date().toISOString() }) {
+  const selectGrant = db.prepare('SELECT * FROM memory_access_grants WHERE grant_id = ?')
+  const insertGrant = db.prepare(
+    `INSERT INTO memory_access_grants(
+       grant_id, owner_character_id, recipient_character_id, resource_type, resource_id,
+       scope, permission, status, granted_by, created_at, expires_at, revoked_at, metadata)
+     VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  )
+  const updateGrantStatus = db.prepare(
+    'UPDATE memory_access_grants SET status = ?, revoked_at = COALESCE(?, revoked_at) WHERE grant_id = ?',
+  )
+  const selectGrantsForCharacter = db.prepare(
+    `SELECT * FROM memory_access_grants
+      WHERE owner_character_id = ? OR recipient_character_id = ?
+      ORDER BY created_at DESC LIMIT ?`,
+  )
+  const selectOwnedGrants = db.prepare(
+    'SELECT * FROM memory_access_grants WHERE owner_character_id = ? ORDER BY created_at DESC LIMIT ?',
+  )
+  const selectReceivedGrants = db.prepare(
+    'SELECT * FROM memory_access_grants WHERE recipient_character_id = ? ORDER BY created_at DESC LIMIT ?',
+  )
+
+  const selectShared = db.prepare('SELECT * FROM shared_knowledge WHERE shared_knowledge_id = ?')
+  const findSharedByResource = db.prepare(
+    `SELECT * FROM shared_knowledge
+      WHERE grant_id = ? AND source_resource_type = ? AND source_resource_id = ? LIMIT 1`,
+  )
+  const insertShared = db.prepare(
+    `INSERT INTO shared_knowledge(
+       shared_knowledge_id, recipient_character_id, source_character_id,
+       source_resource_type, source_resource_id, grant_id, content, provenance,
+       received_at, status, confidence, revoked_at, expires_at)
+     VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, NULL, ?)`,
+  )
+  const updateSharedStatus = db.prepare(
+    'UPDATE shared_knowledge SET status = ?, revoked_at = COALESCE(?, revoked_at) WHERE shared_knowledge_id = ?',
+  )
+  const revokeSharedByGrant = db.prepare(
+    "UPDATE shared_knowledge SET status = 'revoked', revoked_at = ? WHERE grant_id = ? AND status = 'active'",
+  )
+  const selectSharedForRecipient = db.prepare(
+    `SELECT * FROM shared_knowledge WHERE recipient_character_id = ? AND (? = 'all' OR status = ?)
+      ORDER BY received_at DESC LIMIT ?`,
+  )
+
+  function rowToGrant(row) {
+    if (!row) return null
+    return {
+      id: row.grant_id,
+      ownerCharacterId: row.owner_character_id,
+      recipientCharacterId: row.recipient_character_id,
+      resourceType: row.resource_type,
+      resourceId: row.resource_id,
+      scope: row.scope,
+      permission: row.permission,
+      status: row.status,
+      grantedBy: row.granted_by,
+      createdAt: row.created_at,
+      expiresAt: row.expires_at,
+      revokedAt: row.revoked_at,
+      metadata: parseJson(row.metadata, {}),
+    }
+  }
+
+  function rowToShared(row) {
+    if (!row) return null
+    const expired =
+      typeof row.expires_at === 'string' &&
+      row.expires_at.length > 0 &&
+      Number.isFinite(Date.parse(row.expires_at)) &&
+      Date.now() > Date.parse(row.expires_at)
+    return {
+      id: row.shared_knowledge_id,
+      recipientCharacterId: row.recipient_character_id,
+      sourceCharacterId: row.source_character_id,
+      sourceResourceType: row.source_resource_type,
+      sourceResourceId: row.source_resource_id,
+      grantId: row.grant_id,
+      content: row.content,
+      provenance: parseJson(row.provenance, {}),
+      receivedAt: row.received_at,
+      status: row.status === 'active' && expired ? 'expired' : row.status,
+      confidence: Number(row.confidence) || 0,
+      revokedAt: row.revoked_at,
+      expiresAt: row.expires_at,
+    }
+  }
+
+  function getGrant(grantId) {
+    return rowToGrant(selectGrant.get(String(grantId ?? '')))
+  }
+
+  function listForCharacter(characterId, { limit = 50 } = {}) {
+    const scope = String(characterId ?? '').trim()
+    if (scope.length === 0) return []
+    return selectGrantsForCharacter
+      .all(scope, scope, Math.max(1, Number(limit) || 50))
+      .map(rowToGrant)
+      .filter(Boolean)
+  }
+
+  function ownedGrants(ownerCharacterId, { limit = 50 } = {}) {
+    const scope = String(ownerCharacterId ?? '').trim()
+    if (scope.length === 0) return []
+    return selectOwnedGrants.all(scope, Math.max(1, Number(limit) || 50)).map(rowToGrant).filter(Boolean)
+  }
+
+  function receivedGrants(recipientCharacterId, { limit = 50 } = {}) {
+    const scope = String(recipientCharacterId ?? '').trim()
+    if (scope.length === 0) return []
+    return selectReceivedGrants.all(scope, Math.max(1, Number(limit) || 50)).map(rowToGrant).filter(Boolean)
+  }
+
+  /**
+   * 创建授权：默认 active；也可以 pending，需显式 activate。
+   * 范围、资源类型、权限必须匹配；禁止 all_* 范围。
+   */
+  function createGrant({
+    ownerCharacterId,
+    recipientCharacterId,
+    resourceType,
+    resourceId,
+    scope = 'single_resource',
+    permission = 'read',
+    status = 'active',
+    grantedBy,
+    expiresAt,
+    metadata = {},
+  } = {}) {
+    const owner = String(ownerCharacterId ?? '').trim()
+    const recipient = String(recipientCharacterId ?? '').trim()
+    if (owner.length === 0 || recipient.length === 0) return null
+    if (FORBIDDEN_SCOPES.includes(scope)) return null
+    if (!GRANT_SCOPES.includes(scope)) return null
+    if (!GRANT_RESOURCE_TYPES.includes(resourceType)) return null
+    if (!SCOPE_RESOURCE[scope].includes(resourceType)) return null
+    if (!GRANT_PERMISSIONS.includes(permission)) return null
+    const cleanResourceId =
+      typeof resourceId === 'string' && resourceId.trim().length > 0 ? resourceId.trim() : null
+    if (scope !== 'curated_summary' && cleanResourceId === null) return null
+    const initialStatus = status === 'pending' ? 'pending' : 'active'
+    const id = shortId('grant')
+    try {
+      insertGrant.run(
+        id,
+        owner,
+        recipient,
+        resourceType,
+        cleanResourceId,
+        scope,
+        permission,
+        initialStatus,
+        typeof grantedBy === 'string' && grantedBy.length > 0 ? grantedBy : owner,
+        now(),
+        typeof expiresAt === 'string' && expiresAt.length > 0 ? expiresAt : null,
+        null,
+        JSON.stringify(metadata),
+      )
+    } catch (error) {
+      log?.('access-grant-create-failed', { message: error?.message ?? String(error) })
+      return null
+    }
+    log?.('access-grant-created', {
+      id,
+      owner,
+      recipient,
+      resourceType,
+      resourceId: cleanResourceId,
+      scope,
+      status: initialStatus,
+    })
+    return getGrant(id)
+  }
+
+  function activateGrant(grantId, { actorCharacterId } = {}) {
+    const grant = getGrant(grantId)
+    if (!grant) return null
+    if (String(actorCharacterId ?? '') !== grant.ownerCharacterId) return null
+    if (grant.status !== 'pending') return grant.status === 'active' ? grant : null
+    updateGrantStatus.run('active', null, grant.id)
+    log?.('access-grant-activated', { id: grant.id })
+    return getGrant(grant.id)
+  }
+
+  /**
+   * 撤销授权：只有 owner 可以撤销；关联的 active shared_knowledge 一并标记 revoked。
+   */
+  function revokeGrant(grantId, { actorCharacterId, reason } = {}) {
+    const grant = getGrant(grantId)
+    if (!grant) return null
+    if (String(actorCharacterId ?? '') !== grant.ownerCharacterId) return null
+    if (grant.status === 'revoked') return grant
+    const at = now()
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      updateGrantStatus.run('revoked', at, grant.id)
+      revokeSharedByGrant.run(at, grant.id)
+      db.exec('COMMIT')
+    } catch (error) {
+      try {
+        db.exec('ROLLBACK')
+      } catch {
+        /* ignore */
+      }
+      log?.('access-grant-revoke-failed', { message: error?.message ?? String(error) })
+      return null
+    }
+    log?.('access-grant-revoked', { id: grant.id, reason: reason ?? null })
+    return getGrant(grant.id)
+  }
+
+  /**
+   * 校验授权：不存在/非 active/接收者不符/资源不符/过期都拒绝。
+   * 过期时懒更新状态为 expired（审计保留）。
+   */
+  function validateGrant({ grantId, recipientCharacterId, resourceType, resourceId } = {}) {
+    const grant = getGrant(grantId)
+    if (!grant) return { active: false, reason: 'not-found', grant: null }
+    if (grant.status !== 'active') return { active: false, reason: grant.status, grant }
+    if (String(recipientCharacterId ?? '') !== grant.recipientCharacterId) {
+      return { active: false, reason: 'recipient-mismatch', grant }
+    }
+    if (typeof resourceType === 'string' && resourceType.length > 0 && grant.resourceType !== resourceType) {
+      return { active: false, reason: 'resource-type-mismatch', grant }
+    }
+    if (
+      typeof resourceId === 'string' &&
+      resourceId.length > 0 &&
+      grant.resourceId !== null &&
+      grant.resourceId !== resourceId
+    ) {
+      return { active: false, reason: 'resource-mismatch', grant }
+    }
+    if (grant.expiresAt !== null && Number.isFinite(Date.parse(grant.expiresAt)) && Date.now() > Date.parse(grant.expiresAt)) {
+      updateGrantStatus.run('expired', null, grant.id)
+      log?.('access-grant-expired', { id: grant.id })
+      return { active: false, reason: 'expired', grant: getGrant(grant.id) }
+    }
+    return { active: true, reason: 'ok', grant }
+  }
+
+  /**
+   * 交付共享知识：授权必须 active、接收者本人、资源范围匹配；
+   * 同一 grant + 资源只交付一次（幂等），复制内容而不是引用源记录。
+   */
+  function createSharedKnowledge({
+    grantId,
+    recipientCharacterId,
+    content,
+    confidence = 0.5,
+    provenance = {},
+  } = {}) {
+    const grant = getGrant(grantId)
+    if (!grant) return null
+    const check = validateGrant({
+      grantId,
+      recipientCharacterId,
+      resourceType: grant.resourceType,
+      resourceId: grant.resourceId ?? undefined,
+    })
+    if (!check.active) return null
+    if (grant.permission === 'reference') return null
+    const text = String(content ?? '').trim()
+    if (text.length === 0) return null
+    if (grant.resourceId !== null) {
+      const existing = rowToShared(
+        findSharedByResource.get(grant.id, grant.resourceType, grant.resourceId),
+      )
+      if (existing) return existing
+    }
+    const id = shortId('shared')
+    try {
+      insertShared.run(
+        id,
+        String(recipientCharacterId),
+        grant.ownerCharacterId,
+        grant.resourceType,
+        grant.resourceId,
+        grant.id,
+        text.slice(0, 2000),
+        JSON.stringify({
+          sourceCharacterId: grant.ownerCharacterId,
+          sourceResourceType: grant.resourceType,
+          sourceResourceId: grant.resourceId,
+          scope: grant.scope,
+          permission: grant.permission,
+          ...provenance,
+        }),
+        now(),
+        clamp01(confidence, 0.5),
+        grant.expiresAt,
+      )
+    } catch (error) {
+      log?.('shared-knowledge-create-failed', { message: error?.message ?? String(error) })
+      return null
+    }
+    log?.('shared-knowledge-created', {
+      id,
+      grantId: grant.id,
+      recipient: recipientCharacterId,
+      source: grant.ownerCharacterId,
+      resourceType: grant.resourceType,
+    })
+    return rowToShared(selectShared.get(id))
+  }
+
+  function getSharedKnowledge(sharedKnowledgeId) {
+    return rowToShared(selectShared.get(String(sharedKnowledgeId ?? '')))
+  }
+
+  function listSharedKnowledge(recipientCharacterId, { status, limit = 50 } = {}) {
+    const scope = String(recipientCharacterId ?? '').trim()
+    if (scope.length === 0) return []
+    const filter = typeof status === 'string' && ['active', 'revoked', 'expired'].includes(status) ? status : 'all'
+    return selectSharedForRecipient
+      .all(scope, filter, filter, Math.max(1, Number(limit) || 50))
+      .map(rowToShared)
+      .filter(Boolean)
+  }
+
+  /** 接收角色可以主动撤销已接收的共享知识（源记录不受影响）。 */
+  function revokeSharedKnowledge(sharedKnowledgeId, { actorCharacterId, reason } = {}) {
+    const shared = getSharedKnowledge(sharedKnowledgeId)
+    if (!shared) return null
+    if (String(actorCharacterId ?? '') !== shared.recipientCharacterId) return null
+    if (shared.status === 'revoked') return shared
+    updateSharedStatus.run('revoked', now(), shared.id)
+    log?.('shared-knowledge-revoked', { id: shared.id, reason: reason ?? null })
+    return getSharedKnowledge(shared.id)
+  }
+
+  return {
+    getGrant,
+    listForCharacter,
+    ownedGrants,
+    receivedGrants,
+    createGrant,
+    activateGrant,
+    revokeGrant,
+    validateGrant,
+    createSharedKnowledge,
+    getSharedKnowledge,
+    listSharedKnowledge,
+    revokeSharedKnowledge,
+  }
+}

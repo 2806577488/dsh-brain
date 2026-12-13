@@ -1,9 +1,9 @@
 # Phase 3 交付证据
 
-**当前阶段：** 3.1（独立认知主体）+ 3.2（人格与关系演化）
-**代码版本：** v3.1.0（schema 14 增量）
-**设计：** [DESIGN-phase3-cognition.md](DESIGN-phase3-cognition.md) / [DESIGN-phase3-evolution.md](DESIGN-phase3-evolution.md)
-**迁移：** [MIGRATION-phase3-1.md](MIGRATION-phase3-1.md) / [MIGRATION-phase3-2.md](MIGRATION-phase3-2.md)
+**当前阶段：** 3.1（认知主体）+ 3.2（人格/关系）+ 3.3（授权/共享）
+**代码版本：** v3.2.0（schema 14 增量）
+**设计：** [DESIGN-phase3-cognition.md](DESIGN-phase3-cognition.md) / [DESIGN-phase3-evolution.md](DESIGN-phase3-evolution.md) / [DESIGN-phase3-sharing.md](DESIGN-phase3-sharing.md)
+**迁移：** [MIGRATION-phase3-1.md](MIGRATION-phase3-1.md) / [MIGRATION-phase3-2.md](MIGRATION-phase3-2.md) / [MIGRATION-phase3-3.md](MIGRATION-phase3-3.md)
 
 ---
 
@@ -38,9 +38,25 @@
 
 ---
 
+## 1.6 Phase 3.3 交付（v3.2.0）
+
+| 要求 | 实现 |
+|---|---|
+| Memory Access Grants | `memory_access_grants`：owner/recipient/资源/范围/权限/状态/过期 |
+| 授权范围 | single_resource / episode_summary / entity_facts / selected_observations / curated_summary；禁止 all_* |
+| 生命周期 | pending → active → revoked / expired；未生效不能交付 |
+| 撤销 | owner 撤销后立即拒绝；关联 shared_knowledge 级联 revoked |
+| Shared Knowledge | `shared_knowledge`：内容快照 + 来源角色/资源/grant/时间/置信度 |
+| 未来记忆 | 旧 grant 只覆盖创建时资源，不自动纳入新增 |
+| 边界 | 全部经 Boundary；B 不能伪造 recipient 或撤销 A 的授权 |
+
+测试：`test/phase3-3.test.mjs` 13 项；输出 [evidence/phase3-3.txt](evidence/phase3-3.txt)。
+
+---
+
 ## 2. 测试
 
-### 全量（23 个入口，串行）
+### 全量（24 个入口，串行）
 
 ```text
 PASS test\access-auto.test.mjs
@@ -48,14 +64,15 @@ PASS test\access-auto.test.mjs
 PASS test\phase2-4.test.mjs
 PASS test\phase3-1.test.mjs
 PASS test\phase3-2.test.mjs
+PASS test\phase3-3.test.mjs
 PASS test\role.test.mjs
 PASS test\scope.test.mjs
 PASS test\smoke.mjs
 PASS test\e2e.mjs
-TOTAL=23 FAIL=0
+TOTAL=24 FAIL=0
 ```
 
-完整列表：[evidence/full-suite-phase3-2.txt](evidence/full-suite-phase3-2.txt)。
+完整列表：[evidence/full-suite-phase3-3.txt](evidence/full-suite-phase3-3.txt)。
 
 ### Phase 3.1（11 项）
 
@@ -95,6 +112,27 @@ ok 11 - 未绑定会话：人格/关系读写全部拒绝
 
 完整输出：[evidence/phase3-2.txt](evidence/phase3-2.txt)。
 
+### Phase 3.3（13 项）
+
+```text
+ok 1  - 无授权：B 不能交付/读取 A 的私人事实
+ok 2  - 单条事实授权：B 只能收到指定事实，内容带来源
+ok 3  - 授权不能扩大：B 仍不能读 A 的未授权事实
+ok 4  - Episode 摘要授权：只交付该 Episode，保留时间与来源
+ok 5  - 观察授权：selected_observations 只能取指定观察
+ok 6  - 撤销授权：后续交付立即拒绝，已交付标记 revoked
+ok 7  - 过期授权：立即拒绝并标记 expired
+ok 8  - Pending → Active：未生效授权不能交付
+ok 9  - 接收者校验：B 不能冒用 C 的授权，C 可以
+ok 10 - 越权：B 不能撤销 A 的授权，也不能为 A 创建授权
+ok 11 - 未来记忆不自动共享：旧授权只覆盖旧资源
+ok 12 - 共享知识可撤销：B 撤销后列表标记 revoked，源授权仍 active
+ok 13 - 未绑定会话：授权与共享知识全部拒绝
+全部通过：13 项
+```
+
+完整输出：[evidence/phase3-3.txt](evidence/phase3-3.txt)。
+
 ---
 
 ## 3. 迁移实测（旧 v2.9.0 库）
@@ -127,6 +165,20 @@ reopen_relationships=1
 
 完整输出：[evidence/evolution-migration.txt](evidence/evolution-migration.txt)。
 
+### 3.3：旧 v3.1.0 库授权/共享增量
+
+```text
+tables=["memory_access_grants","shared_knowledge"]
+grant_status=active
+shared_source=c-A
+shared_content=[事实/user] A 的私人事实
+revoked_shared=1
+reopen_grants=1
+reopen_shared=1
+```
+
+完整输出：[evidence/sharing-migration.txt](evidence/sharing-migration.txt)。
+
 ---
 
 ## 4. 关键约束
@@ -141,10 +193,11 @@ reopen_relationships=1
 | 跨角色 | 看不到对方的档案/观察/观点 |
 | 人格变化 | 必须 提议→批准→应用；单次反馈不能改稳定基线 |
 | 关系变化 | 按角色独立，写历史；情绪不自动改人格 |
+| 授权 | 默认拒绝；只有 active、未过期、资源匹配的 grant 可交付 |
+| 共享 | 内容快照 + 来源；撤销 grant 级联 shared revoked；未来资源不自动共享 |
 
 ---
 
 ## 5. 下一步
 
-- **3.3**：Memory Access Grants、授权生命周期、撤销/过期、Shared Knowledge；
 - **3.4**：Knowledge Exchange、独立评估、Context Composer 完整升级。

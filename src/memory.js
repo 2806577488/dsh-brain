@@ -49,6 +49,7 @@ import { createEpisodeStore } from './episodes.js'
 import { createCaseStore } from './cases.js'
 import { createCognitionStore } from './cognition.js'
 import { createEvolutionStore } from './evolution.js'
+import { createSharingStore } from './sharing.js'
 import { rankEntityResolution } from './resolver.js'
 import { createLearningStore } from './learning.js'
 import { completeText, resolveRoute } from './llm.js'
@@ -728,6 +729,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
   let caseRegistry
   let cognitionRegistry
   let evolutionRegistry
+  let sharingRegistry
   let closed = false
   let loaded = false
   let extracting = false
@@ -966,6 +968,70 @@ export function createMemoryService({ ctx, config, log, dir }) {
       evolutionRegistry = createEvolutionStore({ db: handle.db, log })
     }
     return evolutionRegistry
+  }
+
+  /** Phase 3.3：跨角色授权/共享知识仓库（懒创建，共用同一连接）。 */
+  function sharingStore() {
+    if (handle === undefined) return null
+    if (sharingRegistry === null || sharingRegistry === undefined) {
+      sharingRegistry = createSharingStore({ db: handle.db, log })
+    }
+    return sharingRegistry
+  }
+
+  /**
+   * Phase 3.3：把授权范围内的一条资源转成可交付文本。
+   * 只读源角色（owner）自己的记录；不递归读取其他资源。
+   */
+  function shareableContent(grant) {
+    if (handle === undefined || grant === null) return null
+    const owner = grant.ownerCharacterId
+    if (grant.resourceType === 'memory_fact') {
+      const row = handle.db
+        .prepare('SELECT text, kind, side FROM memory_facts WHERE id = ? AND character_id = ?')
+        .get(grant.resourceId, owner)
+      if (!row) return null
+      return { text: `[事实/${row.side}] ${row.text}`, confidence: 0.5 }
+    }
+    if (grant.resourceType === 'episode') {
+      const row = handle.db
+        .prepare(
+          'SELECT title, summary, episode_type, started_at, ended_at, confidence FROM episodes WHERE id = ? AND character_id = ?',
+        )
+        .get(grant.resourceId, owner)
+      if (!row) return null
+      return {
+        text: `[经历] ${row.title}：${row.summary}（${row.started_at ?? ''} ~ ${row.ended_at ?? ''}）`,
+        confidence: Number(row.confidence) || 0.5,
+      }
+    }
+    if (grant.resourceType === 'observation') {
+      const row = handle.db
+        .prepare(
+          'SELECT content, observation_type, source_type, confidence FROM observations WHERE id = ? AND character_id = ?',
+        )
+        .get(grant.resourceId, owner)
+      if (!row) return null
+      return {
+        text: `[观察] ${row.content}（类型 ${row.observation_type}，来源 ${row.source_type}）`,
+        confidence: Number(row.confidence) || 0.5,
+      }
+    }
+    if (grant.resourceType === 'entity') {
+      const row = handle.db
+        .prepare('SELECT name, kind FROM entities WHERE id = ? AND character_id = ?')
+        .get(grant.resourceId, owner)
+      if (!row) return null
+      const facts = handle.db
+        .prepare('SELECT text FROM entity_facts WHERE entity_id = ? ORDER BY COALESCE(at, created_at) DESC LIMIT 5')
+        .all(grant.resourceId)
+        .map((item) => item.text)
+      return {
+        text: `[实体] ${row.name}（${row.kind}）${facts.length > 0 ? `；要点：${facts.join('；')}` : ''}`,
+        confidence: 0.5,
+      }
+    }
+    return null
   }
 
   /** 把无法归属的数据放进隔离区（绝不抛；失败只记日志）。 */
@@ -3288,6 +3354,9 @@ export function createMemoryService({ ctx, config, log, dir }) {
       handle.db.exec('DELETE FROM relationships')
       handle.db.exec('DELETE FROM relationship_history')
       handle.db.exec('DELETE FROM persona_baseline_meta')
+      // v3.2.0（Phase 3.3）：跨角色授权与共享知识也属于记忆域。
+      handle.db.exec('DELETE FROM memory_access_grants')
+      handle.db.exec('DELETE FROM shared_knowledge')
       handle.db.exec('DELETE FROM characters')
       handle.db.exec('DELETE FROM character_versions')
       handle.db.exec('DELETE FROM memory_archives')
@@ -3319,6 +3388,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
     caseRegistry = null
     cognitionRegistry = null
     evolutionRegistry = null
+    sharingRegistry = null
     characters = null
     // v2.3.4：置信度计数随事实一起删了；待反馈的注入列表也一并清空。
     lastInjectedBySession.clear()
@@ -3348,6 +3418,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
       caseRegistry = null
       cognitionRegistry = null
       evolutionRegistry = null
+      sharingRegistry = null
       if (handle !== undefined) {
         try {
           if (markdownDirty) writeMarkdown(true)
@@ -4019,6 +4090,102 @@ export function createMemoryService({ ctx, config, log, dir }) {
       if (!store) return []
       const characterId = entityCharacterOf(options)
       return characterId === null ? [] : store.relationshipHistory(relationshipId, { ...options, characterId })
+    },
+    /**
+     * v3.2.0（Phase 3.3）：跨角色授权与 Shared Knowledge。
+     * owner 固定为当前 Boundary 角色；接收者由显式参数指定。
+     */
+    accessGrantCreate(input = {}, options = {}) {
+      const store = sharingStore()
+      if (!store) return null
+      const owner = entityCharacterOf(options)
+      if (owner === null) return null
+      const resourceType = String(input.resourceType ?? '').trim()
+      const resourceId =
+        typeof input.resourceId === 'string' && input.resourceId.trim().length > 0 ? input.resourceId.trim() : null
+      if (resourceType !== 'curated') {
+        if (resourceId === null) return null
+        const table = {
+          memory_fact: 'memory_facts',
+          episode: 'episodes',
+          observation: 'observations',
+          entity: 'entities',
+        }[resourceType]
+        if (table === undefined) return null
+        const row = handle.db
+          .prepare(`SELECT id FROM ${table} WHERE id = ? AND character_id = ?`)
+          .get(resourceId, owner)
+        if (row === undefined) return null
+      }
+      return store.createGrant({ ...input, ownerCharacterId: owner, grantedBy: owner, resourceId })
+    },
+    accessGrantList(options = {}) {
+      const store = sharingStore()
+      if (!store) return []
+      const characterId = entityCharacterOf(options)
+      return characterId === null ? [] : store.listForCharacter(characterId, { limit: options.limit })
+    },
+    accessGrantActivate(grantId, options = {}) {
+      const store = sharingStore()
+      if (!store) return null
+      const characterId = entityCharacterOf(options)
+      return characterId === null ? null : store.activateGrant(grantId, { actorCharacterId: characterId })
+    },
+    accessGrantRevoke(grantId, options = {}) {
+      const store = sharingStore()
+      if (!store) return null
+      const characterId = entityCharacterOf(options)
+      return characterId === null
+        ? null
+        : store.revokeGrant(grantId, { actorCharacterId: characterId, reason: options.reason })
+    },
+    sharedKnowledgeDeliver(grantId, options = {}) {
+      const store = sharingStore()
+      if (!store) return null
+      const recipient = entityCharacterOf(options)
+      if (recipient === null) return null
+      const grant = store.getGrant(grantId)
+      if (grant === null) return null
+      const check = store.validateGrant({
+        grantId,
+        recipientCharacterId: recipient,
+        resourceType: grant.resourceType,
+        resourceId: grant.resourceId ?? undefined,
+      })
+      if (!check.active) return null
+      const content = shareableContent(grant)
+      if (content === null) return null
+      return store.createSharedKnowledge({
+        grantId,
+        recipientCharacterId: recipient,
+        content: content.text,
+        confidence: content.confidence,
+        provenance: { scope: grant.scope },
+      })
+    },
+    sharedKnowledgeList(options = {}) {
+      const store = sharingStore()
+      if (!store) return []
+      const recipient = entityCharacterOf(options)
+      return recipient === null
+        ? []
+        : store.listSharedKnowledge(recipient, { status: options.status, limit: options.limit })
+    },
+    sharedKnowledgeGet(sharedKnowledgeId, options = {}) {
+      const store = sharingStore()
+      if (!store) return null
+      const recipient = entityCharacterOf(options)
+      if (recipient === null) return null
+      const shared = store.getSharedKnowledge(sharedKnowledgeId)
+      return shared !== null && shared.recipientCharacterId === recipient ? shared : null
+    },
+    sharedKnowledgeRevoke(sharedKnowledgeId, options = {}) {
+      const store = sharingStore()
+      if (!store) return null
+      const recipient = entityCharacterOf(options)
+      return recipient === null
+        ? null
+        : store.revokeSharedKnowledge(sharedKnowledgeId, { actorCharacterId: recipient, reason: options.reason })
     },
     /**
      * v2.3.0 表意识槽位 + 激活扩散：本轮在说谁。
