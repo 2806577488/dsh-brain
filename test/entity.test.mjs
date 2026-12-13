@@ -28,36 +28,36 @@ function check(name, fn) {
 
 // ---- 1. 规则抽取 -----------------------------------------------------------
 check('身份前缀：患者张三', () => {
-  const found = extractEntityCandidates('患者张三今天来复诊，主诉还是咳嗽。')
+  const found = extractEntityCandidates('患者张三今天来复诊，主诉还是咳嗽。', { domains: { medical: true } })
   assert.deepEqual(found, [{ kind: 'patient', name: '张三' }])
 })
 
 check('身份前缀带冒号：病人：李姐', () => {
-  const found = extractEntityCandidates('病人：李姐，开了三剂。')
+  const found = extractEntityCandidates('病人：李姐，开了三剂。', { domains: { medical: true } })
   assert.deepEqual(found, [{ kind: 'patient', name: '李姐' }])
 })
 
 check('敬称算代号的一部分：客户王先生 → 王先生', () => {
-  const found = extractEntityCandidates('客户王先生来了。')
+  const found = extractEntityCandidates('客户王先生来了。', { domains: { medical: true } })
   assert.deepEqual(found, [{ kind: 'client', name: '王先生' }])
   assert.equal(found.some((item) => item.name === '户王'), false, '不能把「户王」当名字')
   assert.equal(found.some((item) => item.name === '王'), false, '不能把敬称吃掉当名字')
 })
 
 check('敬称后缀：张三先生', () => {
-  const found = extractEntityCandidates('张三先生上次说胃不舒服。')
+  const found = extractEntityCandidates('张三先生上次说胃不舒服。', { domains: { medical: true } })
   assert.deepEqual(found, [{ kind: 'person', name: '张三' }])
 })
 
 check('不编造：普通句子不产生对象', () => {
-  assert.deepEqual(extractEntityCandidates('今天天气不错，我下午要去趟医院。'), [])
-  assert.deepEqual(extractEntityCandidates('这个情况怎么办？'), [])
-  assert.deepEqual(extractEntityCandidates(''), [])
+  assert.deepEqual(extractEntityCandidates('今天天气不错，我下午要去趟医院。', { domains: { medical: true } }), [])
+  assert.deepEqual(extractEntityCandidates('这个情况怎么办？', { domains: { medical: true } }), [])
+  assert.deepEqual(extractEntityCandidates('', { domains: { medical: true } }), [])
 })
 
 check('项目/宠物类型', () => {
-  assert.deepEqual(extractEntityCandidates('项目留声下个月上线。'), [{ kind: 'project', name: '留声' }])
-  assert.deepEqual(extractEntityCandidates('宠物豆豆要打疫苗。'), [{ kind: 'pet', name: '豆豆' }])
+  assert.deepEqual(extractEntityCandidates('项目留声下个月上线。', { domains: { medical: true } }), [{ kind: 'project', name: '留声' }])
+  assert.deepEqual(extractEntityCandidates('宠物豆豆要打疫苗。', { domains: { medical: true } }), [{ kind: 'pet', name: '豆豆' }])
 })
 
 check('名字归一化', () => {
@@ -68,13 +68,13 @@ check('名字归一化', () => {
 
 // v2.3.1：虚词/量词/单字一律不建号（用户实际见过「一个」「这位」「一起」被当对象）
 check('虚词/量词/单字不建号', () => {
-  assert.deepEqual(extractEntityCandidates('这位大姐人不错。'), [])
-  assert.deepEqual(extractEntityCandidates('一个阿姨来了。'), [])
-  assert.deepEqual(extractEntityCandidates('项目一起做。'), [])
-  assert.deepEqual(extractEntityCandidates('病人好多了。'), [])
-  assert.deepEqual(extractEntityCandidates('我们下一个病人再看。'), [])
-  assert.deepEqual(extractEntityCandidates('患者一个劲说头疼。'), [], '单字兜底必须消失')
-  assert.deepEqual(extractEntityCandidates('患者有这些症状。'), [])
+  assert.deepEqual(extractEntityCandidates('这位大姐人不错。', { domains: { medical: true } }), [])
+  assert.deepEqual(extractEntityCandidates('一个阿姨来了。', { domains: { medical: true } }), [])
+  assert.deepEqual(extractEntityCandidates('项目一起做。', { domains: { medical: true } }), [])
+  assert.deepEqual(extractEntityCandidates('病人好多了。', { domains: { medical: true } }), [])
+  assert.deepEqual(extractEntityCandidates('我们下一个病人再看。', { domains: { medical: true } }), [])
+  assert.deepEqual(extractEntityCandidates('患者一个劲说头疼。', { domains: { medical: true } }), [], '单字兜底必须消失')
+  assert.deepEqual(extractEntityCandidates('患者有这些症状。', { domains: { medical: true } }), [])
 })
 
 check('类型标签：person → 人物', () => {
@@ -87,7 +87,7 @@ check('类型标签：person → 人物', () => {
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-brain-entity-'))
 const log = () => {}
 const handle = acquireDatabase({ dbFile: path.join(tempDir, 'brain.db'), dataDir: tempDir, log })
-const store = createEntityStore({ db: handle.db, log })
+const store = createEntityStore({ db: handle.db, log, domains: { medical: true } })
 
 // 造两轮原文（entity_turns 会 JOIN memory_turns 取文本）
 const insertTurn = handle.db.prepare(
@@ -141,7 +141,7 @@ check('重名/别名不重复建号', () => {
 
 check('渲染「当前对象」段', () => {
   const profile = store.profile(store.findByName('张三').id, { factLimit: 3, turnLimit: 2 })
-  const text = renderEntitySection([profile], { maxChars: 400, turnLimit: 2 })
+  const text = renderEntitySection([profile], { domains: { medical: true }, maxChars: 400, turnLimit: 2 })
   assert.ok(text.startsWith('【当前对象 · 张三（患者）】'))
   assert.ok(text.includes('聊到：'))
   assert.equal(renderEntitySection([]), '')
@@ -149,13 +149,13 @@ check('渲染「当前对象」段', () => {
 
 check('renderEntitySection 超预算截断', () => {
   const profile = store.profile(store.findByName('张三').id)
-  const text = renderEntitySection([profile], { maxChars: 60 })
+  const text = renderEntitySection([profile], { domains: { medical: true }, maxChars: 60 })
   assert.ok(text.length <= 61)
 })
 
 check('渲染：空对象整块跳过、结构化要点带类型', () => {
   const empty = { name: '空对象', kind: 'person', kindLabel: '人物', facts: [], turns: [] }
-  assert.equal(renderEntitySection([empty], { maxChars: 400 }), '', '无事实无轮次的对象不输出')
+  assert.equal(renderEntitySection([empty], { domains: { medical: true }, maxChars: 400 }), '', '无事实无轮次的对象不输出')
   const filled = {
     name: '张三',
     kind: 'patient',
@@ -166,7 +166,7 @@ check('渲染：空对象整块跳过、结构化要点带类型', () => {
     ],
     turns: [],
   }
-  const text = renderEntitySection([filled], { maxChars: 400, turnLimit: 1 })
+  const text = renderEntitySection([filled], { domains: { medical: true }, maxChars: 400, turnLimit: 1 })
   assert.ok(text.includes('[主诉] 11-26 咳嗽三天'), '结构化要点带 [类型]')
   assert.ok(text.includes('11-26 人工补记'), '通用类型的要点行照样输出（只是不带标签）')
   assert.equal(text.includes('[note]'), false, '通用类型不显示标签')
@@ -244,6 +244,7 @@ check('结构化抽取 prompt：给名单、限字段', () => {
   const request = buildEntityExtractMessages({
     turns: [{ user: '患者张三咳嗽三天', assistant: '开了止嗽散' }],
     names: ['张三'],
+    domains: { medical: true },
   })
   assert.ok(request.system.includes('主诉'))
   assert.ok(request.system.includes('处方'))
@@ -255,13 +256,14 @@ check('结构化抽取 prompt：给名单、限字段', () => {
 check('解析抽取结果：容错 + kind 白名单兜底', () => {
   const parsed = parseEntityExtraction(
     '```json\n{"entities":[{"name":"张三","facts":[{"kind":"主诉","text":"咳嗽三天"},{"kind":"乱写","text":"开了三剂"}]}]}\n```',
+    { domains: { medical: true } },
   )
   assert.equal(parsed.length, 1)
   assert.equal(parsed[0].name, '张三')
   assert.deepEqual(parsed[0].facts[0], { kind: '主诉', text: '咳嗽三天' })
   assert.equal(parsed[0].facts[1].kind, '备注', '白名单外的 kind 落备注')
-  assert.deepEqual(parseEntityExtraction('不是 JSON'), [])
-  assert.deepEqual(parseEntityExtraction('{"entities":"x"}'), [])
+  assert.deepEqual(parseEntityExtraction('不是 JSON', { domains: { medical: true } }), [])
+  assert.deepEqual(parseEntityExtraction('{"entities":"x"}', { domains: { medical: true } }), [])
 })
 
 check('写回档案：只认已知对象、同文本去重', () => {

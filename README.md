@@ -20,6 +20,10 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v3.8.4：S6 实体层默认关闭医疗
+
+- 实体低层缺省 `domains.medical=false`，医疗用例显式开启；全量 38 个入口通过。
+
 ## v3.8.3：Episode 关联补齐与 v3.8.2 同步
 
 - consolidation 的 summary episode 映射到结构化 Episode，观察不再丢关联；

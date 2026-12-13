@@ -1,5 +1,12 @@
 # 变更记录
 
+## v3.8.4 — S6：实体层默认关闭医疗
+
+- `entities.js` 的 `domainsOf()` 缺省改为 `medical:false`；通用低层调用不再默认
+  产生患者/病例语义。
+- `entity.test` 的医疗用例显式传 `domains:{medical:true}`，通用断言保持不变。
+- 全量 38 个入口通过。
+
 ## v3.8.3 — Episode 关联补齐与全量同步
 
 - `cognitiveIngest` 在 consolidator 只给 summary episode 时，按首轮来源幂等创建/

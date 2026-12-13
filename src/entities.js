@@ -57,12 +57,11 @@ export const CORE_ENTITY_KINDS = Object.freeze({
 /**
  * 归一化领域开关。
  *
- * 缺省（未传）= 医疗开启（低层兼容）；core 服务始终显式传 domains，
- * 生产入口默认 `domains.medical=false`。
+ * 缺省（未传）= 医疗关闭（S6）；只有显式 `domains: { medical: true }` 才开启。
  */
 function domainsOf(domains) {
   const value = domains !== null && typeof domains === 'object' ? domains : {}
-  return { medical: value.medical !== false }
+  return { medical: value.medical === true }
 }
 
 /** 按领域开关取实体类型词表（关闭医疗时不返回 `patient`）。 */
