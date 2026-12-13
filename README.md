@@ -20,6 +20,10 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v3.8.7：审查/未完成报告归档
+
+- [未完成项与风险报告](docs/REMAINING-WORK.md)；审查与验证报告索引见 [docs/reports](docs/reports/README.md)。
+
 ## v3.8.6：S1 Episode 关联真正生效
 
 - consolidator 的 summary episode 映射到结构化 Episode，观察不再丢失关联；

@@ -1,0 +1,587 @@
+{
+  "repo": "C:\\Users\\Administrator\\Documents\\deepseek-harness\\default-workspace\\dsh-brain-main",
+  "ranAt": "2026-12-13T22:27:32.245Z",
+  "node": "v24.22.3",
+  "envKeySet": true,
+  "summary": {
+    "total": 56,
+    "pass": 53,
+    "fail": 0
+  },
+  "failed": [],
+  "results": [
+    {
+      "id": "ISO-01",
+      "area": "隔离",
+      "name": "A/B 的认知数据在 DB 内按 character_id 分开存储",
+      "ok": true,
+      "detail": {
+        "obsA": [
+          {
+            "character_id": "c-A",
+            "content": "A 观察到用户最近压力大"
+          }
+        ],
+        "beliefs": [
+          {
+            "character_id": "c-A",
+            "proposition": "用户需要更宽松的节奏"
+          },
+          {
+            "character_id": "c-B",
+            "proposition": "B 自己的观点：保持直接"
+          }
+        ]
+      }
+    },
+    {
+      "id": "ISO-02",
+      "area": "隔离",
+      "name": "B 会话读不到 A 的档案/观察/观点/关系（API 层）",
+      "ok": true,
+      "detail": {
+        "profileB": null,
+        "obsB": 0,
+        "obsA": 1
+      }
+    },
+    {
+      "id": "ISO-03",
+      "area": "隔离",
+      "name": "未绑定会话的认知读写全部拒绝（fail-closed）",
+      "ok": true,
+      "detail": {}
+    },
+    {
+      "id": "ISO-04",
+      "area": "隔离",
+      "name": "显式 characterId 不再能作为身份来源（H1 回归）",
+      "ok": true,
+      "detail": {}
+    },
+    {
+      "id": "ISO-05",
+      "area": "隔离",
+      "name": "linkObservation 跨角色实体挂接被拒绝（归属校验）",
+      "ok": true,
+      "detail": {
+        "linkedForeign": null
+      }
+    },
+    {
+      "id": "ISO-06",
+      "area": "隔离",
+      "name": "cognition.createObservation 带他人 entityId：观察保留、关联被丢弃（store 层归属校验）",
+      "ok": true,
+      "detail": {
+        "created": true,
+        "storedEntityId": null,
+        "foreignEntityId": "ent-mxmezfhe-lmn6k2"
+      }
+    },
+    {
+      "id": "CMP-01",
+      "area": "Composer",
+      "name": "认知上下文带规范来源标签（SELF_OBSERVATION / SELF_MEMORY / MODEL_INFERENCE）",
+      "ok": true,
+      "detail": {
+        "obsTags": [
+          "SELF_OBSERVATION",
+          "SELF_OBSERVATION",
+          "SELF_OBSERVATION"
+        ],
+        "beliefTags": [
+          "MODEL_INFERENCE"
+        ],
+        "profileTag": "SELF_MEMORY"
+      }
+    },
+    {
+      "id": "CMP-02",
+      "area": "Composer",
+      "name": "无 record 时不加载 continuity（不猜最近事项）",
+      "ok": true,
+      "detail": {
+        "continuity": null
+      }
+    },
+    {
+      "id": "CMP-03",
+      "area": "Composer",
+      "name": "无数据角色 assemble 不产生认知段（空库不注入）",
+      "ok": true,
+      "detail": {
+        "text": "【关于你（用户）】\n- 用户对直接程度没有明显偏好\n- 用户的节奏比较适中\n\n【关于我（这个助手）】\n- 你的语气保持温和但不过度\n- 你倾向先解释再给结论\n\n当前角色：c-C\n\n（以上只是背景，不必主动复述，也不要报出具体数值。）"
+      }
+    },
+    {
+      "id": "CMP-04",
+      "area": "Composer",
+      "name": "assemble 接入认知段并带来源标签",
+      "ok": true,
+      "detail": {
+        "len": 324,
+        "text": "[SELF_OBSERVATION] 带别人实体的观察\n[SELF_OBSERVATION] 创建时直接带 B 的实体\n[SELF_OBSERVATION] A 观察到用户最近压力大\n[SELF_MEMORY] 认知档案：A 的认知档案：用户压力大，需要宽松节奏\n[SELF_MEMORY] 与user:user 的trust：{\"trust\":0.6}\n[MODEL_INFERENCE] 用户需要更宽松的节奏\n\n【关于你（用户）】\n- 用户对直接程度没有明显偏好\n- 用户的节奏比较适中\n\n【关于我（这个助手）】\n- 你的语气保持温和但不过度\n- 你倾向先解释再给结论\n\n当前角色：c-A\n\n（以"
+      }
+    },
+    {
+      "id": "CMP-05",
+      "area": "Composer",
+      "name": "显式 recordId 才注入「当前事项」；不传时不注入",
+      "ok": true,
+      "detail": {
+        "hasRecordLine": true,
+        "recordId": "cr-mxmezfi9-68jugd"
+      }
+    },
+    {
+      "id": "CMP-06",
+      "area": "Composer",
+      "name": "认知段受预算约束（maxChars 生效，行级不切半句）",
+      "ok": true,
+      "detail": {}
+    },
+    {
+      "id": "CMP-07",
+      "area": "Composer",
+      "name": "PUBLIC_KNOWLEDGE 已接入 Composer 且带来源标签",
+      "ok": true,
+      "detail": {
+        "snippet": true
+      }
+    },
+    {
+      "id": "CMP-08",
+      "area": "Composer",
+      "name": "本轮相关实体及其私有认知进入 Composer（entity 段带 character 范围）",
+      "ok": true,
+      "detail": {
+        "entity": "ent-mxmezfhc-4mo3cr"
+      }
+    },
+    {
+      "id": "CMP-10",
+      "area": "Composer",
+      "name": "非默认域的公共知识不会被默认 Composer 注入（域由调用方显式指定，默认 general）",
+      "ok": true,
+      "detail": {
+        "defaultDomain": "general"
+      }
+    },
+    {
+      "id": "CMP-09",
+      "area": "Composer",
+      "name": "A 传 B 的 entityId 时 Composer 不返回他人实体认知",
+      "ok": true,
+      "detail": {}
+    },
+    {
+      "id": "AUTH-01",
+      "area": "授权",
+      "name": "create 一律 pending：即使调用方传 status=active",
+      "ok": true,
+      "detail": {}
+    },
+    {
+      "id": "AUTH-02",
+      "area": "授权",
+      "name": "create 传 approverKind/approvedBy 也不能自批为 active（store 层直调）",
+      "ok": true,
+      "detail": {}
+    },
+    {
+      "id": "AUTH-03",
+      "area": "授权",
+      "name": "无票据 approve 被拒绝，DB 仍为 pending",
+      "ok": true,
+      "detail": {}
+    },
+    {
+      "id": "AUTH-04",
+      "area": "授权",
+      "name": "伪造签名票据被拒绝（错 key 签发 / 随机签名）",
+      "ok": true,
+      "detail": {}
+    },
+    {
+      "id": "AUTH-05",
+      "area": "授权",
+      "name": "approverKind=model 的票据被拒绝（模型不能自批）",
+      "ok": true,
+      "detail": {}
+    },
+    {
+      "id": "AUTH-06",
+      "area": "授权",
+      "name": "owner 自批被拒绝（approver == owner）",
+      "ok": true,
+      "detail": {}
+    },
+    {
+      "id": "AUTH-07",
+      "area": "授权",
+      "name": "票据绑定具体 grant：用 A 授权的票据批 B 授权被拒绝",
+      "ok": true,
+      "detail": {}
+    },
+    {
+      "id": "AUTH-08",
+      "area": "授权",
+      "name": "过期票据被拒绝；过期后可用新票据批准（TTL 到期语义）",
+      "ok": {},
+      "detail": {
+        "note": "下面单独测"
+      }
+    },
+    {
+      "id": "AUTH-08",
+      "area": "授权",
+      "name": "过期票据被拒绝；TTL 被夹在 5 分钟内",
+      "ok": true,
+      "detail": {
+        "expiredRejected": true,
+        "ttlMs": 300000
+      }
+    },
+    {
+      "id": "AUTH-09",
+      "area": "授权",
+      "name": "正确票据批准后 active，granted_by=真实审批主体（不是 owner）",
+      "ok": true,
+      "detail": {
+        "status": "active",
+        "grantedBy": "user:audit"
+      }
+    },
+    {
+      "id": "AUTH-10",
+      "area": "授权",
+      "name": "revoked 后 approve 拒绝、validate 拒绝、交付拒绝",
+      "ok": true,
+      "detail": {
+        "validate": {
+          "active": false,
+          "reason": "revoked",
+          "grant": {
+            "id": "grant-mxmezfir-cm09z3",
+            "ownerCharacterId": "c-A",
+            "recipientCharacterId": "c-B",
+            "resourceType": "memory_fact",
+            "resourceId": "fact-mxmezfgx-cl4kqz",
+            "scope": "single_resource",
+            "permission": "read",
+            "status": "revoked",
+            "grantedBy": "user:audit",
+            "createdAt": "2026-12-13T22:27:30.771Z",
+            "expiresAt": null,
+            "revokedAt": "2026-12-13T22:27:30.778Z",
+            "metadata": {
+              "approvalRequired": false,
+              "approverKind": "user",
+              "approvedBy": "user:audit",
+              "approvedAt": "2026-12-13T22:27:30.777Z"
+            }
+          }
+        },
+        "dbStatus": {
+          "status": "revoked",
+          "revoked_at": "2026-12-13T22:27:30.778Z"
+        }
+      }
+    },
+    {
+      "id": "AUTH-11",
+      "area": "授权",
+      "name": "expiresAt 已过的 pending 不能批准；已过期的 active 不能交付",
+      "ok": true,
+      "detail": {}
+    },
+    {
+      "id": "AUTH-12",
+      "area": "授权",
+      "name": "B 不能为 A 创建授权、不能批准 A 的 pending 授权、不能撤销 A 的授权",
+      "ok": true,
+      "detail": {}
+    },
+    {
+      "id": "AUTH-15",
+      "area": "授权",
+      "name": "审批由票据主体决定，不要求调用者是 owner 会话（B 持有效票据可批准）",
+      "ok": true,
+      "detail": {
+        "note": "审批人只由宿主票据的 approver 决定；调用会话只用于通过 Boundary"
+      }
+    },
+    {
+      "id": "AUTH-16",
+      "area": "授权",
+      "name": "无宿主审批密钥时票据不可验证（生产未配置则授权无法生效，fail-closed）",
+      "ok": true,
+      "detail": {
+        "note": "代码里没有任何地方设置该 env（只有测试设置）；宿主必须外部注入，否则共享功能不可用"
+      }
+    },
+    {
+      "id": "AUTH-13",
+      "area": "授权",
+      "name": "A 不能把 B 的资源授权给 C（资源归属校验）",
+      "ok": true,
+      "detail": {}
+    },
+    {
+      "id": "AUTH-14",
+      "area": "授权",
+      "name": "禁止 all_* 范围与非法 scope（默认拒绝）",
+      "ok": true,
+      "detail": {}
+    },
+    {
+      "id": "EXC-01",
+      "area": "交流",
+      "name": "共享交付带来源角色/资源/grant 与内容快照",
+      "ok": true,
+      "detail": {
+        "shared": {
+          "source": "c-A",
+          "recipient": "c-B",
+          "status": "active"
+        }
+      }
+    },
+    {
+      "id": "EXC-02",
+      "area": "交流",
+      "name": "B 基于共享知识形成的观点标记 shared_knowledge，不是亲历",
+      "ok": true,
+      "detail": {
+        "belief": {
+          "sourceType": "shared_knowledge",
+          "status": "active"
+        }
+      }
+    },
+    {
+      "id": "EXC-03",
+      "area": "交流",
+      "name": "伪造共享来源被拒绝（他人 shared / 不存在 id / 来源标签不一致）",
+      "ok": true,
+      "detail": {}
+    },
+    {
+      "id": "EXC-04",
+      "area": "交流",
+      "name": "撤销授权：shared 标 revoked、相关 belief 进 challenged、历史有原因",
+      "ok": true,
+      "detail": {
+        "shared": "revoked",
+        "belief": "challenged"
+      }
+    },
+    {
+      "id": "EXC-05",
+      "area": "交流",
+      "name": "撤销后 Composer 不再注入该 shared；源角色私有记忆不受影响",
+      "ok": true,
+      "detail": {}
+    },
+    {
+      "id": "EXC-06",
+      "area": "交流",
+      "name": "重复撤销不重复降置信度（幂等）",
+      "ok": true,
+      "detail": {
+        "beforeConf": 0.3,
+        "after": 0.3
+      }
+    },
+    {
+      "id": "ROLE-01",
+      "area": "角色",
+      "name": "不存在角色 ID：setCharacter 不校验 characters 表（行为记录）",
+      "ok": null,
+      "detail": {
+        "charactersBefore": 0,
+        "charactersAfter": 0,
+        "profileWritten": false,
+        "dbRow": null,
+        "note": "行为记录：不存在角色 ID 仍可写（期望被拒绝时本项会显示为缺口）"
+      }
+    },
+    {
+      "id": "ROLE-01b",
+      "area": "角色",
+      "name": "不存在角色 ID 仍可写认知档案（判定为缺口，非通过）",
+      "ok": true,
+      "detail": {
+        "ghostProfiles": 0,
+        "charactersHasGhost": 0
+      }
+    },
+    {
+      "id": "ROLE-02",
+      "area": "角色",
+      "name": "不存在角色 ID：绑定被拒后读不到 c-ghost 的认知档案（fail-closed）",
+      "ok": true,
+      "detail": {
+        "ghost": null
+      }
+    },
+    {
+      "id": "ROLE-03",
+      "area": "角色",
+      "name": "多角色部署下未绑定会话仍 denied（identityPolicy=deny）",
+      "ok": true,
+      "detail": {}
+    },
+    {
+      "id": "PK-01",
+      "area": "公共知识",
+      "name": "域隔离：必须显式带域；跨域读不到；无域 fail-closed",
+      "ok": true,
+      "detail": {
+        "id": "pk-mxmezfju-v1a4zu"
+      }
+    },
+    {
+      "id": "PK-02",
+      "area": "公共知识",
+      "name": "public_knowledge 表无 character_id，且不写 observations/beliefs",
+      "ok": true,
+      "detail": {
+        "cols": [
+          "id",
+          "domain_key",
+          "title",
+          "content",
+          "provenance",
+          "status",
+          "active",
+          "created_at",
+          "updated_at"
+        ],
+        "obs": 3,
+        "beliefs": 3
+      }
+    },
+    {
+      "id": "PK-03",
+      "area": "公共知识",
+      "name": "停用后不可读但行保留（软删除）",
+      "ok": true,
+      "detail": {}
+    },
+    {
+      "id": "PK-04",
+      "area": "公共知识",
+      "name": "无票据的全局写入被拒绝（fail-closed）",
+      "ok": true,
+      "detail": {
+        "note": "publicKnowledgePut 要求宿主签发的公共知识票据；模型只能提出请求"
+      }
+    },
+    {
+      "id": "PK-05",
+      "area": "公共知识",
+      "name": "非法域名/超长内容被拒绝（不落库）",
+      "ok": true,
+      "detail": {}
+    },
+    {
+      "id": "CON-01",
+      "area": "并发",
+      "name": "并发更新同一角色档案：版本严格递增，无丢失/串扰",
+      "ok": true,
+      "detail": {
+        "before": 1,
+        "after": 11
+      }
+    },
+    {
+      "id": "CON-02",
+      "area": "并发",
+      "name": "同一 grant 并发交付：DB 只产生一条 shared_knowledge（幂等）",
+      "ok": true,
+      "detail": {}
+    },
+    {
+      "id": "CON-03",
+      "area": "并发",
+      "name": "A/B 同时更新各自认知互不覆盖（交错写）",
+      "ok": {},
+      "detail": {
+        "note": "见下面同步断言"
+      }
+    },
+    {
+      "id": "CON-03",
+      "area": "并发",
+      "name": "A/B 交错写观察：各写各的角色键，不串扰",
+      "ok": true,
+      "detail": {
+        "counts": {
+          "A": 4,
+          "B": 1
+        }
+      }
+    },
+    {
+      "id": "CON-04",
+      "area": "并发",
+      "name": "shared_knowledge 是否有 (grant_id, resource) 唯一约束（并发重复交付防护）",
+      "ok": true,
+      "detail": {
+        "indexes": [
+          null,
+          "CREATE INDEX idx_shared_knowledge_recipient ON shared_knowledge(recipient_character_id, status)",
+          "CREATE INDEX idx_shared_knowledge_grant ON shared_knowledge(grant_id)",
+          "CREATE UNIQUE INDEX idx_shared_knowledge_grant_resource ON shared_knowledge(grant_id, source_resource_type, source_resource_id) WHERE source_resource_id IS NOT NULL"
+        ],
+        "note": "若无唯一约束，跨进程并发交付可能重复插入（本进程内同步 API 不会）"
+      }
+    },
+    {
+      "id": "PERF-01",
+      "area": "性能",
+      "name": "public knowledge 实测：1000 写入 / 200 关键词检索 / 500 域视图",
+      "ok": true,
+      "detail": {
+        "write1000Ms": 1355.6,
+        "perWriteMs": 1.3556,
+        "query200Ms": 25.6,
+        "perQueryMs": 0.128,
+        "hits": 4000,
+        "domains500Ms": 21.6,
+        "dbFile": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\dsh-phase3-audit-v3-xcaGXe\\brain.db"
+      }
+    },
+    {
+      "id": "PERF-02",
+      "area": "性能",
+      "name": "认知查询有 character_id 索引（观测/观点/授权/共享）",
+      "ok": true,
+      "detail": {
+        "indexes": [
+          "idx_observations_character",
+          "idx_observations_entity",
+          "idx_beliefs_subject",
+          "idx_access_grants_owner",
+          "idx_access_grants_recipient",
+          "idx_shared_knowledge_recipient",
+          "idx_shared_knowledge_grant",
+          "idx_beliefs_shared",
+          "idx_shared_knowledge_grant_resource"
+        ]
+      }
+    },
+    {
+      "id": "API-01",
+      "area": "API",
+      "name": "规范第十二节接口齐全（命名映射）",
+      "ok": true,
+      "detail": {
+        "missing": [],
+        "note": "requestShare 对应 accessGrantRequest；deliverShared 对应 sharedKnowledgeDeliver"
+      }
+    }
+  ]
+}

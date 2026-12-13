@@ -1,5 +1,12 @@
 # 变更记录
 
+## v3.8.7 — 审查/未完成报告归档
+
+- 新增 `docs/REMAINING-WORK.md`（未完成项、低风险语义边界、部署要求）。
+- 新增 `docs/reports/`：Phase 2/3/4 审查、v3.8.2 改动报告、Phase 3 规范原文、
+  Phase 3 独立探针 JSON 与索引。
+- 无运行时代码变更；全量 38 个入口通过。
+
 ## v3.8.6 — S1 Episode 关联真正生效
 
 - `cognitiveIngest` 对 consolidator 的 summary episode 按首轮来源幂等创建/复用
