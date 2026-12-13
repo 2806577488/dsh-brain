@@ -1,0 +1,6 @@
+﻿tables=["episode_entities","episode_events","episodes"]
+created=true
+list=1
+participants=1
+reopen_list=1
+reopen_status=captured

@@ -45,6 +45,7 @@ import {
 import { evaluateGuardrail as evaluateGuardrailPure, renderCompetenceLine, renderHardSafetyLine } from './guardrail.js'
 import { createCharacterStore } from './character.js'
 import { createEntityStore } from './entities.js'
+import { createEpisodeStore } from './episodes.js'
 import { createLearningStore } from './learning.js'
 import { completeText, resolveRoute } from './llm.js'
 import { FACT_SYSTEM_PROMPT, SUMMARY_SYSTEM_PROMPT } from './prompts.js'
@@ -719,6 +720,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
   let learning
   let characters
   let entities
+  let episodeRegistry
   let closed = false
   let loaded = false
   let extracting = false
@@ -921,6 +923,15 @@ export function createMemoryService({ ctx, config, log, dir }) {
     }
     if (typeof options.characterId === 'string' && options.characterId.length > 0) return options.characterId
     return identityPolicyNow() === 'self-fallback' ? DEFAULT_CHARACTER_ID : null
+  }
+
+  /** Phase 2.2：结构化 Episode 仓库（懒创建，共用同一连接）。 */
+  function episodeStore() {
+    if (handle === undefined) return null
+    if (episodeRegistry === null || episodeRegistry === undefined) {
+      episodeRegistry = createEpisodeStore({ db: handle.db, log })
+    }
+    return episodeRegistry
   }
 
   /** 把无法归属的数据放进隔离区（绝不抛；失败只记日志）。 */
@@ -3222,6 +3233,12 @@ export function createMemoryService({ ctx, config, log, dir }) {
       handle.db.exec('DELETE FROM entities')
       handle.db.exec('DELETE FROM entity_facts')
       handle.db.exec('DELETE FROM entity_turns')
+      // v2.6.0 / v2.7.0：别名、角色认知与结构化 Episode 也属于记忆域。
+      handle.db.exec('DELETE FROM entity_aliases')
+      handle.db.exec('DELETE FROM character_entity_knowledge')
+      handle.db.exec('DELETE FROM episodes')
+      handle.db.exec('DELETE FROM episode_entities')
+      handle.db.exec('DELETE FROM episode_events')
       handle.db.exec('DELETE FROM characters')
       handle.db.exec('DELETE FROM character_versions')
       handle.db.exec('DELETE FROM memory_archives')
@@ -3249,6 +3266,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
     seedRecallFeatures(handle.db)
     // 实体/角色服务是懒创建的：清表后丢掉缓存实例，下次读会重新建。
     entities = null
+    episodeRegistry = null
     characters = null
     // v2.3.4：置信度计数随事实一起删了；待反馈的注入列表也一并清空。
     lastInjectedBySession.clear()
@@ -3274,6 +3292,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
       }
       characters = null
       entities = null
+      episodeRegistry = null
       if (handle !== undefined) {
         try {
           if (markdownDirty) writeMarkdown(true)
@@ -3536,6 +3555,65 @@ export function createMemoryService({ ctx, config, log, dir }) {
       if (!store) return null
       const characterId = entityCharacterOf(options)
       return characterId === null ? null : store.setPrivateSummary(entityId, text, { characterId })
+    },
+    /**
+     * v2.7.0（Phase 2.2）：结构化 Episode。
+     * 所有方法先经 Boundary 解析角色；拒绝时返回 null / [] / {ok:false}。
+     */
+    episodeCreate(input = {}, options = {}) {
+      const store = episodeStore()
+      if (!store) return null
+      const characterId = entityCharacterOf(options)
+      if (characterId === null) return null
+      try {
+        return store.create({ ...input, characterId })
+      } catch (error) {
+        log('episode-create-failed', { message: error?.message ?? String(error) })
+        return null
+      }
+    },
+    episodeGet(id, options = {}) {
+      const store = episodeStore()
+      if (!store) return null
+      const characterId = entityCharacterOf(options)
+      return characterId === null ? null : store.get(id, { characterId })
+    },
+    episodeList(options = {}) {
+      const store = episodeStore()
+      if (!store) return []
+      const characterId = entityCharacterOf(options)
+      return characterId === null ? [] : store.list({ ...options, characterId })
+    },
+    episodeLinkEntity(episodeId, entityId, options = {}) {
+      const store = episodeStore()
+      if (!store) return null
+      const characterId = entityCharacterOf(options)
+      return characterId === null ? null : store.linkEntity(episodeId, entityId, { ...options, characterId })
+    },
+    episodeParticipants(id, options = {}) {
+      const store = episodeStore()
+      if (!store) return []
+      const characterId = entityCharacterOf(options)
+      return characterId === null ? [] : store.participants(id, { characterId })
+    },
+    episodeForEntity(entityId, options = {}) {
+      const store = episodeStore()
+      if (!store) return []
+      const characterId = entityCharacterOf(options)
+      return characterId === null ? [] : store.forEntity(entityId, { ...options, characterId })
+    },
+    episodeEvents(id, options = {}) {
+      const store = episodeStore()
+      if (!store) return []
+      const characterId = entityCharacterOf(options)
+      return characterId === null ? [] : store.events(id, { characterId })
+    },
+    episodeSetStatus(id, status, options = {}) {
+      const store = episodeStore()
+      if (!store) return { ok: false, reason: 'unavailable' }
+      const characterId = entityCharacterOf(options)
+      if (characterId === null) return { ok: false, reason: 'denied' }
+      return store.setStatus(id, status, { ...options, characterId })
     },
     /**
      * v2.3.0 表意识槽位 + 激活扩散：本轮在说谁。

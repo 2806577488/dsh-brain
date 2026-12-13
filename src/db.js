@@ -367,6 +367,47 @@ const SCHEMA_SQL = [
      updated_at TEXT NOT NULL,
      PRIMARY KEY(character_id, entity_id)
    )`,
+  // v2.7.0（Phase 2.2）：结构化 Episode（认知事件/经历）。
+  // 与 `memory_episodes`（对话摘要）语义分离：这里是"发生过什么"，
+  // 有生命周期、参与者、来源消息与时间范围。
+  `CREATE TABLE IF NOT EXISTS episodes (
+     id TEXT PRIMARY KEY,
+     character_id TEXT NOT NULL,
+     episode_type TEXT NOT NULL DEFAULT 'event',
+     title TEXT NOT NULL DEFAULT '',
+     summary TEXT NOT NULL DEFAULT '',
+     started_at TEXT,
+     ended_at TEXT,
+     status TEXT NOT NULL DEFAULT 'captured',
+     source_session_id TEXT,
+     source_turn_id TEXT,
+     confidence REAL NOT NULL DEFAULT 0.5,
+     created_at TEXT NOT NULL,
+     updated_at TEXT NOT NULL,
+     UNIQUE(character_id, source_turn_id)
+   )`,
+  // Episode ↔ 实体参与者：同一 Episode 可以有多个参与者（患者/医生/项目…）。
+  `CREATE TABLE IF NOT EXISTS episode_entities (
+     episode_id TEXT NOT NULL,
+     entity_id TEXT NOT NULL,
+     character_id TEXT NOT NULL,
+     participant_role TEXT NOT NULL DEFAULT 'other',
+     confidence REAL NOT NULL DEFAULT 0.5,
+     source TEXT NOT NULL DEFAULT 'rule',
+     created_at TEXT NOT NULL,
+     PRIMARY KEY(character_id, episode_id, entity_id, participant_role)
+   )`,
+  // Episode 生命周期变更审计（每次状态变化留来源与时间）。
+  `CREATE TABLE IF NOT EXISTS episode_events (
+     id TEXT PRIMARY KEY,
+     episode_id TEXT NOT NULL,
+     character_id TEXT NOT NULL,
+     from_status TEXT,
+     to_status TEXT NOT NULL,
+     reason TEXT,
+     source_turn_id TEXT,
+     at TEXT NOT NULL
+   )`,
   // v2.3.0：表意识槽位（"眼下在说谁"）。
   //
   // 会话是线性的，用户下一句常说「他今天怎么样」「那个患者呢」——没有名字。
@@ -479,6 +520,11 @@ const INDEX_SQL = [
   'CREATE INDEX IF NOT EXISTS idx_entity_aliases_lookup ON entity_aliases(character_id, alias_norm)',
   'CREATE INDEX IF NOT EXISTS idx_entity_aliases_entity ON entity_aliases(entity_id)',
   'CREATE INDEX IF NOT EXISTS idx_entity_knowledge_status ON character_entity_knowledge(character_id, knowledge_status)',
+  // v2.7.0（Phase 2.2）：Episode 检索按角色/状态/时间；参与者按实体反查。
+  'CREATE INDEX IF NOT EXISTS idx_episodes_character_status ON episodes(character_id, status, started_at DESC)',
+  'CREATE INDEX IF NOT EXISTS idx_episodes_character_type ON episodes(character_id, episode_type, started_at DESC)',
+  'CREATE INDEX IF NOT EXISTS idx_episode_entities_entity ON episode_entities(entity_id, character_id)',
+  'CREATE INDEX IF NOT EXISTS idx_episode_events_episode ON episode_events(episode_id, at DESC)',
   // v2.3.6（P0.6）：护栏日志按时间/会话回放。
   'CREATE INDEX IF NOT EXISTS idx_guardrail_log_at ON guardrail_log(at DESC)',
   'CREATE INDEX IF NOT EXISTS idx_guardrail_log_session ON guardrail_log(session_id, at DESC)',

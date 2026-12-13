@@ -24,11 +24,20 @@ $node = 'C:\Users\Administrator\.dsh\dsh-runtimes\dsh-next-primary-runtime\depen
 & $node test\felt-regression.test.mjs # 20 项：v2.3.8 felt 阈值边界/幂等/阈值配置/阈值版本
 & $node test\phase1.test.mjs       # 26 项：v2.5.0 Phase 1 + v2.5.1 P1 补丁（schema 14）
 & $node test\phase2-1.test.mjs     # 10 项：v2.6.0 Phase 2.1 实体/别名/角色认知
+& $node test\phase2-2.test.mjs     # 10 项：v2.7.0 Phase 2.2 结构化 Episode
 & $node test\mood-fix-check.mjs   # 情绪回归探针
 & $node tools\verify-learning.mjs # 召回自学习端到端
 ```
 
 全部跑完都是退出码 0（`e2e.mjs` 在 v2.3.1 修好了收尾的 EPERM）。
+
+## v2.7.0 回归（`test/phase2-2.test.mjs`；schema 14 增量）
+
+- **Episode**：创建/读取、类型与来源、同一实体多段经历、多参与者与按实体反查。
+- **生命周期**：合法迁移 + 审计事件；非法迁移拒绝；同状态 no-op；归档后仍可检索。
+- **幂等**：同 `(character, source_turn_id)` 只建一个。
+- **隔离**：B 不能读/关联 A 的 Episode；未绑定会话拒绝创建/查询/改状态；
+  参与者必须属于同一角色。
 
 ## v2.6.0 回归（`test/phase2-1.test.mjs`；schema 14 增量）
 

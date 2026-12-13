@@ -1,5 +1,22 @@
 # 变更记录
 
+## v2.7.0 — Phase 2.2：结构化 Episode（schema 14 增量）
+
+> 设计见 `docs/DESIGN-phase2-episode.md`，迁移见 `docs/MIGRATION-phase2-2.md`。
+> 只做 2.2；自动解析（2.3）与 Patient/Case/Encounter（2.4）仍待做。
+
+- 新增 `episodes`：类型、标题、摘要、时间范围、状态、来源 session/turn、confidence；
+  `UNIQUE(character_id, source_turn_id)` 保证重放幂等。
+- 新增 `episode_entities`：多参与者（patient/doctor/owner/observer/other）与置信度；
+  参与者必须属于同一角色。
+- 新增 `episode_events`：生命周期审计（from/to、reason、source_turn_id、时间）。
+- 生命周期：captured → candidate → validated → active → completed → archived；
+  非法迁移拒绝，同状态 no-op。
+- memory API：episodeCreate/Get/List/LinkEntity/Participants/ForEntity/Events/SetStatus，
+  全部经 Boundary；未绑定或跨角色拒绝。
+- 与 `memory_episodes`（对话摘要）并存、不互相转换。
+- 测试：`test/phase2-2.test.mjs` 10 项；全量入口 18 → 19，全部通过。
+
 ## v2.6.0 — Phase 2.1：实体模型、别名与角色认知（schema 14 增量）
 
 > 只做 Phase 2.1；Episode / 病例 / 指代解析仍属 2.2–2.4。设计见

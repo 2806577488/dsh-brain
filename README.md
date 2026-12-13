@@ -15,6 +15,21 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v2.7.0：Phase 2.2 结构化 Episode（schema 14 增量）
+
+> 设计：[docs/DESIGN-phase2-episode.md](docs/DESIGN-phase2-episode.md)；
+> 迁移：[docs/MIGRATION-phase2-2.md](docs/MIGRATION-phase2-2.md)。
+
+- **与对话摘要分离**：新增 `episodes / episode_entities / episode_events`；
+  既有 `memory_episodes`（后台摘要）保持不动。
+- **事件身份**：类型、标题、摘要、时间范围、来源 session/turn、confidence；
+  参与者多对多，带角色与置信度。
+- **生命周期**：captured → candidate → validated → active → completed → archived；
+  非法迁移拒绝，每次变更写审计事件。
+- **幂等**：同一 `(character_id, source_turn_id)` 只创建一个；写入与关联同事务。
+- **边界**：所有 memory API 先过 Boundary；B 不能读/关联 A 的 Episode。
+- **测试**：`test/phase2-2.test.mjs`（10 项）；全量入口增至 19 个。
+
 ## v2.6.0：Phase 2.1 实体模型、别名与角色认知（schema 14 增量）
 
 > 设计：[docs/DESIGN-phase2-entity.md](docs/DESIGN-phase2-entity.md)；
