@@ -1,5 +1,22 @@
 # 变更记录
 
+## v3.0.0 — Phase 3.1：独立认知主体（schema 14 增量）
+
+> 设计见 `docs/DESIGN-phase3-cognition.md`，迁移见 `docs/MIGRATION-phase3-1.md`。
+> 只做 3.1；跨角色共享（3.3）、人格演化（3.2）、知识交流（3.4）仍待做。
+
+- 新增 `cognitive_profiles`：每角色一份认知档案（版本 + 摘要），变化写
+  `cognitive_profile_events`。
+- 新增 `observations`：观察内容/类型/来源/实体/Episode/时间/置信度；
+  来源区分 user_said / model_inference / shared_knowledge / system。
+- 新增 `beliefs`：对象/命题/置信度/状态/证据；同一角色对同一对象可有多条观点。
+- 新增 `belief_changes`：观点创建、更新、挑战、替代的历史；不静默覆盖。
+- 新增 `cognitive_profile_events`：认知档案版本审计。
+- memory API：cognitiveProfile/Update/History、observationCreate/List/LinkEpisode、
+  beliefCreate/List/Update/Challenge/Supersede/History、cognitiveContext；
+  全部经 Boundary，未绑定/跨角色拒绝。
+- 测试：`test/phase3-1.test.mjs` 11 项；全量入口 21 → 22，全部通过。
+
 ## v2.9.0 — Phase 2.4：Patient / Case / Encounter 分离（schema 14 增量）
 
 > 设计见 `docs/DESIGN-phase2-case.md`，迁移见 `docs/MIGRATION-phase2-4.md`。

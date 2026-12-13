@@ -453,6 +453,63 @@ const SCHEMA_SQL = [
      confidence REAL NOT NULL DEFAULT 0.5,
      created_at TEXT NOT NULL
    )`,
+  // v3.0.0（Phase 3.1）：认知主体——档案 / 观察 / 观点 / 变化历史。
+  // 全部按 character_id 独立；不建立全局 Profile，也不允许跨角色读取。
+  `CREATE TABLE IF NOT EXISTS cognitive_profiles (
+     character_id TEXT PRIMARY KEY,
+     profile_version INTEGER NOT NULL DEFAULT 1,
+     cognitive_summary TEXT NOT NULL DEFAULT '',
+     updated_at TEXT NOT NULL
+   )`,
+  `CREATE TABLE IF NOT EXISTS observations (
+     id TEXT PRIMARY KEY,
+     character_id TEXT NOT NULL,
+     entity_id TEXT,
+     episode_id TEXT,
+     observation_type TEXT NOT NULL DEFAULT 'observation',
+     content TEXT NOT NULL,
+     source_type TEXT NOT NULL DEFAULT 'user_said',
+     source_id TEXT,
+     source_turn_id TEXT,
+     confidence REAL NOT NULL DEFAULT 0.5,
+     observed_at TEXT,
+     created_at TEXT NOT NULL
+   )`,
+  `CREATE TABLE IF NOT EXISTS beliefs (
+     id TEXT PRIMARY KEY,
+     character_id TEXT NOT NULL,
+     subject_type TEXT NOT NULL DEFAULT 'user',
+     subject_id TEXT NOT NULL DEFAULT '',
+     proposition TEXT NOT NULL,
+     confidence REAL NOT NULL DEFAULT 0.5,
+     status TEXT NOT NULL DEFAULT 'active',
+     evidence_refs TEXT NOT NULL DEFAULT '[]',
+     source_turn_id TEXT,
+     created_at TEXT NOT NULL,
+     updated_at TEXT NOT NULL
+   )`,
+  `CREATE TABLE IF NOT EXISTS belief_changes (
+     id TEXT PRIMARY KEY,
+     belief_id TEXT NOT NULL,
+     character_id TEXT NOT NULL,
+     change_type TEXT NOT NULL,
+     old_confidence REAL,
+     new_confidence REAL,
+     old_status TEXT,
+     new_status TEXT,
+     reason TEXT,
+     evidence_refs TEXT,
+     source_turn_id TEXT,
+     at TEXT NOT NULL
+   )`,
+  `CREATE TABLE IF NOT EXISTS cognitive_profile_events (
+     id TEXT PRIMARY KEY,
+     character_id TEXT NOT NULL,
+     profile_version INTEGER NOT NULL,
+     cognitive_summary TEXT NOT NULL,
+     reason TEXT,
+     at TEXT NOT NULL
+   )`,
   // v2.3.0：表意识槽位（"眼下在说谁"）。
   //
   // 会话是线性的，用户下一句常说「他今天怎么样」「那个患者呢」——没有名字。
@@ -574,6 +631,12 @@ const INDEX_SQL = [
   'CREATE INDEX IF NOT EXISTS idx_cases_patient ON cases(character_id, patient_entity_id, status)',
   'CREATE INDEX IF NOT EXISTS idx_encounters_case ON encounters(character_id, case_id, occurred_at)',
   'CREATE INDEX IF NOT EXISTS idx_case_notes_case ON case_notes(character_id, case_id, occurred_at)',
+  // v3.0.0（Phase 3.1）：认知按角色/实体/时间检索；观点按对象与状态。
+  'CREATE INDEX IF NOT EXISTS idx_observations_character ON observations(character_id, observed_at DESC)',
+  'CREATE INDEX IF NOT EXISTS idx_observations_entity ON observations(character_id, entity_id)',
+  'CREATE INDEX IF NOT EXISTS idx_beliefs_subject ON beliefs(character_id, subject_type, subject_id)',
+  'CREATE INDEX IF NOT EXISTS idx_belief_changes_belief ON belief_changes(belief_id, at DESC)',
+  'CREATE INDEX IF NOT EXISTS idx_profile_events_character ON cognitive_profile_events(character_id, at DESC)',
   // v2.3.6（P0.6）：护栏日志按时间/会话回放。
   'CREATE INDEX IF NOT EXISTS idx_guardrail_log_at ON guardrail_log(at DESC)',
   'CREATE INDEX IF NOT EXISTS idx_guardrail_log_session ON guardrail_log(session_id, at DESC)',

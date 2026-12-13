@@ -1,0 +1,7 @@
+﻿tables=["belief_changes","beliefs","cognitive_profile_events","cognitive_profiles","observations"]
+profile_version=1
+observation=true
+belief=true
+reopen_profile=1
+reopen_observations=1
+reopen_beliefs=1

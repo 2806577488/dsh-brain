@@ -15,6 +15,23 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v3.0.0：Phase 3.1 独立认知主体（schema 14 增量）
+
+> 设计：[docs/DESIGN-phase3-cognition.md](docs/DESIGN-phase3-cognition.md)；
+> 迁移：[docs/MIGRATION-phase3-1.md](docs/MIGRATION-phase3-1.md)。
+
+- **认知档案** `cognitive_profiles`：每个角色一份，版本递增，变化写
+  `cognitive_profile_events`。
+- **观察** `observations`：内容/类型/来源/实体/Episode/时间/置信度；
+  `source_type` 区分用户陈述、模型推断、共享知识。
+- **观点** `beliefs`：对象/命题/置信度/状态/证据；同一对象可有多条不同观点；
+  更新、挑战、替代都写 `belief_changes`，不静默覆盖。
+- **认知上下文** `buildCognitiveContext()`：返回带 `SELF_OBSERVATION` /
+  `SELF_BELIEF` 标签的结构，不拼接自然语言、不默认注入。
+- **边界**：全部认知 API 经 Boundary；未绑定/跨角色拒绝。
+- **测试**：`test/phase3-1.test.mjs`（11 项）；全量入口增至 22 个。
+- **未开放**：跨角色共享（3.3）、人格演化（3.2）、知识交流（3.4）。
+
 ## v2.9.0：Phase 2.4 Patient / Case / Encounter 分离（schema 14 增量）
 
 > 设计：[docs/DESIGN-phase2-case.md](docs/DESIGN-phase2-case.md)；

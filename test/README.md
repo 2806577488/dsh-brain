@@ -27,11 +27,20 @@ $node = 'C:\Users\Administrator\.dsh\dsh-runtimes\dsh-next-primary-runtime\depen
 & $node test\phase2-2.test.mjs     # 10 项：v2.7.0 Phase 2.2 结构化 Episode
 & $node test\phase2-3.test.mjs     # 11 项：v2.8.0 Phase 2.3 自动解析/指代
 & $node test\phase2-4.test.mjs     # 13 项：v2.9.0 Phase 2.4 患者/病例/就诊
+& $node test\phase3-1.test.mjs     # 11 项：v3.0.0 Phase 3.1 认知档案/观察/观点
 & $node test\mood-fix-check.mjs   # 情绪回归探针
 & $node tools\verify-learning.mjs # 召回自学习端到端
 ```
 
 全部跑完都是退出码 0（`e2e.mjs` 在 v2.3.1 修好了收尾的 EPERM）。
+
+## v3.0.0 回归（`test/phase3-1.test.mjs`；schema 14 增量）
+
+- **认知档案**：每角色独立、版本递增、历史可查。
+- **观察**：来源类型/时间/实体过滤；同 source_turn 幂等；可关联 Episode。
+- **观点**：创建/更新/挑战/替代，全部写变化历史；同对象多观点不压缩。
+- **上下文**：带 SELF_OBSERVATION / SELF_BELIEF 标签，只含当前角色。
+- **隔离**：同一实体 A/B 观点互不覆盖；未绑定会话拒绝读写。
 
 ## v2.9.0 回归（`test/phase2-4.test.mjs`；schema 14 增量）
 

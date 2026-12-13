@@ -47,6 +47,7 @@ import { createCharacterStore } from './character.js'
 import { createEntityStore } from './entities.js'
 import { createEpisodeStore } from './episodes.js'
 import { createCaseStore } from './cases.js'
+import { createCognitionStore } from './cognition.js'
 import { rankEntityResolution } from './resolver.js'
 import { createLearningStore } from './learning.js'
 import { completeText, resolveRoute } from './llm.js'
@@ -724,6 +725,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
   let entities
   let episodeRegistry
   let caseRegistry
+  let cognitionRegistry
   let closed = false
   let loaded = false
   let extracting = false
@@ -944,6 +946,15 @@ export function createMemoryService({ ctx, config, log, dir }) {
       caseRegistry = createCaseStore({ db: handle.db, log })
     }
     return caseRegistry
+  }
+
+  /** Phase 3.1：认知档案/观察/观点仓库（懒创建，共用同一连接）。 */
+  function cognitionStore() {
+    if (handle === undefined) return null
+    if (cognitionRegistry === null || cognitionRegistry === undefined) {
+      cognitionRegistry = createCognitionStore({ db: handle.db, log })
+    }
+    return cognitionRegistry
   }
 
   /** 把无法归属的数据放进隔离区（绝不抛；失败只记日志）。 */
@@ -3255,6 +3266,12 @@ export function createMemoryService({ ctx, config, log, dir }) {
       handle.db.exec('DELETE FROM cases')
       handle.db.exec('DELETE FROM encounters')
       handle.db.exec('DELETE FROM case_notes')
+      // v3.0.0（Phase 3.1）：认知档案/观察/观点/变化历史同属记忆域。
+      handle.db.exec('DELETE FROM cognitive_profiles')
+      handle.db.exec('DELETE FROM observations')
+      handle.db.exec('DELETE FROM beliefs')
+      handle.db.exec('DELETE FROM belief_changes')
+      handle.db.exec('DELETE FROM cognitive_profile_events')
       handle.db.exec('DELETE FROM characters')
       handle.db.exec('DELETE FROM character_versions')
       handle.db.exec('DELETE FROM memory_archives')
@@ -3284,6 +3301,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
     entities = null
     episodeRegistry = null
     caseRegistry = null
+    cognitionRegistry = null
     characters = null
     // v2.3.4：置信度计数随事实一起删了；待反馈的注入列表也一并清空。
     lastInjectedBySession.clear()
@@ -3311,6 +3329,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
       entities = null
       episodeRegistry = null
       caseRegistry = null
+      cognitionRegistry = null
       if (handle !== undefined) {
         try {
           if (markdownDirty) writeMarkdown(true)
@@ -3815,6 +3834,90 @@ export function createMemoryService({ ctx, config, log, dir }) {
       if (!store) return null
       const characterId = entityCharacterOf(options)
       return characterId === null ? null : store.timeline(caseId, { characterId })
+    },
+    /**
+     * v3.0.0（Phase 3.1）：独立认知主体。
+     * 认知档案/观察/观点全部按当前 Boundary 角色读写；拒绝时返回 null / []。
+     */
+    cognitiveProfile(options = {}) {
+      const store = cognitionStore()
+      if (!store) return null
+      const characterId = entityCharacterOf(options)
+      return characterId === null ? null : store.getProfile(characterId)
+    },
+    cognitiveProfileUpdate(summary, options = {}) {
+      const store = cognitionStore()
+      if (!store) return null
+      const characterId = entityCharacterOf(options)
+      return characterId === null ? null : store.updateProfile({ characterId, summary, reason: options.reason })
+    },
+    cognitiveProfileHistory(options = {}) {
+      const store = cognitionStore()
+      if (!store) return []
+      const characterId = entityCharacterOf(options)
+      return characterId === null ? [] : store.profileHistory(characterId, { limit: options.limit })
+    },
+    observationCreate(input = {}, options = {}) {
+      const store = cognitionStore()
+      if (!store) return null
+      const characterId = entityCharacterOf(options)
+      return characterId === null ? null : store.createObservation({ ...input, characterId })
+    },
+    observationList(options = {}) {
+      const store = cognitionStore()
+      if (!store) return []
+      const characterId = entityCharacterOf(options)
+      return characterId === null ? [] : store.listObservations(characterId, options)
+    },
+    observationLinkEpisode(observationId, episodeId, options = {}) {
+      const store = cognitionStore()
+      if (!store) return null
+      const characterId = entityCharacterOf(options)
+      return characterId === null
+        ? null
+        : store.linkObservationToEpisode(observationId, episodeId, { characterId })
+    },
+    beliefCreate(input = {}, options = {}) {
+      const store = cognitionStore()
+      if (!store) return null
+      const characterId = entityCharacterOf(options)
+      return characterId === null ? null : store.createBelief({ ...input, characterId })
+    },
+    beliefList(options = {}) {
+      const store = cognitionStore()
+      if (!store) return []
+      const characterId = entityCharacterOf(options)
+      return characterId === null ? [] : store.listBeliefs(characterId, options)
+    },
+    beliefUpdate(beliefId, patch = {}, options = {}) {
+      const store = cognitionStore()
+      if (!store) return null
+      const characterId = entityCharacterOf(options)
+      return characterId === null ? null : store.updateBelief(beliefId, { ...patch, characterId })
+    },
+    beliefChallenge(beliefId, options = {}) {
+      const store = cognitionStore()
+      if (!store) return null
+      const characterId = entityCharacterOf(options)
+      return characterId === null ? null : store.challengeBelief(beliefId, { ...options, characterId })
+    },
+    beliefSupersede(oldId, newId, options = {}) {
+      const store = cognitionStore()
+      if (!store) return null
+      const characterId = entityCharacterOf(options)
+      return characterId === null ? null : store.supersedeBelief(oldId, newId, { ...options, characterId })
+    },
+    beliefHistory(beliefId, options = {}) {
+      const store = cognitionStore()
+      if (!store) return []
+      const characterId = entityCharacterOf(options)
+      return characterId === null ? [] : store.beliefHistory(beliefId, { ...options, characterId })
+    },
+    cognitiveContext(options = {}) {
+      const store = cognitionStore()
+      if (!store) return null
+      const characterId = entityCharacterOf(options)
+      return characterId === null ? null : store.buildCognitiveContext({ ...options, characterId })
     },
     /**
      * v2.3.0 表意识槽位 + 激活扩散：本轮在说谁。
