@@ -98,3 +98,12 @@
   （`docs/evidence/full-suite-v391.txt`，对应代码提交 `03e985f`）。
 - 仍未达标项与 §4 相同：**P0-03、P1-02 主体、P1-03 剩余历史/截断/审计问题未关闭**；
   本报告不构成 Phase 1–4 完成的声明。
+
+## 7. v3.9.2 补丁（`3360a85`，tag `v3.9.2`，package 3.9.2）
+
+- **P1-03**：`mood.appendHistory` 不再按 `historyLimit` 删除旧情绪历史（该配置只限制读取条数）；
+  `appendSummary` 只追加、不再按 `maxChars` 截头或丢早期摘要（注入预算仍由上下文层裁剪）。
+- 测试：`v390-ownership` 增至 12 项（摘要超限不截断）；全量 40 入口 `TOTAL=40 FAIL=0`
+  （`docs/evidence/full-suite-v392.txt`，对应代码提交 `3360a85`）。
+- 仍未达标：**P0-03、P1-02 主体、P1-03 剩余 persona/领域扩展覆盖、removeFact 审计、S9 合并/共享重交付历史、
+  摘要版本历史与真实崩溃注入测试**；Phase 1–4 仍未整体完成。
