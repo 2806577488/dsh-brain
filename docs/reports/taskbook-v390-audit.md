@@ -116,3 +116,13 @@
 - 全量 40 入口 `TOTAL=40 FAIL=0`（`docs/evidence/full-suite-v393.txt`，对应代码提交 `597fb73`）。
 - 仍未达标：P0-03、P1-02 主体（证据表/模型版本/来源 turn 区间/mood/persona/character 来源、episode turnIds 校验）、
   P1-03 剩余 persona/领域扩展覆盖、removeFact 审计、S9 合并/共享重交付历史、真实崩溃注入测试。
+
+## 9. v3.9.4 补丁（`2a4d312`，tag `v3.9.4`，package 3.9.4）
+
+- **P1-03**：`removeFact` 删除前把事实整行写入 `memory_quarantine`（reason=`fact-removed`）；
+  审计写入失败则拒绝删除。S9 旧库合并重复 shared 快照时，先将被删除的旧行写入隔离区
+  （reason=`shared-knowledge-merged`，payload=完整旧行）再处理引用/删除。
+- 测试：`v390-ownership` 校验 removeFact 审计 payload；`followup-v382` 校验旧共享行审计 payload。
+  全量 40 入口 `TOTAL=40 FAIL=0`（`docs/evidence/full-suite-v394.txt`）。
+- 仍未达标：与 §8 相同（P0-03、P1-02 主体、P1-03 剩余 persona/领域扩展覆盖与旧评估取舍、
+  共享重交付历史、真实崩溃注入测试）。
