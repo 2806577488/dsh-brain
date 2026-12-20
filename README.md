@@ -20,6 +20,10 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v3.9.14：情绪历史读取来源序号
+
+- `mood.history()` 返回的轨迹带 `sourceSessionId/sourceSeq`。全量 40 入口通过。
+
 ## v3.9.13：人格基线覆盖留历史
 
 - `setBaseline` 变更时把 old→new 写入 `persona_changes`（reason=`baseline`）。全量 40 入口通过。

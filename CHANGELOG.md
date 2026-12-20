@@ -1,5 +1,11 @@
 # 变更记录
 
+## v3.9.14 — 情绪历史读取暴露来源序号（P1-02）
+
+- `rowToHistory` 增加 `sourceSessionId` / `sourceSeq` 字段，`mood.history()` 返回的轨迹可回溯到
+  触发该次变化的会话/事件序号；非轮次触发为 null。
+- 全量 40 入口通过（`docs/evidence/full-suite-v3140.txt`）。
+
 ## v3.9.13 — 人格基线覆盖前记录历史（P1-02/P1-03）
 
 - `persona.setBaseline` 在改写 `persona_baseline` 前读取旧值；值有变化时把

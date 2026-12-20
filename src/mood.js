@@ -248,6 +248,9 @@ function rowToHistory(row) {
         }
       : {}),
     reason: typeof row.reason === 'string' ? row.reason : '',
+    // v3.9.14（P1-02）：暴露来源会话/事件序号，历史轨迹可回溯到对应轮次。
+    sourceSessionId: typeof row.source_session_id === 'string' ? row.source_session_id : null,
+    sourceSeq: Number.isFinite(Number(row.source_seq)) && row.source_seq !== null ? Number(row.source_seq) : null,
   }
 }
 
