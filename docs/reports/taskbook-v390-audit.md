@@ -107,3 +107,12 @@
   （`docs/evidence/full-suite-v392.txt`，对应代码提交 `3360a85`）。
 - 仍未达标：**P0-03、P1-02 主体、P1-03 剩余 persona/领域扩展覆盖、removeFact 审计、S9 合并/共享重交付历史、
   摘要版本历史与真实崩溃注入测试**；Phase 1–4 仍未整体完成。
+
+## 8. v3.9.3 补丁（`597fb73`，tag `v3.9.3`，package 3.9.3）
+
+- **P1-02**：新增 `memory_summary_versions` 不可变表；每次 `setSummaryForCharacter` 写入一条历史版本
+  （character_id/side/summary/chars/created_at），`memory_summaries` 仍为当前值；`reset` 一并清理。
+  `v390-ownership` 校验多次更新后旧摘要仍可在版本表查到。
+- 全量 40 入口 `TOTAL=40 FAIL=0`（`docs/evidence/full-suite-v393.txt`，对应代码提交 `597fb73`）。
+- 仍未达标：P0-03、P1-02 主体（证据表/模型版本/来源 turn 区间/mood/persona/character 来源、episode turnIds 校验）、
+  P1-03 剩余 persona/领域扩展覆盖、removeFact 审计、S9 合并/共享重交付历史、真实崩溃注入测试。
