@@ -299,6 +299,16 @@
 - 仍未达标：P1-02 精确模型名/版本、模型未给 sourceTurnId 时的多轮归因未能精确；
   P1-03 剩余共享内容变更后不自动重新评估、真实崩溃注入测试等。
 
+## 29. v3.9.24 补丁（`f31cf4d`，tag `v3.9.24`，package 3.9.24）
+
+- **P1-03（部分）**：新增真实进程崩溃注入测试 `test/v3924-crash-recovery.test.mjs`：
+  独立 Node 子进程在 `handle.transaction(...)` 中写入轮次/meta 后直接 `process.exit(9)`；
+  父进程重开同一库断言未提交轮次/标记全部回滚、崩溃前已提交原文保留、恢复后可继续提交事务。
+- 全量 42 个入口 `TOTAL=42 FAIL=0`（`docs/evidence/full-suite-v3924.txt`）。
+- 说明：该测试覆盖事务中途强制退出的 SQLite 回滚与恢复；采集 Pending 仅在内存、进程崩溃窗口
+  仍存在（未在本版解决）；P1-02 精确模型名/版本、模型未给 sourceTurnId 的多轮归因；
+  P1-03 共享内容变更后不自动重新评估等仍未达标。
+
 ## 19. v3.9.14 补丁（`b72d396`，tag `v3.9.14`，package 3.9.14）
 
 - **P1-02（部分）**：`mood.history()` 返回的轨迹增加 `sourceSessionId` / `sourceSeq` 字段，可回溯到
