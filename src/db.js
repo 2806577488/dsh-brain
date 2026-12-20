@@ -189,6 +189,22 @@ const SCHEMA_SQL = [
      PRIMARY KEY(character_id, source_type, source_id, term)
    )`,
   'CREATE INDEX IF NOT EXISTS idx_memory_search_terms_lookup ON memory_search_terms(character_id, source_type, term)',
+  // v3.12.1（任务书 Phase 5 D3）：工作记忆锚点（可按会话/角色清空重建；不存长期原文，不替代长期记忆）。
+  `CREATE TABLE IF NOT EXISTS recall_anchors (
+     anchor_id TEXT PRIMARY KEY,
+     character_id TEXT NOT NULL,
+     session_id TEXT NOT NULL,
+     kind TEXT NOT NULL,
+     key TEXT NOT NULL,
+     value_json TEXT NOT NULL DEFAULT '{}',
+     source_turn_id TEXT,
+     source_episode_id TEXT,
+     created_at TEXT NOT NULL,
+     updated_at TEXT NOT NULL,
+     expires_at TEXT,
+     UNIQUE(character_id, session_id, kind, key)
+   )`,
+  'CREATE INDEX IF NOT EXISTS idx_recall_anchors_scope ON recall_anchors(character_id, session_id, kind, updated_at DESC)',
   // v14（Phase 1）：情绪与人格也必须归属到角色——它们直接构成"角色独立人格"，
   // 不能跨角色共享。新库的 `character_id` **没有默认值**：写入必须显式给出角色（由 boundary 解析）。
   `CREATE TABLE IF NOT EXISTS mood_state (

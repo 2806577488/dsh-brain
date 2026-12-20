@@ -1,5 +1,19 @@
 # 变更记录
 
+## v3.12.1 — Phase 5 D3：工作记忆锚点（按角色/会话可清空重建）
+
+- 新增 `recall_anchors` 表（character_id/session_id/kind/key/value_json/source_turn_id/source_episode_id/
+  expires_at；唯一 `(character_id, session_id, kind, key)`），支持 task/topic/entity/episode/question/
+  recalled_ref/inference/clue 八类锚点。
+- `recall5.js` / memory 服务新增 `recallAnchors`、`recallAnchorSet`、`recallAnchorClear`、
+  `recallAnchorRebuild`：按角色/会话隔离，upsert 幂等，expires 过滤，重建仅清空 recall_anchors，
+  不触碰 memory_turns/facts/episodes；重建可从 task 文本生成 topic/task、并接受 entities/episodes/
+  questions/recalledRefs/inferences/clues。
+- `memory.reset` 同步清理 `recall_anchors`。
+- 新增 `test/v3121-phase5-anchors.test.mjs`（5 项：写入隔离/upsert、非法 kind 拒绝、清空 A 不影响 B 和原文、
+  从任务重建并重新召回同一原文、锚点操作不改长期表计数）；全量 **50 个入口**通过
+  （`docs/evidence/full-suite-v3121.txt`）。
+
 ## v3.12.0 — Phase 5 D1/D2：原始记忆统一检索、可重建索引与原文精确定位
 
 - 新增 `memory_search_terms` 可重建倒排索引（character_id/source_type/source_id/term/weight/updated_at

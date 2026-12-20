@@ -4111,6 +4111,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
       handle.db.exec('DELETE FROM memory_turns')
       handle.db.exec('DELETE FROM memory_derived_jobs')
       handle.db.exec('DELETE FROM memory_search_terms')
+      handle.db.exec('DELETE FROM recall_anchors')
       handle.db.exec('DELETE FROM memory_facts')
       handle.db.exec('DELETE FROM memory_fact_evidence')
       handle.db.exec('DELETE FROM memory_summaries')
@@ -4373,6 +4374,55 @@ export function createMemoryService({ ctx, config, log, dir }) {
       else characterId = scopeFromOptions(characterIdOrOptions)
       if (characterId === null && characterIdOrOptions !== undefined) return { terms: 0, indexedTurns: 0 }
       return store.indexStats(characterId)
+    },
+    // v3.12.1（Phase 5 D3）：工作记忆锚点（可清空/可重建；只操作 recall_anchors）。
+    recallAnchors(options = {}) {
+      const characterId = scopeFromOptions(options)
+      if (typeof characterId !== 'string') return []
+      return recall5Store()?.anchors({ characterId, sessionId: options.sessionId ?? null }) ?? []
+    },
+    recallAnchorSet(kind, key, value, options = {}) {
+      const characterId = scopeFromOptions(options)
+      if (typeof characterId !== 'string') return { ok: false, reason: 'character-required' }
+      const sessionId = typeof options.sessionId === 'string' ? options.sessionId : ''
+      if (sessionId.length === 0) return { ok: false, reason: 'session-required' }
+      return (
+        recall5Store()?.setAnchor({
+          characterId,
+          sessionId,
+          kind,
+          key,
+          value,
+          sourceTurnId: options.sourceTurnId,
+          sourceEpisodeId: options.sourceEpisodeId,
+          expiresAt: options.expiresAt,
+        }) ?? { ok: false, reason: 'memory-unavailable' }
+      )
+    },
+    recallAnchorClear(options = {}) {
+      const characterId = scopeFromOptions(options)
+      if (typeof characterId !== 'string') return 0
+      return recall5Store()?.clearAnchors({ characterId, sessionId: options.sessionId ?? null }) ?? 0
+    },
+    recallAnchorRebuild(options = {}) {
+      const characterId = scopeFromOptions(options)
+      if (typeof characterId !== 'string') return { ok: false, reason: 'character-required', anchors: [] }
+      const sessionId = typeof options.sessionId === 'string' ? options.sessionId : ''
+      if (sessionId.length === 0) return { ok: false, reason: 'session-required', anchors: [] }
+      return (
+        recall5Store()?.rebuildAnchors({
+          characterId,
+          sessionId,
+          task: options.task,
+          text: options.text,
+          entities: options.entities,
+          episodes: options.episodes,
+          questions: options.questions,
+          recalledRefs: options.recalledRefs,
+          inferences: options.inferences,
+          clues: options.clues,
+        }) ?? { ok: false, reason: 'memory-unavailable', anchors: [] }
+      )
     },
     // v2.1.0：召回自学习（context 层调用；enabled=false 时全是 no-op）。
     recallLearning() {

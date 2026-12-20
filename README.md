@@ -20,6 +20,11 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v3.12.1：Phase 5 D3 工作记忆锚点
+
+- 新增 `recall_anchors` 与 `recallAnchors/recallAnchorSet/recallAnchorClear/recallAnchorRebuild`；
+  锚点按角色/会话隔离、可清空重建，不触碰长期记忆；全量 50 入口通过。
+
 ## v3.12.0：Phase 5 D1/D2 原始记忆检索与原文定位
 
 - 新增 `memory_search_terms` 倒排索引（可重建、按角色）、`src/recall5.js`；memory 暴露

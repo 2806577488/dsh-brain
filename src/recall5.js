@@ -6,8 +6,10 @@
  * 所有 API 都以已解析的 characterId 为必填作用域，调用方（memory.js）负责边界校验。
  */
 import { termsOf } from './learning.js'
+import { createHash } from 'node:crypto'
 
 const SEARCH_SOURCES = ['turn']
+const ANCHOR_KINDS = ['task', 'topic', 'entity', 'episode', 'question', 'recalled_ref', 'inference', 'clue']
 
 function parseCursor(value) {
   const number = Number.isFinite(Number(value)) ? Math.floor(Number(value)) : 0
@@ -301,6 +303,195 @@ export function createRecall5Store({ handle, log = () => {}, now = () => new Dat
     }
   }
 
+  // -------------------------------------------------------------------------
+  // Phase 5 D3：工作记忆锚点（可丢失/可重建，不存长期原文）
+  // -------------------------------------------------------------------------
+  const selectAnchors = db.prepare(
+    `SELECT * FROM recall_anchors
+      WHERE character_id = ? AND (? IS NULL OR session_id = ?)
+        AND (expires_at IS NULL OR expires_at > ?)
+      ORDER BY updated_at DESC, anchor_id ASC`,
+  )
+  const upsertAnchor = db.prepare(
+    `INSERT INTO recall_anchors(anchor_id, character_id, session_id, kind, key, value_json,
+       source_turn_id, source_episode_id, created_at, updated_at, expires_at)
+     VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(character_id, session_id, kind, key) DO UPDATE SET
+       value_json = excluded.value_json,
+       source_turn_id = COALESCE(excluded.source_turn_id, recall_anchors.source_turn_id),
+       source_episode_id = COALESCE(excluded.source_episode_id, recall_anchors.source_episode_id),
+       updated_at = excluded.updated_at,
+       expires_at = excluded.expires_at`,
+  )
+  const deleteAnchors = db.prepare(
+    'DELETE FROM recall_anchors WHERE character_id = ? AND (? IS NULL OR session_id = ?)',
+  )
+
+  function anchorId(characterId, sessionId, kind, key) {
+    return `anchor-${createHash('sha256').update(`${characterId}|${sessionId}|${kind}|${key}`, 'utf8').digest('hex').slice(0, 24)}`
+  }
+
+  function rowToAnchor(row) {
+    if (!row) return null
+    let value = null
+    try {
+      value = JSON.parse(row.value_json ?? 'null')
+    } catch {
+      value = row.value_json ?? null
+    }
+    return {
+      anchorId: row.anchor_id,
+      characterId: row.character_id,
+      sessionId: row.session_id,
+      kind: row.kind,
+      key: row.key,
+      value,
+      sourceTurnId: row.source_turn_id ?? null,
+      sourceEpisodeId: row.source_episode_id ?? null,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      expiresAt: row.expires_at ?? null,
+    }
+  }
+
+  function anchors({ characterId, sessionId = null } = {}) {
+    if (typeof characterId !== 'string' || characterId.length === 0) return []
+    const sid = typeof sessionId === 'string' && sessionId.length > 0 ? sessionId : null
+    try {
+      return selectAnchors.all(characterId, sid, sid, now()).map(rowToAnchor)
+    } catch (error) {
+      log('recall5-anchor-list-failed', { message: error?.message ?? String(error) })
+      return []
+    }
+  }
+
+  function setAnchor({
+    characterId,
+    sessionId,
+    kind,
+    key = 'default',
+    value = null,
+    sourceTurnId = null,
+    sourceEpisodeId = null,
+    expiresAt = null,
+  } = {}) {
+    const role = typeof characterId === 'string' ? characterId : ''
+    const sid = typeof sessionId === 'string' ? sessionId : ''
+    if (role.length === 0 || sid.length === 0) return { ok: false, reason: 'scope-required' }
+    if (!ANCHOR_KINDS.includes(kind)) return { ok: false, reason: 'invalid-anchor-kind' }
+    const anchorKey = typeof key === 'string' && key.length > 0 ? key : 'default'
+    const at = now()
+    let valueJson
+    try {
+      valueJson = JSON.stringify(value === undefined ? null : value)
+    } catch {
+      return { ok: false, reason: 'value-not-serializable' }
+    }
+    try {
+      upsertAnchor.run(
+        anchorId(role, sid, kind, anchorKey),
+        role,
+        sid,
+        kind,
+        anchorKey,
+        valueJson,
+        typeof sourceTurnId === 'string' && sourceTurnId.length > 0 ? sourceTurnId : null,
+        typeof sourceEpisodeId === 'string' && sourceEpisodeId.length > 0 ? sourceEpisodeId : null,
+        at,
+        at,
+        typeof expiresAt === 'string' && expiresAt.length > 0 ? expiresAt : null,
+      )
+      return { ok: true, anchor: anchors({ characterId: role, sessionId: sid }).find((item) => item.kind === kind && item.key === anchorKey) ?? null }
+    } catch (error) {
+      log('recall5-anchor-set-failed', { message: error?.message ?? String(error) })
+      return { ok: false, reason: 'anchor-write-failed', error: error?.message ?? String(error) }
+    }
+  }
+
+  function clearAnchors({ characterId, sessionId = null } = {}) {
+    const role = typeof characterId === 'string' ? characterId : ''
+    if (role.length === 0) return 0
+    const sid = typeof sessionId === 'string' && sessionId.length > 0 ? sessionId : null
+    try {
+      const result = deleteAnchors.run(role, sid, sid)
+      return Number(result.changes) || 0
+    } catch (error) {
+      log('recall5-anchor-clear-failed', { message: error?.message ?? String(error) })
+      return 0
+    }
+  }
+
+  /**
+   * 从当前任务文本/实体/Episode/问题重建锚点：只清空并重写该角色+会话的锚点行，
+   * 绝不碰 memory_turns / facts / episodes 等长期记忆。
+   */
+  function rebuildAnchors({
+    characterId,
+    sessionId,
+    task = '',
+    text = '',
+    entities = [],
+    episodes = [],
+    questions = [],
+    recalledRefs = [],
+    inferences = [],
+    clues = [],
+  } = {}) {
+    const role = typeof characterId === 'string' ? characterId : ''
+    const sid = typeof sessionId === 'string' ? sessionId : ''
+    if (role.length === 0 || sid.length === 0) return { ok: false, reason: 'scope-required' }
+    const termSource = String(task || text || '').trim()
+    const terms = normalizeTerms(termSource).slice(0, 16)
+    handle.transaction(() => {
+      deleteAnchors.run(role, sid, sid)
+      if (typeof task === 'string' && task.trim().length > 0) {
+        setAnchor({ characterId: role, sessionId: sid, kind: 'task', key: 'current', value: task.trim() })
+      }
+      for (const term of terms) setAnchor({ characterId: role, sessionId: sid, kind: 'topic', key: term, value: { term } })
+      for (const entity of Array.isArray(entities) ? entities : []) {
+        const id = typeof entity === 'string' ? entity : entity?.id
+        if (typeof id === 'string' && id.length > 0) {
+          setAnchor({ characterId: role, sessionId: sid, kind: 'entity', key: id, value: entity })
+        }
+      }
+      for (const episode of Array.isArray(episodes) ? episodes : []) {
+        const id = typeof episode === 'string' ? episode : episode?.id
+        if (typeof id === 'string' && id.length > 0) {
+          setAnchor({ characterId: role, sessionId: sid, kind: 'episode', key: id, value: episode })
+        }
+      }
+      for (const question of Array.isArray(questions) ? questions : []) {
+        if (typeof question === 'string' && question.trim().length > 0) {
+          setAnchor({ characterId: role, sessionId: sid, kind: 'question', key: question.trim().slice(0, 200), value: { question } })
+        }
+      }
+      for (const ref of Array.isArray(recalledRefs) ? recalledRefs : []) {
+        const refId = typeof ref === 'string' ? ref : ref?.id
+        if (typeof refId === 'string' && refId.length > 0) {
+          setAnchor({
+            characterId: role,
+            sessionId: sid,
+            kind: 'recalled_ref',
+            key: refId,
+            value: ref,
+            sourceTurnId: typeof ref === 'object' && ref !== null ? ref.sourceTurnId ?? (ref.kind === 'turn' ? refId : null) : refId,
+          })
+        }
+      }
+      for (const item of Array.isArray(inferences) ? inferences : []) {
+        if (typeof item === 'string' && item.trim().length > 0) {
+          setAnchor({ characterId: role, sessionId: sid, kind: 'inference', key: item.trim().slice(0, 200), value: { inference: item } })
+        }
+      }
+      for (const clue of Array.isArray(clues) ? clues : []) {
+        if (typeof clue === 'string' && clue.trim().length > 0) {
+          setAnchor({ characterId: role, sessionId: sid, kind: 'clue', key: clue.trim().slice(0, 200), value: { clue } })
+        }
+      }
+    })
+    return { ok: true, anchors: anchors({ characterId: role, sessionId: sid }) }
+  }
+
   return {
     indexTurn,
     ensureTurnIndex,
@@ -310,6 +501,10 @@ export function createRecall5Store({ handle, log = () => {}, now = () => new Dat
     recallOriginal,
     recallTurn,
     recallTurnContext,
+    anchors,
+    setAnchor,
+    clearAnchors,
+    rebuildAnchors,
     SEARCH_SOURCES,
   }
 }
