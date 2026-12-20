@@ -96,6 +96,7 @@ check('save 产生新版本并留历史', () => {
     evidenceTurnIds: ['turn-1', 'turn-2'],
     source: 'llm',
     sourceAlgorithm: 'llm',
+    sourceModel: 'deepseek-flash',
   })
   assert.equal(saved.ok, true)
   assert.equal(saved.version, 1)
@@ -106,6 +107,7 @@ check('save 产生新版本并留历史', () => {
   assert.equal(versions[0].evidenceTurns, 3)
   assert.deepEqual(versions[0].evidenceTurnIds, ['turn-1', 'turn-2'])
   assert.equal(versions[0].sourceAlgorithm, 'llm')
+  assert.equal(versions[0].sourceModel, 'deepseek-flash')
 })
 
 check('攒不够证据不修订，攒够了才修订', () => {

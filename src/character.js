@@ -161,8 +161,8 @@ export function createCharacterStore({ db, log, now = () => new Date().toISOStri
        version = ?, source = ?, updated_at = ? WHERE id = ?`,
   )
   const insertVersion = db.prepare(
-    `INSERT OR REPLACE INTO character_versions(character_id, version, definition, reason, evidence_turns, created_at, evidence_turn_ids, source_algorithm)
-     VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT OR REPLACE INTO character_versions(character_id, version, definition, reason, evidence_turns, created_at, evidence_turn_ids, source_algorithm, source_model)
+     VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   )
   const selectVersions = db.prepare(
     'SELECT * FROM character_versions WHERE character_id = ? ORDER BY version DESC LIMIT ?',
@@ -213,6 +213,7 @@ export function createCharacterStore({ db, log, now = () => new Date().toISOStri
             : [],
         ),
         typeof input.sourceAlgorithm === 'string' && input.sourceAlgorithm.length > 0 ? input.sourceAlgorithm : null,
+        typeof input.sourceModel === 'string' && input.sourceModel.length > 0 ? input.sourceModel : null,
       )
       db.exec('COMMIT')
     } catch (error) {
@@ -260,6 +261,7 @@ export function createCharacterStore({ db, log, now = () => new Date().toISOStri
         }
       })(),
       sourceAlgorithm: typeof row.source_algorithm === 'string' ? row.source_algorithm : null,
+      sourceModel: typeof row.source_model === 'string' ? row.source_model : null,
       createdAt: row.created_at,
     }))
   }
@@ -304,8 +306,10 @@ export async function runCharacterStep({ ctx, config = {}, memory, log, mode, pa
 
   let definition = ''
   let source = 'bootstrap'
+  let sourceModel = null
   try {
     const route = resolveRoute(ctx, config)
+    sourceModel = typeof route?.model === 'string' && route.model.length > 0 ? route.model : null
     const text = await completeText(ctx, {
       config,
       route,
@@ -339,6 +343,7 @@ export async function runCharacterStep({ ctx, config = {}, memory, log, mode, pa
     source,
     evidenceTurnIds: Array.isArray(payload?.evidenceTurnIds) ? payload.evidenceTurnIds : [],
     sourceAlgorithm: source,
+    sourceModel,
   })
   if (!saved.ok) return { ok: false, reason: saved.reason }
   log?.('character-step', { mode, source, version: saved.version })

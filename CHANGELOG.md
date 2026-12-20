@@ -1,5 +1,12 @@
 # 变更记录
 
+## v3.9.27 — 角色版本记录 LLM 来源模型（P1-02）
+
+- `character_versions` 增加 `source_model`（旧库幂等补列）；`runCharacterStep` 把当前路由模型名写入
+  成功生成的角色版本；`character.save` 接收并落库，`versions()` 返回 `sourceModel`。
+- 规则兜底/旧数据保持 NULL；`character.test` 断言 `sourceModel='deepseek-flash'`。全量 43 入口通过
+  （`docs/evidence/full-suite-v3927.txt`）。
+
 ## v3.9.26 — 共享评估带正文哈希，内容变更后标 stale（P1-03）
 
 - `shared_knowledge_assessments` 增加 `assessed_content_hash`（旧库幂等补列）；评估时记录
