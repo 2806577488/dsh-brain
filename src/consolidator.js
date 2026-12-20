@@ -569,6 +569,88 @@ export function createConsolidator({ ctx, config, log }) {
     return { ok: failed === 0, completed, failed, remaining, jobs: jobs.map((job) => job.jobId) }
   }
 
+  /** v3.11.1（P1）：当前启用且 memory 支持的派生类型。 */
+  function desiredDerivedTypes(memory) {
+    const types = []
+    if (entityLayerEnabled() && typeof memory?.entityIngest === 'function') types.push('entity_ingest')
+    if (typeof memory?.cognitiveIngest === 'function') types.push('cognitive_ingest')
+    return types
+  }
+
+  /**
+   * v3.11.1（P1）：识别已经 consolidated、但没有任何对应派生任务记录的轮次。
+   * 用于升级前历史数据（没有 job 行）以及任务被意外清理的补偿入口。
+   */
+  function findMissingDerivedJobs(memory, { characterId = null, sessionId = null, limit = 500 } = {}) {
+    const store = getDerivedJobStore(memory)
+    if (store === null) return { scanned: 0, missing: [], types: [] }
+    const types = desiredDerivedTypes(memory)
+    if (types.length === 0) return { scanned: 0, missing: [], types }
+    let handle
+    try {
+      handle = typeof memory.handle === 'function' ? memory.handle() : undefined
+    } catch {
+      handle = undefined
+    }
+    if (!handle || typeof handle.db?.prepare !== 'function') return { scanned: 0, missing: [], types }
+    const covered = new Set()
+    for (const job of store.list({})) {
+      for (const turnId of job.turnIds) covered.add(`${job.jobType}|${job.characterId}|${turnId}`)
+    }
+    const cid = typeof characterId === 'string' && characterId.length > 0 ? characterId : null
+    const sid = typeof sessionId === 'string' && sessionId.length > 0 ? sessionId : null
+    const max = Math.max(1, Math.min(5000, Number(limit) || 500))
+    const rows = handle.db
+      .prepare(
+        `SELECT id, character_id, session_id FROM memory_turns
+          WHERE consolidated <> 0
+            AND (? IS NULL OR character_id = ?) AND (? IS NULL OR session_id = ?)
+          ORDER BY rowid DESC LIMIT ?`,
+      )
+      .all(cid, cid, sid, sid, max)
+    const missing = []
+    for (const row of rows) {
+      for (const jobType of types) {
+        if (covered.has(`${jobType}|${row.character_id}|${row.id}`)) continue
+        missing.push({
+          turnId: row.id,
+          characterId: row.character_id,
+          sessionId: row.session_id ?? null,
+          jobType,
+        })
+      }
+    }
+    return { scanned: rows.length, missing, types }
+  }
+
+  /**
+   * v3.11.1（P1）：为缺失派生任务的已 consolidated 轮次补建任务并执行补偿。
+   * 原始轮次只读；已有 completed 任务不会被重复执行。
+   */
+  async function backfillDerivedJobs(memory, { characterId = null, sessionId = null, limit = 500 } = {}) {
+    const store = getDerivedJobStore(memory)
+    if (store === null) return { ok: false, reason: 'no-derivation-store', enqueued: 0, missing: 0 }
+    const found = findMissingDerivedJobs(memory, { characterId, sessionId, limit })
+    let enqueued = 0
+    for (const item of found.missing) {
+      const result = store.enqueue({
+        characterId: item.characterId,
+        sessionId: item.sessionId,
+        turnIds: [item.turnId],
+        jobTypes: [item.jobType],
+      })
+      enqueued += Number(result.inserted) || 0
+    }
+    const drained = await drainDerivedJobs(memory, { characterId, sessionId, recoverProcessing: true })
+    const rest = findMissingDerivedJobs(memory, { characterId, sessionId, limit })
+    return {
+      ...drained,
+      enqueued,
+      missing: found.missing.length,
+      remainingMissing: rest.missing.length,
+    }
+  }
+
   /**
    * v3.9.0（任务书 P0-02）：消化一个角色在一个会话里的未处理轮次。
    * 批次创建时固定 characterId，LLM 返回后再次验证归属；下游全部显式传固定 owner 作用域，
@@ -914,6 +996,13 @@ export function createConsolidator({ ctx, config, log }) {
     const memory = getMemory()
     if (memory === undefined) return { ok: false, reason: 'memory-unavailable', completed: 0, failed: 0, remaining: 0 }
     try {
+      if (options.backfill === true) {
+        return await backfillDerivedJobs(memory, {
+          characterId: options.characterId ?? null,
+          sessionId: options.sessionId ?? null,
+          limit: options.limit ?? 500,
+        })
+      }
       return await drainDerivedJobs(memory, {
         characterId: options.characterId ?? null,
         sessionId: options.sessionId ?? null,
@@ -940,6 +1029,17 @@ export function createConsolidator({ ctx, config, log }) {
     /** 测试 / 命令用：立即整理一次（仍受互斥与开关约束）。 */
     consolidateNow: (sessionId, options = {}) => run(sessionId, options.reason ?? 'manual'),
     recoverDerivedJobs,
+    /** 只诊断：列出已 consolidated 但缺少派生任务记录的轮次（不写入）。 */
+    findMissingDerivedJobs(options = {}) {
+      const memory = getMemory()
+      return memory === undefined ? { scanned: 0, missing: [], types: [] } : findMissingDerivedJobs(memory, options)
+    },
+    /** 为历史缺失轮次补建任务并执行（只读原轮次；可指定 limit）。 */
+    backfillDerivedJobs(options = {}) {
+      const memory = getMemory()
+      if (memory === undefined) return { ok: false, reason: 'memory-unavailable', enqueued: 0, missing: 0 }
+      return backfillDerivedJobs(memory, options)
+    },
     derivedJobsStatus,
     /** 测试用：某个会话的待整理计数。 */
     pendingOf(sessionId) {

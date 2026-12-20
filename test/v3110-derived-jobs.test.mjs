@@ -243,6 +243,33 @@ try {
     const turns = db2.prepare('SELECT COUNT(*) AS c FROM memory_turns').get().c
     assert.equal(turns, 4)
   })
+
+  // ── 场景 5：历史数据回填：已 consolidated 但没有 job 行的轮次可被识别并补偿 ─────
+  await checkAsync('历史缺失识别与回填：findMissingDerivedJobs 找出 2 类缺失，backfill 补偿后全部 completed', async () => {
+    assert.ok(memory.setCharacter('s-legacy', 'c-B') !== null)
+    memory.rememberTurn({
+      user: '历史回填原文：旧版本的 consolidated 轮次没有 job 行。',
+      assistant: '收到，历史回填。',
+      sessionId: 's-legacy',
+      seq: 1,
+      characterId: 'c-B',
+    })
+    const legacyTurn = memory.turns({ sessionId: 's-legacy' })[0]
+    db2.prepare('UPDATE memory_turns SET consolidated = 1 WHERE id = ?').run(legacyTurn.id)
+    const found = consolidator.findMissingDerivedJobs({ characterId: 'c-B', sessionId: 's-legacy' })
+    assert.equal(found.missing.length, 2)
+    assert.deepEqual(found.missing.map((item) => item.jobType).sort(), ['cognitive_ingest', 'entity_ingest'])
+    const filled = await consolidator.backfillDerivedJobs({ characterId: 'c-B', sessionId: 's-legacy' })
+    assert.equal(filled.enqueued, 2)
+    assert.equal(filled.failed, 0)
+    assert.equal(filled.remainingMissing, 0)
+    const legacyJobs = jobsByType(db2, 's-legacy')
+    assert.equal(legacyJobs.get('entity_ingest').status, 'completed')
+    assert.equal(legacyJobs.get('cognitive_ingest').status, 'completed')
+    assert.equal(legacyJobs.get('entity_ingest').character_id, 'c-B')
+    assert.equal(turnRow(db2, legacyTurn.id).user_text, '历史回填原文：旧版本的 consolidated 轮次没有 job 行。')
+    assert.equal(turnRow(db2, legacyTurn.id).character_id, 'c-B')
+  })
 } finally {
   try {
     closeAllDatabases()

@@ -99,3 +99,16 @@ runOwner()
 - `entity_ingest` 的 `entityExtractMode: llm` 字段抽取仍是原先异步旁路（不在本任务表内），
   其失败恢复尚未纳入 job 表。
 - 本报告只覆盖派生任务恢复；`setCharacter` 所有权、自适应状态隔离与 Phase 5 召回体系仍未完成。
+
+## 7. v3.11.1 补丁：历史缺失识别与回填
+
+- 新增 `consolidator.findMissingDerivedJobs({characterId?, sessionId?, limit?})`：从任务存储
+  `list()` 构建 `(job_type|character_id|turn_id)` 覆盖集合，扫描 `memory_turns WHERE consolidated <> 0`
+  中缺少任一启用派生类型的轮次（只读诊断，不写库）。
+- 新增 `consolidator.backfillDerivedJobs(options)`（也可 `recoverDerivedJobs({backfill:true, limit})`）：
+  对缺失轮次逐个补建任务后执行 drain；`limit` 限制本次扫描的已 consolidated 轮次数，防止一次全库扫描。
+- `v3110-derived-jobs` 新增第 7 项：手工构造无 job 行的历史 consolidated 轮次 → 找到 2 类缺失 →
+  `backfillDerivedJobs({characterId:'c-B',sessionId:'s-legacy'})` → `enqueued=2, failed=0,
+  remainingMissing=0`，两项任务 completed，原轮次文本与 `character_id='c-B'` 不变。
+- 此补丁对应代码提交见 tag `v3.11.1`；全量 45 入口通过（`docs/evidence/full-suite-v3111.txt`）。
+- 仍未解决：定时退避/最大重试次数、entityExtractMode:llm 旁路字段抽取的 job 化。

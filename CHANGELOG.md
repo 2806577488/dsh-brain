@@ -1,5 +1,14 @@
 # 变更记录
 
+## v3.11.1 — 派生任务缺失识别与历史回填（P1）
+
+- `consolidator.findMissingDerivedJobs({characterId?,sessionId?,limit?})`：根据已存在任务的
+  `(job_type, character_id, turn_ids)` 覆盖集合，扫描已 `consolidated<>0` 但缺少派生任务记录的轮次。
+- `consolidator.backfillDerivedJobs(options)` / `recoverDerivedJobs({backfill:true})`：为缺失轮次补建
+  entity_ingest / cognitive_ingest 任务并执行补偿（只读原轮次，固定角色；已有 completed 不重复）。
+- `v3110-derived-jobs` 增至 7 项：手工构造无 job 的历史 consolidated 轮次，找出 2 类缺失，回填后
+  jobs completed、原轮次文本/角色不变；全量 45 入口通过（`docs/evidence/full-suite-v3111.txt`）。
+
 ## v3.11.0 — 阶段 B（P1）：Consolidator 派生任务恢复
 
 - 新增 `src/derived-jobs.js` 与 `memory_derived_jobs` 表（job_id/job_type/character_id/session_id/
