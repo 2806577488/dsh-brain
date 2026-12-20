@@ -3894,15 +3894,29 @@ export function createMemoryService({ ctx, config, log, dir }) {
   }
 
   /** 快照（命令 / 测试 / 其它插件用）。 */
-  function snapshot() {
-    const summary = summariesForCharacter(DEFAULT_CHARACTER_ID)
+  function snapshot(options = {}) {
+    const characterId = scopeFromOptions(options)
+    if (characterId === null) {
+      return {
+        summaries: { user: { text: '', updatedAt: null }, self: { text: '', updatedAt: null } },
+        facts: { user: [], self: [] },
+        profile: null,
+        episodes: [],
+        recentTurns: [],
+        events: [],
+        learning: null,
+        counts: { ...counts(), collector: service.collectorStats() },
+      }
+    }
+    const scope = characterId === undefined ? internalScopeAll() : internalScope(characterId)
+    const summary = summariesForCharacter(characterId ?? DEFAULT_CHARACTER_ID)
     return {
       summaries: summary,
-      facts: { user: facts('user', internalScopeAll()), self: facts('self', internalScopeAll()) },
+      facts: { user: facts('user', scope), self: facts('self', scope) },
       profile: service.profile(),
-      episodes: episodes(20),
-      recentTurns: recentTurns(20, internalScopeAll()),
-      events: events(10),
+      episodes: episodes(20, scope),
+      recentTurns: recentTurns(20, scope),
+      events: events(10, scope),
       learning: learning !== undefined ? learning.stats() : null,
       counts: { ...counts(), collector: service.collectorStats() },
     }

@@ -1,7 +1,7 @@
-# 未完成项与风险报告（v3.9.9）
+# 未完成项与风险报告（v3.9.10）
 
-**版本：** v3.9.9
-**测试基线：** 40 个入口全过（原 38 + 2 个任务书回归文件，`docs/evidence/full-suite-v399.txt`）
+**版本：** v3.9.10
+**测试基线：** 40 个入口全过（原 38 + 2 个任务书回归文件，`docs/evidence/full-suite-v3100.txt`）
 **依据：** 用户《dsh-brain：Phase 1–4 跨阶段完整性修复与长期记忆架构升级任务书》及
 `docs/reports/taskbook-v390-audit.md`（独立审计摘要）。
 
@@ -30,7 +30,7 @@
 - `handle()` / `entities()` / `characters()` 仍返回可变底层对象（任意插件可直读直写全库）。
 - `boundaryFor(sessionId)` 可被任意 Host 调用者取得；`createAccessContext` 信任调用方自填角色。
 - `events()` 已按角色过滤（v3.9.5）；`archives()` 已按角色过滤、`recordArchive` 从轮次推导 owner（v3.9.6）；
-  `snapshot()` 仍全角色返回；`setCharacter` 无 owner 校验。
+  `snapshot()` 已按角色过滤（v3.9.10）；`setCharacter` 无 owner 校验。
 - **系统级限制**：Cordis 同进程 Host 插件共享 ctx，插件内无法认证调用者；真正的系统级隔离需 Host
   签发不可伪造的请求主体/能力。当前 P0-03 不能宣称完全达标。
 
@@ -58,7 +58,7 @@
 
 ## 4. 验证与证据
 
-- 全量：`docs/evidence/full-suite-v399.txt`（40 个入口全过）
+- 全量：`docs/evidence/full-suite-v3100.txt`（40 个入口全过）
 - 任务书回归：`test/v390-ownership.test.mjs`（12 项：Pending 归属、未认领、重启恢复、wm 焦点隔离、P0-03 裸 ID 拒绝、Pending 合并完整、reset 备份失败中止、摘要不截断、摘要版本历史）、
   `test/v390-consolidate.test.mjs`（3 项：混合角色拆批、处理中切换绑定仍归原角色、失败整批回滚重试）
 - 独立审计：`docs/reports/taskbook-v390-audit.md`

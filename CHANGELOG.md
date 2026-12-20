@@ -1,5 +1,12 @@
 # 变更记录
 
+## v3.9.10 — snapshot 按角色作用域返回（P0-03）
+
+- `memory.snapshot(options)` 改按当前作用域角色返回 summaries/facts/episodes/recentTurns/events；
+  多角色无上下文返回空内容（不再全角色 dump）；`/brain` 总览与 `/brain memory` 调用传入 `sessionId`。
+- 测试：`v390-ownership` 增加 snapshot 角色过滤断言；全量 40 入口通过
+  （`docs/evidence/full-suite-v3100.txt`）。
+
 ## v3.9.9 — 领域扩展迁移更新前保留旧快照（P1-03）
 
 - `migrateExtensions` 对每个成功迁移的扩展快照，更新前写入 `continuity_extension_history`

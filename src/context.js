@@ -2671,7 +2671,7 @@ function sessionCharacterOf(memory, sessionId) {
 function overview({ memory, mood, persona, context, config, sessionId = '' }) {
   const lines = ['DSH 助手大脑']
   if (memory && typeof memory.snapshot === 'function') {
-    const snapshot = memory.snapshot()
+    const snapshot = memory.snapshot({ sessionId })
     const counts = snapshot.counts
     lines.push(`记忆：${counts.turns} 轮，user 侧 ${counts.facts.user} 条事实，self 侧 ${counts.facts.self} 条事实`)
     const summaries = memory.summaries({ sessionId })
@@ -2919,7 +2919,7 @@ function memorySearchView({ memory, query, sessionId }) {
 /** `/brain memory`。 */
 function memoryView({ memory, context, sessionId = '' }) {
   if (!memory || typeof memory.snapshot !== 'function') return { kind: 'error', text: missing('记忆') }
-  const snapshot = memory.snapshot()
+  const snapshot = memory.snapshot({ sessionId })
   const memoryConfig = memory.config ?? {}
   const lines = ['记忆层']
   lines.push(`采集：${snapshot.counts.collected} 轮（原文保留 ${snapshot.counts.turns} 轮；system 隔离 ${snapshot.counts.systemTurns ?? 0} 条 / 事件 ${snapshot.counts.events ?? 0}）`)

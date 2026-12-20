@@ -229,6 +229,12 @@ try {
     assert.equal(memory2.confirmFact(factA.id, { delta: 1, characterId: 'c-A' }), null, '裸 characterId 确认被接受')
     assert.equal(memory2.confirmFact(factA.id, { delta: 1, sessionId: 's-ownerB' }), null)
     assert.equal(memory2.confirmFact(factA.id, { delta: 1, sessionId: 's-ownerA' }).nPlus, 1)
+    // v3.9.10（P0-03）：snapshot 也只返回当前角色内容；无上下文多角色返回空。
+    const snapA = memory2.snapshot({ sessionId: 's-ownerA' })
+    assert.ok(snapA.facts.user.some((item) => item.id === factA.id))
+    assert.equal(snapA.facts.user.every((item) => item.characterId === 'c-A'), true)
+    assert.equal(memory2.snapshot({ sessionId: 's-ownerB' }).facts.user.some((item) => item.id === factA.id), false)
+    assert.deepEqual(memory2.snapshot().facts.user, [])
     assert.equal(memory2.removeFact(factA.id), false)
     assert.equal(memory2.removeFact(factA.id, { sessionId: 's-ownerB' }), false)
     assert.ok(memory2.confidenceOf(factA.id, { sessionId: 's-ownerA' }) !== null, '事实被跨角色删除了')
