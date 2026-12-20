@@ -1,5 +1,12 @@
 # 变更记录
 
+## v3.9.3 — 摘要不可变版本历史（P1-02）
+
+- 新增 `memory_summary_versions` 表：每次 `setSummaryForCharacter` 写入一条不可变历史
+  （character_id/side/summary/chars/created_at）；`memory_summaries` 仍保存当前值。
+- `reset` 一并清理摘要版本表；`v390-ownership` 校验多次摘要更新后历史版本仍在（早先内容可追溯）。
+- 全量 40 入口通过（`docs/evidence/full-suite-v393.txt`）。
+
 ## v3.9.2 — 情绪历史与滚动摘要不截断（P1-03）
 
 - `mood.appendHistory` 不再按 `historyLimit` 删除历史行（该配置只限制读取条数）；

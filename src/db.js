@@ -135,6 +135,15 @@ const SCHEMA_SQL = [
      updated_at TEXT,
      PRIMARY KEY(character_id, side)
    )`,
+  // v3.9.3（任务书 P1-02）：摘要每次更新保留不可变历史版本（原 memory_summaries 仍为当前值）。
+  `CREATE TABLE IF NOT EXISTS memory_summary_versions (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     character_id TEXT NOT NULL,
+     side TEXT NOT NULL,
+     summary TEXT NOT NULL,
+     chars INTEGER NOT NULL DEFAULT 0,
+     created_at TEXT NOT NULL
+   )`,
   // v14（Phase 1）：情绪与人格也必须归属到角色——它们直接构成"角色独立人格"，
   // 不能跨角色共享。新库的 `character_id` **没有默认值**：写入必须显式给出角色（由 boundary 解析）。
   `CREATE TABLE IF NOT EXISTS mood_state (

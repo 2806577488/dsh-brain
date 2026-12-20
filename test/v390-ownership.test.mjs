@@ -289,6 +289,14 @@ try {
     assert.ok(result.includes(long), 'appendSummary 把长摘要截断了')
     const again = memory2.appendSummary('user', '后来的摘要', { sessionId: 's-ownerA', maxChars: 200 })
     assert.ok(again.includes('早期摘要开头') && again.includes('后来的摘要'))
+    // P1-02：每次摘要更新保留不可变版本历史。
+    const versions = memory2
+      .handle()
+      .db.prepare("SELECT summary FROM memory_summary_versions WHERE character_id = 'c-A' AND side = 'user' ORDER BY id ASC")
+      .all()
+    assert.ok(versions.length >= 2, '摘要没有版本历史')
+    assert.ok(versions[0].summary.includes('早期摘要开头'))
+    assert.ok(versions.some((row) => row.summary.includes('后来的摘要')))
   })
 
   ctx2.disposeAll()

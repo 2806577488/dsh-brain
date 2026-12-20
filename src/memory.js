@@ -3473,6 +3473,16 @@ export function createMemoryService({ ctx, config, log, dir }) {
            updated_at = excluded.updated_at`,
       )
       .run(scope, target, value, value.length, updatedAt)
+    // v3.9.3（P1-02）：每次摘要更新写一条不可变历史，不覆盖旧版本（当前值仍在 memory_summaries）。
+    try {
+      handle
+        .prepare(
+          'INSERT INTO memory_summary_versions(character_id, side, summary, chars, created_at) VALUES(?, ?, ?, ?, ?)',
+        )
+        .run(scope, target, value, value.length, updatedAt)
+    } catch (error) {
+      log('summary-version-failed', { characterId: scope, side: target, message: error?.message ?? String(error) })
+    }
     writeMarkdown()
     return summariesForCharacter(scope)
   }
@@ -3874,6 +3884,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
       handle.db.exec('DELETE FROM memory_turns')
       handle.db.exec('DELETE FROM memory_facts')
       handle.db.exec('DELETE FROM memory_summaries')
+      handle.db.exec('DELETE FROM memory_summary_versions')
       handle.db.exec('DELETE FROM memory_episodes')
       handle.db.exec('DELETE FROM memory_events')
       // v2.3.1：实体档案 / 归档记录 / 表意识槽位 / 角色定义也是"记忆"，reset 必须一起忘掉。

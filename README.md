@@ -20,6 +20,11 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v3.9.3：摘要不可变版本历史
+
+- 每次摘要更新把新版本写入 `memory_summary_versions`，当前值仍在 `memory_summaries`；
+  `reset` 一并清理。全量 40 个入口通过。
+
 ## v3.9.2：情绪历史与滚动摘要不截断
 
 - `mood_history` 不再按 `historyLimit` 删除旧轨迹；`appendSummary` 只追加不截断
