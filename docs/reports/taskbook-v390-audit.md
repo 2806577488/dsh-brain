@@ -339,6 +339,15 @@
 - 仍未达标：独立模型版本号（目前为路由模型名）；stale 后仍需显式重新评估；模型未给
   sourceTurnId 的多轮归因；采集 Pending 进程崩溃窗口等。
 
+## 33. v3.9.28 补丁（`0574efb`，tag `v3.9.28`，package 3.9.28）
+
+- **P1-02（部分）**：`maybeExtractEntityFacts` 对单轮批次用 `internalOwnerScope` 传入
+  `sessionId` + `turnId`；`memory.entityApplyExtraction` 透传，`entities.applyExtraction` /
+  `addFact` 写入 `entity_facts.turn_id/session_id`。多轮批次保持 NULL（不伪造）。
+- 全量 43 个入口 `TOTAL=43 FAIL=0`（`docs/evidence/full-suite-v3928.txt`）。
+- 仍未达标：独立模型版本号；stale 后仍需显式重新评估；多轮批次 LLM 事实/实体事实无
+  sourceTurnId 时仍 NULL；采集 Pending 进程崩溃窗口等。
+
 ## 19. v3.9.14 补丁（`b72d396`，tag `v3.9.14`，package 3.9.14）
 
 - **P1-02（部分）**：`mood.history()` 返回的轨迹增加 `sourceSessionId` / `sourceSeq` 字段，可回溯到
