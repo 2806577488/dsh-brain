@@ -144,3 +144,12 @@
 - 全量 40 入口 `TOTAL=40 FAIL=0`（`docs/evidence/full-suite-v396.txt`）。
 - 仍未达标：P0-03 剩余低层直通/snapshot/setCharacter/Host 身份边界；P1-02 主体；
   P1-03 剩余 persona/领域扩展覆盖、旧评估取舍、共享重交付历史、真实崩溃注入测试。
+
+## 12. v3.9.7 补丁（`d044dff`，tag `v3.9.7`，package 3.9.7）
+
+- **P1-03（部分）**：新增 `shared_knowledge_history` 表；共享快照在重交付（redelivered）、
+  撤销/换绑（revoked-or-rebound / recipient-revoked）前把旧整行 JSON 写入不可变历史；
+  `memory.reset` 一并清理该表。`followup-v382` 校验重交付后旧快照仍可查。
+- 全量 40 入口 `TOTAL=40 FAIL=0`（`docs/evidence/full-suite-v397.txt`）。
+- 仍未达标：P0-03 剩余低层直通/snapshot/setCharacter/Host 身份边界；P1-02 主体；
+  P1-03 剩余 persona/领域扩展覆盖、旧评估取舍（内容变化不自动重评估）、真实崩溃注入测试。
