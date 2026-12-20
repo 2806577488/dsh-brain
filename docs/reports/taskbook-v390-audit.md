@@ -171,3 +171,12 @@
 - 全量 40 入口 `TOTAL=40 FAIL=0`（`docs/evidence/full-suite-v399.txt`）。
 - 仍未达标：P0-03 剩余低层直通/snapshot/setCharacter/Host 身份边界；P1-02 主体；
   P1-03 剩余 persona 覆盖无快照、旧评估取舍、共享内容变更后不自动重评估、真实崩溃注入测试。
+
+## 15. v3.9.10 补丁（`150325b`，tag `v3.9.10`，package 3.9.10）
+
+- **P0-03（部分）**：`memory.snapshot(options)` 按当前作用域角色返回 summaries/facts/episodes/recentTurns/events；
+  多角色无上下文返回空内容；`/brain` 总览与 `/brain memory` 传入 `sessionId`；
+  `v390-ownership` 断言 snapshot 不含其它角色事实。`counts` 仍为全局聚合计数（无内容）。
+- 全量 40 入口 `TOTAL=40 FAIL=0`（`docs/evidence/full-suite-v3100.txt`）。
+- 仍未达标：P0-03 剩余低层直通（handle/entities/characters/boundaryFor）、setCharacter/Host 身份边界；
+  P1-02 主体；P1-03 剩余 persona 覆盖无快照、旧评估取舍、真实崩溃注入测试。
