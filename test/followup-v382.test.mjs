@@ -483,6 +483,11 @@ try {
     const upgraded = store3.getExtension('rec-m1', { characterId: 'c-A' })
     assert.equal(upgraded.schemaVersion, 2)
     assert.equal(upgraded.data.extra, 'migrated')
+    const migratedHistory = handle3.db
+      .prepare("SELECT data_json FROM continuity_extension_history WHERE character_id = 'c-A' AND record_id = 'rec-m1' ORDER BY id ASC")
+      .all()
+    assert.equal(migratedHistory.length, 1, '迁移更新前没有保留旧快照')
+    assert.equal(JSON.parse(migratedHistory[0].data_json).note, 'v1')
     // 迁移函数抛错：不落库、返回错误。
     assert.equal(
       registry3.register(
@@ -501,6 +506,11 @@ try {
     assert.equal(broken.ok, false)
     assert.equal(broken.errors[0].code, 'migrator-threw')
     assert.equal(store3.getExtension('rec-m1', { characterId: 'c-A' }).schemaVersion, 2)
+    assert.equal(
+      handle3.db.prepare("SELECT COUNT(*) AS c FROM continuity_extension_history WHERE character_id = 'c-A' AND record_id = 'rec-m1'").get().c,
+      1,
+      '失败的迁移不应写入历史',
+    )
   })
 
   // ── 8. Composer 加载 Domain Extension（U1） ─────────────────────────────

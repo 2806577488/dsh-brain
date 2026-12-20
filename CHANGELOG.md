@@ -1,5 +1,12 @@
 # 变更记录
 
+## v3.9.9 — 领域扩展迁移更新前保留旧快照（P1-03）
+
+- `migrateExtensions` 对每个成功迁移的扩展快照，更新前写入 `continuity_extension_history`
+  （reason=`migrated`）；迁移失败不写历史/不改数据。
+- 测试：`followup-v382` 校验迁移后旧 `data_json`（v1）仍可追溯且失败迁移不写历史；全量 40 入口通过
+  （`docs/evidence/full-suite-v399.txt`）。
+
 ## v3.9.8 — 领域扩展快照更新前保留不可变历史（P1-03）
 
 - `continuity_extension_data` 每次更新（含并发插入后转更新）前，把旧快照整行写入

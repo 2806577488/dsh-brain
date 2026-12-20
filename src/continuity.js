@@ -2367,6 +2367,11 @@ export function createContinuityStore({
         nextStatus = nextUnknown ? 'unknown-domain' : 'valid'
       }
       const wrote = withTx(() => {
+        try {
+          statements.archive.run(at, 'migrated', scope, existing.recordId)
+        } catch (error) {
+          log?.('continuity-extension-history-failed', { message: error?.message ?? String(error) })
+        }
         statements.update.run(
           existing.domainKey,
           version,
