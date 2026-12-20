@@ -9,7 +9,7 @@
  *   2. 默认会话角色 = `self`；单角色行为与 v2.3.4 一致；
  *   3. 角色隔离：A 会话写的轮次/事实/情节/实体，B 角色读不到；A 自己读得到；
  *   4. 切换角色 = 换一个人：同一会话切到新角色后，旧角色数据不可见；
- *   5. 实体（含匿名病例）按角色隔离；焦点不会被别的角色继承；
+ *   5. 实体按角色隔离；指代回退只在本角色、本会话内，焦点不会被别的角色继承；
  *   6. U 层：白名单字段、安全字段强制 pinned/shareable、非共享字段不注入、非法字段被拒；
  *   7. 迁移：旧 schema 9 的 global 事实 → character/self；`profile.user_name` → U 层 name；
  *   8. 命令：`/brain character` 的形状。
@@ -235,13 +235,10 @@ try {
   })
 
   // -------------------------------------------------------------------------
-  // 5. 实体（含匿名病例）按角色隔离；焦点不跨角色
+  // 5. 实体按角色隔离；指代回退不跨角色
   // -------------------------------------------------------------------------
   memory.entityIngest([
     { id: 'turn-A1', at: new Date().toISOString(), user: '客户张三今天反馈进度', assistant: '好', sessionId: 'sess-A' },
-  ])
-  memory.entityIngest([
-    { id: 'turn-A2', at: new Date().toISOString(), user: '这个病人头晕三天', assistant: '好', sessionId: 'sess-A' },
   ])
   check('实体按角色隔离：A 的「张三」在 B 不可见', () => {
     const inA = memory.entityList(20, { sessionId: 'sess-A' }).map((entity) => entity.name)
@@ -250,11 +247,11 @@ try {
     assert.equal(inB.includes('张三'), false, `B 看到了 A 的对象：${inB.join('|')}`)
     assert.equal(memory.entityProfile('张三', { sessionId: 'sess-B' }), null)
   })
-  check('匿名病例按角色隔离，焦点不被别的角色继承', () => {
+  check('指代回退按角色隔离：B 不会接回 A 会话最近的对象', () => {
     const caseA = memory.entityResolveForTurn({ sessionId: 'sess-A', text: '他今天怎么样？' })
-    assert.ok(caseA.profiles.length >= 1, 'A 应该能接回自己的病例')
+    assert.equal(caseA.profiles[0]?.name, '张三', 'A 应该能接回本会话最近的对象')
     const caseB = memory.entityResolveForTurn({ sessionId: 'sess-B', text: '他今天怎么样？' })
-    assert.equal(caseB.profiles.length, 0, 'B 不该继承 A 的病例/焦点')
+    assert.equal(caseB.profiles.length, 0, 'B 不该继承 A 的对象/焦点')
     assert.equal(caseB.viaFocus, false)
   })
 

@@ -1,7 +1,7 @@
-# 未完成项与风险报告
+# 未完成项与风险报告（v3.8.8 收口后）
 
-**版本：** v3.8.6（`ad1babc`）
-**测试基线：** 全量 38 个入口 `TOTAL=38 FAIL=0`
+**版本：** v3.8.8
+**测试基线：** 全量 38 个入口 `TOTAL=38 FAIL=0`（`docs/evidence/full-suite-v388.txt`）
 **依据：** `docs/reports/phase3-phase4-audit-v4.md`、`phase2-audit-v3.md`、`phase4-audit-v3.md`、`v382-change-report.md`
 
 ---
@@ -18,24 +18,36 @@
 - 实体层默认 `domains.medical=false`；reset 去医疗硬编码；Episode 注册表实例级。
 - 扩展迁移器无 registry 时 fail-closed（S8）；旧库去重注释修正（S7）。
 
-## 2. 仍未完成（低风险 / 语义边界）
+## 2. 本轮关闭（v3.8.8）
 
-| ID | 项 | 影响 | 建议 |
-|---|---|---|---|
-| S5 | 公共知识票据只绑定 domain+title，不绑定正文 | 票据有效期内可覆盖同标题正文 | 需要时在票据中加入 content hash |
-| S9 | 同一事项多次授权给同一接收者产生多条 shared_knowledge | 数据冗余，不越权 | 若要收敛，唯一键需包含/替换 grant_id 语义 |
-| S10 | 未知域的附加状态按 fallback 域判定 | 领域生命周期边界语义 | 明确“未知域不接受附加状态”或保留 fallback 规则 |
-| P2-12 | 少量通用测试仍有 patient 示例（如 isolation 匿名病例） | 测试语义而非运行时 | 后续清理为 person/project 语境 |
-| — | 审批密钥生产注入 | 宿主未配置时共享功能不可用（fail-closed） | 部署时必须配置 `approvalKey` 或环境变量/文件 |
+| ID | 原未完成项 | 处置 |
+|---|---|---|
+| S5 | 公共知识票据只绑定 domain+title，不绑定正文 | 票据签名加入正文 SHA-256（`contentHash`）；`issuePublicKnowledgeTicket` 必须带 `content`，换正文不能再复用旧票据。 |
+| S9 | 同一事项多次授权产生多条 shared_knowledge | 唯一键改为（接收者, 来源角色, 资源类型, 资源 id）；重复授权复用同一条快照。多张有效授权按最晚有效期绑定、撤销时回落其它有效授权；已撤销快照只允许撤销后新签发的 grant 重新交付；旧库升级合并重复行并迁移评估/观点引用（含 subject_id）。 |
+| S10 | 未知域的附加状态按 fallback 域判定 | 未知领域只接受核心 5 态；`validateStatus` 对未知域的附加状态返回 `unknown-domain-status`，`updateStatus` 按 `rawDomainKey` 校验。 |
+| P2-12 | 少量通用测试仍有医疗示例 | `entity.test` 改为客户/项目/人物语境；`isolation`、`fixes`、`phase3-1`、`e2e`、`role` 的残留示例/措辞清理；医疗示例保留在显式开域的医疗套件。 |
 
-## 3. 验证与证据
+## 3. 仍存在的非阻塞项
 
-- 全量：`docs/evidence/full-suite-followup.txt`（38 个入口）
+| 项 | 说明 | 建议 |
+|---|---|---|
+| 部署：审批密钥 | 宿主未配置 `approvalKey` / `DSH_BRAIN_APPROVAL_KEY` / `DSH_BRAIN_APPROVAL_KEY_FILE` 时，跨角色授权与公共知识写入 fail-closed（一直 pending / 不可写）。 | 部署时必须配置三者之一；`/brain health` 可看 `approvalKey` 状态。 |
+| 设计占位：access 的 goal/mood | access 打分的 goal、mood 分量目前恒为 0（G 未实现；X/felt 已实现但未接 access 打分），不影响现有召回但这两项权重不生效。 | 后续阶段接数据源时一起接入。 |
+| 设计占位：公共知识检索 | 关键词搜索仍是 `LIKE '%kw%'` 线性扫描，FTS5 / 标题前缀降级未实现；单域 1000 条规模下实测亚毫秒。 | 单域到数万条量级时再改。 |
+
+以上三项不在审计遗留清单内、不阻塞重启/使用。
+
+## 4. 验证与证据
+
+- 全量：`docs/evidence/full-suite-v388.txt`（38 个入口，`TOTAL=38 FAIL=0`）
+- `test/followup-v382.test.mjs` 增补 S5（换正文拒绝）、S9（重复授权去重、撤销回落、旧库合并迁移）、
+  S10（未知域附加状态拒绝）回归
 - 独立复核：`docs/reports/phase3-verify-v3.json`（PASS=53 / FAIL=0）
 - 审查报告：`docs/reports/` 下全部报告
-- 最近 tag：`v3.8.6`
+- 最近 tag：`v3.8.8`
 
-## 4. 结论
+## 5. 结论
 
 Phase 1–4 的主链路、角色隔离、授权审批、事项连续性、医疗解耦已通过当前回归与独立复核。
-剩余项均为低风险语义边界或部署配置要求，不阻塞重启/使用；需要时按上表逐项收口。
+v3.8.6 报告中的 S5、S9、S10、P2-12 已全部关闭；剩余只有部署必须配置的审批密钥，
+以及两项不影响放行的后续设计占位。

@@ -65,7 +65,7 @@ try {
   memory.setCharacter('s2', 'c-B')
   const store = memory.entities()
   // v3.8.2（Phase 2 去医疗化）：通用认知测试用通用实体类型，不借用医疗语义。
-  const patient = store.upsert({ kind: 'person', name: '客户甲', characterId: 'c-A' })
+  const customer = store.upsert({ kind: 'person', name: '客户甲', characterId: 'c-A' })
   const episode = memory.episodeCreate(
     { type: 'conversation', title: '第一次咨询', sourceTurnId: 'ep-3-1' },
     { sessionId: 's1' },
@@ -87,7 +87,7 @@ try {
         content: '用户明确说最近工作压力大',
         type: 'fact',
         sourceType: 'user_said',
-        entityId: patient.id,
+        entityId: customer.id,
         observedAt: '2026-02-01T10:00:00.000Z',
         sourceTurnId: 't-obs-1',
       },
@@ -98,14 +98,14 @@ try {
         content: '用户可能需要更宽松的任务安排',
         type: 'inference',
         sourceType: 'model_inference',
-        entityId: patient.id,
+        entityId: customer.id,
         sourceTurnId: 't-obs-2',
       },
       { sessionId: 's1' },
     )
     assert.equal(fact.sourceType, 'user_said')
     assert.equal(inference.sourceType, 'model_inference')
-    assert.equal(memory.observationList({ sessionId: 's1', entityId: patient.id }).length, 2)
+    assert.equal(memory.observationList({ sessionId: 's1', entityId: customer.id }).length, 2)
     assert.equal(memory.observationList({ sessionId: 's1', type: 'inference' }).length, 1)
   })
 
@@ -137,7 +137,7 @@ try {
     const belief = memory.beliefCreate(
       {
         subjectType: 'entity',
-        subjectId: patient.id,
+        subjectId: customer.id,
         proposition: '客户甲可能是偏头痛',
         confidence: 0.6,
         evidenceRefs: ['obs-1'],
@@ -147,15 +147,15 @@ try {
     assert.equal(belief.status, 'active')
     assert.deepEqual(belief.evidenceRefs, ['obs-1'])
     const again = memory.beliefCreate(
-      { subjectType: 'entity', subjectId: patient.id, proposition: '客户甲可能是偏头痛' },
+      { subjectType: 'entity', subjectId: customer.id, proposition: '客户甲可能是偏头痛' },
       { sessionId: 's1' },
     )
     assert.equal(again.id, belief.id)
-    assert.equal(memory.beliefList({ sessionId: 's1', subjectType: 'entity', subjectId: patient.id }).length, 1)
+    assert.equal(memory.beliefList({ sessionId: 's1', subjectType: 'entity', subjectId: customer.id }).length, 1)
   })
 
   check('观点更新：置信度变化写历史，不静默覆盖', () => {
-    const belief = memory.beliefList({ sessionId: 's1', subjectType: 'entity', subjectId: patient.id })[0]
+    const belief = memory.beliefList({ sessionId: 's1', subjectType: 'entity', subjectId: customer.id })[0]
     const updated = memory.beliefUpdate(
       belief.id,
       { confidence: 0.8, reason: 'new-evidence', evidenceRefs: ['obs-1', 'obs-2'] },
@@ -168,7 +168,7 @@ try {
   })
 
   check('观点挑战：状态 challenged、置信度下降、历史保留', () => {
-    const belief = memory.beliefList({ sessionId: 's1', subjectType: 'entity', subjectId: patient.id })[0]
+    const belief = memory.beliefList({ sessionId: 's1', subjectType: 'entity', subjectId: customer.id })[0]
     const challenged = memory.beliefChallenge(
       belief.id,
       { evidenceRefs: ['counter-1'], reason: 'contradiction', sourceTurnId: 't-counter', sessionId: 's1' },
@@ -179,11 +179,11 @@ try {
   })
 
   check('观点替代：旧观点 superseded，新观点独立存在', () => {
-    const oldBelief = memory.beliefList({ sessionId: 's1', subjectType: 'entity', subjectId: patient.id })[0]
+    const oldBelief = memory.beliefList({ sessionId: 's1', subjectType: 'entity', subjectId: customer.id })[0]
     const newBelief = memory.beliefCreate(
       {
         subjectType: 'entity',
-        subjectId: patient.id,
+        subjectId: customer.id,
         proposition: '客户甲更可能是紧张性头痛',
         confidence: 0.55,
       },
@@ -195,12 +195,12 @@ try {
   })
 
   check('认知上下文：带来源标签，且只含当前角色数据', () => {
-    const context = memory.cognitiveContext({ sessionId: 's1', entityId: patient.id })
+    const context = memory.cognitiveContext({ sessionId: 's1', entityId: customer.id })
     assert.equal(context.characterId, 'c-A')
     assert.ok(context.observations.every((item) => item.sourceTag === 'SELF_OBSERVATION'))
     assert.ok(context.beliefs.every((item) => item.sourceTag === 'SELF_BELIEF'))
     assert.ok(context.profile.summary.includes('用户偏好'))
-    const bContext = memory.cognitiveContext({ sessionId: 's2', entityId: patient.id })
+    const bContext = memory.cognitiveContext({ sessionId: 's2', entityId: customer.id })
     assert.equal(bContext.characterId, 'c-B')
     assert.equal(bContext.profile, null)
     assert.deepEqual(bContext.observations, [])
@@ -208,19 +208,19 @@ try {
 
   check('A/B 隔离：同一实体各自观点，互不覆盖', () => {
     const aBelief = memory.beliefCreate(
-      { subjectType: 'entity', subjectId: patient.id, proposition: 'A 认为客户甲需要复诊', confidence: 0.7 },
+      { subjectType: 'entity', subjectId: customer.id, proposition: 'A 认为客户甲需要回访', confidence: 0.7 },
       { sessionId: 's1' },
     )
     const bBelief = memory.beliefCreate(
-      { subjectType: 'entity', subjectId: patient.id, proposition: 'B 认为客户甲需要观察', confidence: 0.7 },
+      { subjectType: 'entity', subjectId: customer.id, proposition: 'B 认为客户甲需要观察', confidence: 0.7 },
       { sessionId: 's2' },
     )
     assert.notEqual(aBelief.id, bBelief.id)
     memory.beliefUpdate(aBelief.id, { confidence: 0.9 }, { sessionId: 's1' })
-    const bAfter = memory.beliefList({ sessionId: 's2', subjectType: 'entity', subjectId: patient.id })
+    const bAfter = memory.beliefList({ sessionId: 's2', subjectType: 'entity', subjectId: customer.id })
     assert.equal(bAfter.length, 1)
     assert.equal(bAfter[0].confidence, 0.7, 'A 的更新影响了 B')
-    assert.equal(memory.beliefList({ sessionId: 's1', subjectType: 'entity', subjectId: patient.id }).length >= 2, true)
+    assert.equal(memory.beliefList({ sessionId: 's1', subjectType: 'entity', subjectId: customer.id }).length >= 2, true)
   })
 
   check('未绑定会话：认知读写全部拒绝', () => {

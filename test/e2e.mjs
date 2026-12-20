@@ -5,9 +5,9 @@
  *
  * 覆盖「整理 → 角色 bootstrap → 实体抽取 → 注入」的全链路，不依赖 DSH、不联网：
  *   1. 两轮医患对话 → turn/end 触发后台整理；
- *   2. 整理里顺带 bootstrap 角色（模型写「我是谁」）与结构化抽取患者字段；
+ *   2. 整理里顺带 bootstrap 角色（模型写「我是谁」）与结构化抽取客户字段；
  *   3. 再算一次注入文本，检查 【我是谁】【当前对象】【相关对象】 都在；
- *   4. 检查表意识槽位：「他今天怎么样」能接回上一个患者。
+ *   4. 检查表意识槽位：「他今天怎么样」能接回上一个客户。
  */
 import fs from 'node:fs'
 import os from 'node:os'
@@ -50,8 +50,8 @@ const fakeLlm = {
                 {
                   name: '张三',
                   facts: [
-                    { kind: '主诉', text: '咳嗽三天，夜间加重' },
-                    { kind: '处方', text: '止嗽散加减' },
+                    { kind: '要点', text: '下周三前给出方案' },
+                    { kind: '约定', text: '周五一起对齐进度' },
                   ],
                 },
               ],
@@ -196,8 +196,8 @@ contextPlugin.apply(ctx, {
 const memory = ctx.get('brainMemory')
 const context = ctx.get('brainContext')
 
-emitTurn(ctx, { seq: 1000, user: '客户张三，反馈三天前的问题，夜间加重', assistant: '先梳理需求，别急着下结论' })
-emitTurn(ctx, { seq: 1002, user: '张三复诊，咳嗽好转，痰少了', assistant: '原方去桔梗，加陈皮' })
+emitTurn(ctx, { seq: 1000, user: '客户张三，反馈三天前提交的问题，希望优先处理', assistant: '先梳理需求，别急着下结论' })
+emitTurn(ctx, { seq: 1002, user: '张三回访，问题已经复现，影响范围缩小', assistant: '先按上次方案调整，再观察' })
 emitTurnEnd(ctx, { seq: 1004, turn: 2 })
 await wait(500)
 
@@ -216,7 +216,7 @@ const zhang = memory.entityProfile('张三', { factLimit: 8, turnLimit: 3 })
 check('识别出客户张三', Boolean(zhang), zhang?.name)
 check('张三关联了 2 轮对话', zhang?.turnCount >= 2, zhang?.turnCount)
 const kinds = (zhang?.facts ?? []).map((item) => item.kind)
-check('结构化抽取写入主诉/处方', kinds.includes('主诉') && kinds.includes('处方'), kinds)
+check('结构化抽取写入要点/约定', kinds.includes('要点') && kinds.includes('约定'), kinds)
 check('识别出客户李四', Boolean(memory.entityProfile('李四')))
 
 // ---- 3. 激活扩散 -----------------------------------------------------------
@@ -239,7 +239,7 @@ const joined = ctx.sections.map((section) => {
 }).join('\n\n')
 check('注入里有【我是谁】', joined.includes('【我是谁】'), joined.slice(0, 120))
 check('注入里有【当前对象 · 张三】', joined.includes('【当前对象 · 张三'), '')
-check('注入里有结构化字段（主诉）', joined.includes('主诉') || joined.includes('咳嗽三天'), '')
+check('注入里有结构化字段（要点）', joined.includes('要点') || joined.includes('下周三前给出方案'), '')
 check('注入段排序：角色在上下文之前', (() => {
   const roleSection = ctx.sections.find((section) => section.name === 'dsh-brain:self')
   const contextSection = ctx.sections.find((section) => section.name === 'dsh-brain:context')

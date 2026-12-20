@@ -7,7 +7,7 @@
  * 本模块不做业务资源读取（由 memory 层筛选内容），只负责授权/共享记录与生命周期。
  */
 import { shortId } from './store.js'
-import { createHmac, timingSafeEqual } from 'node:crypto'
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 
 export const GRANT_SCOPES = Object.freeze([
@@ -122,14 +122,16 @@ export function issueApprovalTicket({ grantId, approverKind, approver, ttlMs = T
  *
  * 公共知识对所有角色可见，写入等于「向所有角色的上下文注入内容」。因此写入同样
  * 要求宿主签发的短期票据（与授权审批共用同一密钥），模型只能提出请求、不能自签。
+ * v3.8.8（S5）：票据同时绑定正文摘要（SHA-256）——有效期内换正文不能再复用同一张票据。
  *
  * @param {{domainKey?: string, title?: string, approverKind?: string, approver?: string,
- *          ttlMs?: number, key?: string}} [input]
+ *          content?: string, ttlMs?: number, key?: string}} [input]
  * @returns {object|null} 票据；未配置密钥或参数非法返回 null。
  */
 export function issuePublicKnowledgeTicket({
   domainKey,
   title,
+  content,
   approverKind,
   approver,
   ttlMs = TICKET_TTL_MS,
@@ -140,35 +142,48 @@ export function issuePublicKnowledgeTicket({
   if (!GRANT_APPROVER_KINDS.includes(approverKind)) return null
   const domain = String(domainKey ?? '').trim()
   const name = String(title ?? '').trim()
+  const text = String(content ?? '').trim()
   const actor = String(approver ?? '').trim()
-  if (domain.length === 0 || name.length === 0) return null
+  if (domain.length === 0 || name.length === 0 || text.length === 0) return null
   if (approverKind !== 'system' && actor.length === 0) return null
   const subject = approverKind === 'system' ? actor || 'system' : actor
   const expiresAt = Date.now() + Math.max(1000, Math.min(Number(ttlMs) || TICKET_TTL_MS, TICKET_TTL_MS))
+  const contentHash = publicKnowledgeContentHash(text)
   return {
     domainKey: domain,
     title: name,
+    contentHash,
     approverKind,
     approver: subject,
     expiresAt,
     signature: createHmac('sha256', secret)
-      .update(`public_knowledge|${domain}|${name}|${approverKind}|${subject}|${expiresAt}`)
+      .update(`public_knowledge|${domain}|${name}|${contentHash}|${approverKind}|${subject}|${expiresAt}`)
       .digest('hex'),
   }
 }
 
-/** v3.8.1（R-P1）：校验公共知识写入票据（域 + 标题 + 主体 + 有效期 + HMAC）。 */
-export function verifyPublicKnowledgeTicket(ticket, { domainKey, title } = {}) {
+/**
+ * 公共知识正文摘要（SHA-256，hex）：与 store 的 trim 归一化保持一致。
+ * 票据签发与校验共用，避免两侧对「同一正文」的理解不同。
+ */
+export function publicKnowledgeContentHash(content) {
+  return createHash('sha256').update(String(content ?? '').trim(), 'utf8').digest('hex')
+}
+
+/** v3.8.1（R-P1）/ v3.8.8（S5）：校验公共知识写入票据（域 + 标题 + 正文摘要 + 主体 + 有效期 + HMAC）。 */
+export function verifyPublicKnowledgeTicket(ticket, { domainKey, title, content } = {}) {
   if (ticket === null || typeof ticket !== 'object') return false
   const secret = approvalSecret()
   if (secret.length === 0) return false
   const domain = String(ticket.domainKey ?? '').trim()
   const name = String(ticket.title ?? '').trim()
   if (domain !== String(domainKey ?? '').trim() || name !== String(title ?? '').trim()) return false
+  const contentHash = publicKnowledgeContentHash(content)
+  if (typeof ticket.contentHash !== 'string' || ticket.contentHash !== contentHash) return false
   if (!GRANT_APPROVER_KINDS.includes(ticket.approverKind)) return false
   if (!Number.isFinite(Number(ticket.expiresAt)) || Number(ticket.expiresAt) <= Date.now()) return false
   const expected = createHmac('sha256', secret)
-    .update(`public_knowledge|${domain}|${name}|${ticket.approverKind}|${String(ticket.approver ?? '')}|${Number(ticket.expiresAt)}`)
+    .update(`public_knowledge|${domain}|${name}|${contentHash}|${ticket.approverKind}|${String(ticket.approver ?? '')}|${Number(ticket.expiresAt)}`)
     .digest('hex')
   const actual = String(ticket.signature ?? '')
   if (actual.length !== expected.length) return false
@@ -264,9 +279,23 @@ export function createSharingStore({ db, log, now = () => new Date().toISOString
   )
 
   const selectShared = db.prepare('SELECT * FROM shared_knowledge WHERE shared_knowledge_id = ?')
-  const findSharedByResource = db.prepare(
+  // v3.8.8（S9）：共享快照按「接收者 + 资源」唯一；grant 只记录当前授权凭据。
+  const findSharedByMatter = db.prepare(
     `SELECT * FROM shared_knowledge
-      WHERE grant_id = ? AND source_resource_type = ? AND source_resource_id = ? LIMIT 1`,
+      WHERE recipient_character_id = ? AND source_character_id = ? AND source_resource_type = ? AND source_resource_id = ? LIMIT 1`,
+  )
+  const selectGrantRowid = db.prepare('SELECT rowid AS row_id FROM memory_access_grants WHERE grant_id = ?')
+  const selectMaxCoveringGrantRowid = db.prepare(
+    `SELECT COALESCE(MAX(rowid), 0) AS max_rowid FROM memory_access_grants
+      WHERE owner_character_id = ? AND recipient_character_id = ?
+        AND resource_type = ? AND resource_id = ?`,
+  )
+  const selectCoveringGrants = db.prepare(
+    `SELECT * FROM memory_access_grants
+      WHERE owner_character_id = ? AND recipient_character_id = ?
+        AND resource_type = ? AND resource_id = ?
+        AND status = 'active' AND permission <> 'reference'
+      ORDER BY created_at DESC, rowid DESC`,
   )
   const insertShared = db.prepare(
     `INSERT INTO shared_knowledge(
@@ -276,10 +305,19 @@ export function createSharingStore({ db, log, now = () => new Date().toISOString
      VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, NULL, ?)`,
   )
   const updateSharedStatus = db.prepare(
-    'UPDATE shared_knowledge SET status = ?, revoked_at = COALESCE(?, revoked_at) WHERE shared_knowledge_id = ?',
+    'UPDATE shared_knowledge SET status = ?, revoked_at = COALESCE(?, revoked_at), provenance = COALESCE(?, provenance) WHERE shared_knowledge_id = ?',
   )
-  const revokeSharedByGrant = db.prepare(
-    "UPDATE shared_knowledge SET status = 'revoked', revoked_at = ? WHERE grant_id = ? AND status = 'active'",
+  const updateSharedDelivery = db.prepare(
+    `UPDATE shared_knowledge
+        SET source_character_id = ?, grant_id = ?, content = ?, provenance = ?, received_at = ?,
+            status = 'active', confidence = ?, revoked_at = NULL, expires_at = ?
+      WHERE shared_knowledge_id = ?`,
+  )
+  const selectActiveSharedByGrant = db.prepare(
+    "SELECT * FROM shared_knowledge WHERE grant_id = ? AND status = 'active'",
+  )
+  const rebindShared = db.prepare(
+    'UPDATE shared_knowledge SET grant_id = ?, expires_at = ?, provenance = ? WHERE shared_knowledge_id = ?',
   )
   const selectSharedForRecipient = db.prepare(
     `SELECT * FROM shared_knowledge WHERE recipient_character_id = ? AND (? = 'all' OR status = ?)
@@ -350,6 +388,29 @@ export function createSharingStore({ db, log, now = () => new Date().toISOString
 
   function getGrant(grantId) {
     return rowToGrant(selectGrant.get(String(grantId ?? '')))
+  }
+
+  /**
+   * v3.8.8（S9）：同一资源可能同时存在多张 active grant。共享快照只能绑定一张凭据，
+   * 这里选「有效期最晚（无过期时间优先）、同到期时间选最新创建」的那张：
+   * 绑定最长有效期可避免短授权覆盖长授权；撤销当前绑定 grant 时还能回落到另一张。
+   */
+  function bestCoveringGrant(ownerCharacterId, recipientCharacterId, resourceType, resourceId) {
+    if (resourceId === null || resourceId === undefined) return null
+    let best = null
+    let bestExpiry = Number.NEGATIVE_INFINITY
+    for (const row of selectCoveringGrants.all(ownerCharacterId, recipientCharacterId, resourceType, resourceId)) {
+      let expiry = Number.POSITIVE_INFINITY
+      if (row.expires_at !== null && row.expires_at !== '') {
+        expiry = Date.parse(row.expires_at)
+        if (!Number.isFinite(expiry) || expiry <= Date.now()) continue
+      }
+      if (best === null || expiry > bestExpiry) {
+        best = row
+        bestExpiry = expiry
+      }
+    }
+    return best
   }
 
   function listForCharacter(characterId, { limit = 50 } = {}) {
@@ -562,10 +623,57 @@ export function createSharingStore({ db, log, now = () => new Date().toISOString
     if (String(actorCharacterId ?? '') !== grant.ownerCharacterId) return null
     if (grant.status === 'revoked') return grant
     const at = now()
+    const rebound = []
     db.exec('BEGIN IMMEDIATE')
     try {
       updateGrantStatus.run('revoked', at, grant.id)
-      revokeSharedByGrant.run(at, grant.id)
+      for (const row of selectActiveSharedByGrant.all(grant.id)) {
+        const storedProvenance = parseJson(row.provenance, {})
+        // v3.8.8（S9）：同一资源还有其它有效授权时，共享快照只是换绑凭据，不撤销；
+        // 没有任何有效授权时才撤销（保持「撤销即拒绝」的 fail-closed 语义）。
+        const fallback =
+          row.source_resource_id === null
+            ? null
+            : bestCoveringGrant(
+                row.source_character_id,
+                row.recipient_character_id,
+                row.source_resource_type,
+                row.source_resource_id,
+              )
+        if (fallback !== null) {
+          const provenance = {
+            ...storedProvenance,
+            scope: fallback.scope,
+            permission: fallback.permission,
+          }
+          rebindShared.run(
+            fallback.grant_id,
+            fallback.expires_at ?? null,
+            JSON.stringify(provenance),
+            row.shared_knowledge_id,
+          )
+          rebound.push({ id: row.shared_knowledge_id, grantId: fallback.grant_id })
+          continue
+        }
+        // v3.8.8（S9 复核）：记录「撤销时已存在的最大 grant rowid」作为重新交付的界线。
+        // 只有此后新签发的 grant 才能让已撤销的共享知识重新生效，旧 grant 不能把它推回来。
+        const cutoff =
+          row.source_resource_id === null
+            ? null
+            : Number(
+                selectMaxCoveringGrantRowid.get(
+                  row.source_character_id,
+                  row.recipient_character_id,
+                  row.source_resource_type,
+                  row.source_resource_id,
+                ).max_rowid,
+              ) || 0
+        const provenance =
+          cutoff === null
+            ? null
+            : JSON.stringify({ ...storedProvenance, revokedGrantCutoff: cutoff })
+        updateSharedStatus.run('revoked', at, provenance, row.shared_knowledge_id)
+      }
       db.exec('COMMIT')
     } catch (error) {
       try {
@@ -577,6 +685,7 @@ export function createSharingStore({ db, log, now = () => new Date().toISOString
       return null
     }
     log?.('access-grant-revoked', { id: grant.id, reason: reason ?? null })
+    for (const item of rebound) log?.('shared-knowledge-rebound', item)
     return getGrant(grant.id)
   }
 
@@ -612,7 +721,9 @@ export function createSharingStore({ db, log, now = () => new Date().toISOString
 
   /**
    * 交付共享知识：授权必须 active、接收者本人、资源范围匹配；
-   * 同一 grant + 资源只交付一次（幂等），复制内容而不是引用源记录。
+   * 同一接收者 + 同一资源只有一个共享快照（幂等），复制内容而不是引用源记录。
+   * v3.8.8（S9）：重复授权不新增行——新授权重新交付时更新同一条快照并把凭据绑定
+   * 到有效期最晚的覆盖 grant；同一 grant 重复交付仍原样返回 active 行。
    */
   function createSharedKnowledge({
     grantId,
@@ -633,12 +744,78 @@ export function createSharingStore({ db, log, now = () => new Date().toISOString
     if (grant.permission === 'reference') return null
     const text = String(content ?? '').trim()
     if (text.length === 0) return null
+    const storedText = text.slice(0, 2000)
+    const storedConfidence = clamp01(confidence, 0.5)
+    const deliveringRowid = Number(selectGrantRowid.get(grant.id)?.row_id)
+    const provenanceOf = (boundGrant) =>
+      JSON.stringify({
+        ...provenance,
+        sourceCharacterId: boundGrant.ownerCharacterId,
+        sourceResourceType: boundGrant.resourceType,
+        sourceResourceId: boundGrant.resourceId,
+        scope: boundGrant.scope,
+        permission: boundGrant.permission,
+      })
+    let bound = grant
     if (grant.resourceId !== null) {
-      const existing = rowToShared(
-        findSharedByResource.get(grant.id, grant.resourceType, grant.resourceId),
-      )
-      // v3.3.2（审查 L3）：已撤销的共享知识不能当作“交付成功”返回。
-      if (existing) return existing.status === 'active' ? existing : null
+      const recipient = String(recipientCharacterId)
+      const covering = bestCoveringGrant(grant.ownerCharacterId, recipient, grant.resourceType, grant.resourceId)
+      if (covering !== null) bound = rowToGrant(covering) ?? grant
+      const existingRow = findSharedByMatter.get(recipient, grant.ownerCharacterId, grant.resourceType, grant.resourceId)
+      if (existingRow) {
+        const existing = rowToShared(existingRow)
+        // v3.3.2（审查 L3）：同一 grant 下已撤销/过期的共享知识不能当作“交付成功”返回。
+        // 接收者主动撤销后，旧 grant 不能再把它推回来；新 grant（上方 grant !== existingRow.grant_id）
+        // 是新的授权，可重新交付并复用同一条快照。
+        if (existingRow.grant_id === grant.id) {
+          if (!existing || existing.status !== 'active') return null
+          // 同 grant 重复交付仍是幂等；若另一张有效 grant 的到期时间更晚，顺手换绑到它。
+          if (bound.id === grant.id) return existing
+        } else if (existing && existing.status === 'revoked') {
+          // v3.8.8（S9 复核）：被撤销的共享快照只能由「撤销之后新签发」的 grant 重新交付，
+          // 仍然有效的旧 grant 不能把它推回 active。撤销时记录 grant rowid 界线；
+          // 无该字段的旧库行退回 createdAt/revokedAt 时间比较（宁可 fail-closed）。
+          const cutoff = Number(existing.provenance?.revokedGrantCutoff)
+          const revokedMs = Date.parse(existing.revokedAt ?? '')
+          const createdMs = Date.parse(grant.createdAt ?? '')
+          const allowed = Number.isFinite(cutoff)
+            ? deliveringRowid > cutoff
+            : Number.isFinite(revokedMs) && Number.isFinite(createdMs) && createdMs > revokedMs
+          if (!allowed) {
+            log?.('shared-knowledge-redeliver-rejected', {
+              id: existing.id,
+              recipient,
+              grantId: grant.id,
+              reason: 'revoked-before-grant',
+            })
+            return null
+          }
+        }
+        try {
+          updateSharedDelivery.run(
+            grant.ownerCharacterId,
+            bound.id,
+            storedText,
+            provenanceOf(bound),
+            now(),
+            storedConfidence,
+            bound.expiresAt ?? null,
+            existing.id,
+          )
+        } catch (error) {
+          log?.('shared-knowledge-redeliver-failed', { message: error?.message ?? String(error) })
+          return null
+        }
+        const updated = rowToShared(selectShared.get(existing.id))
+        log?.('shared-knowledge-redelivered', {
+          id: existing.id,
+          grantId: bound.id,
+          recipient,
+          source: grant.ownerCharacterId,
+          resourceType: grant.resourceType,
+        })
+        return updated && updated.status === 'active' ? updated : null
+      }
     }
     const id = shortId('shared')
     try {
@@ -648,25 +825,25 @@ export function createSharingStore({ db, log, now = () => new Date().toISOString
         grant.ownerCharacterId,
         grant.resourceType,
         grant.resourceId,
-        grant.id,
-        text.slice(0, 2000),
-        JSON.stringify({
-          ...provenance,
-          sourceCharacterId: grant.ownerCharacterId,
-          sourceResourceType: grant.resourceType,
-          sourceResourceId: grant.resourceId,
-          scope: grant.scope,
-          permission: grant.permission,
-        }),
+        bound.id,
+        storedText,
+        provenanceOf(bound),
         now(),
-        clamp01(confidence, 0.5),
-        grant.expiresAt,
+        storedConfidence,
+        bound.expiresAt ?? null,
       )
     } catch (error) {
-      // v3.8.1（R-S1）：并发下唯一索引会拒绝第二条同 grant 同资源的交付，
+      // v3.8.8（S9）：并发下唯一索引（接收者 + 资源）会拒绝第二条交付，
       // 读回既有行保持幂等语义（不是失败，只是另一个进程先写成了）。
       if (grant.resourceId !== null) {
-        const raced = rowToShared(findSharedByResource.get(grant.id, grant.resourceType, grant.resourceId))
+        const raced = rowToShared(
+          findSharedByMatter.get(
+            String(recipientCharacterId),
+            grant.ownerCharacterId,
+            grant.resourceType,
+            grant.resourceId,
+          ),
+        )
         if (raced) return raced.status === 'active' ? raced : null
       }
       log?.('shared-knowledge-create-failed', { message: error?.message ?? String(error) })
@@ -674,7 +851,7 @@ export function createSharingStore({ db, log, now = () => new Date().toISOString
     }
     log?.('shared-knowledge-created', {
       id,
-      grantId: grant.id,
+      grantId: bound.id,
       recipient: recipientCharacterId,
       source: grant.ownerCharacterId,
       resourceType: grant.resourceType,
@@ -777,11 +954,28 @@ export function createSharingStore({ db, log, now = () => new Date().toISOString
 
   /** 接收角色可以主动撤销已接收的共享知识（源记录不受影响）。 */
   function revokeSharedKnowledge(sharedKnowledgeId, { actorCharacterId, reason } = {}) {
-    const shared = getSharedKnowledge(sharedKnowledgeId)
+    const raw = selectShared.get(String(sharedKnowledgeId ?? ''))
+    const shared = rowToShared(raw)
     if (!shared) return null
     if (String(actorCharacterId ?? '') !== shared.recipientCharacterId) return null
     if (shared.status === 'revoked') return shared
-    updateSharedStatus.run('revoked', now(), shared.id)
+    // 记录撤销时的 grant rowid 界线：只有之后新签发的 grant 才能让该快照重新生效。
+    const provenance =
+      raw.source_resource_id === null
+        ? null
+        : JSON.stringify({
+            ...parseJson(raw.provenance, {}),
+            revokedGrantCutoff:
+              Number(
+                selectMaxCoveringGrantRowid.get(
+                  raw.source_character_id,
+                  raw.recipient_character_id,
+                  raw.source_resource_type,
+                  raw.source_resource_id,
+                ).max_rowid,
+              ) || 0,
+          })
+    updateSharedStatus.run('revoked', now(), provenance, shared.id)
     log?.('shared-knowledge-revoked', { id: shared.id, reason: reason ?? null })
     return getSharedKnowledge(shared.id)
   }

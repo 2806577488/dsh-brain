@@ -1,5 +1,18 @@
 # 变更记录
 
+## v3.8.8 — 残余语义边界收口（S5/S9/S10、P2-12）
+
+- S5：公共知识写入票据绑定正文 SHA-256；`issuePublicKnowledgeTicket` 必须带 `content`，
+  同标题换正文不能复用旧票据。
+- S9：`shared_knowledge` 唯一键改为（接收者, 来源角色, 资源类型, 资源 id）；同一事项重复授权复用同一条
+  快照，多张有效授权按最晚有效期绑定、撤销时回落到其它有效授权；旧库升级时合并重复行并迁移
+  评估/观点引用（保留仍有效、最新的快照）。
+- S10：未知领域只接受核心生命周期状态；fallback 域（`general_event`）的附加状态不再借用
+  （`validateStatus` 返回 `unknown-domain-status`，`updateStatus` 按 `rawDomainKey` 校验）。
+- P2-12：通用测试清理医疗示例（`entity` / `isolation` / `fixes` / `phase3-1` / `e2e` / `role`），
+  `entity.test` 改用客户 / 项目 / 人物语境；医疗示例留在显式开域的医疗套件。
+- 全量 38 个入口通过（`docs/evidence/full-suite-v388.txt`）。
+
 ## v3.8.7 — 审查/未完成报告归档
 
 - 新增 `docs/REMAINING-WORK.md`（未完成项、低风险语义边界、部署要求）。

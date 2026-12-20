@@ -715,27 +715,137 @@ function applySql(db, statements) {
 }
 
 /**
- * v3.8.1（R-S1）：`shared_knowledge` 的 (grant_id, 资源类型, 资源 id) 唯一约束。
+ * v3.8.8（S9）：`shared_knowledge` 的 (接收者, 来源角色, 资源类型, 资源 id) 唯一约束。
  *
- * 同进程靠「先查后插」保证幂等，但两个进程并发交付同一 grant 会各插一条。
- * 加约束前先按同样键去重（按 MIN(rowid) 保留一行），否则旧库建索引会失败；
+ * 同一事项多次授权给同一接收者只保留一条共享快照（grant 只是当前凭据，不再进唯一键）。
+ * 旧库先按旧键 (grant_id, 类型, 资源 id) 和新键 (接收者, 来源角色, 类型, 资源 id) 合并重复行：
+ * 优先保留仍有效的行，其次 active、最近 received_at、最大 rowid；被合并行的评估与
+ * 观点引用（evidence_refs / shared_knowledge_id / subject_id）迁移到保留行，再删除重复行。
  * 去重与建索引都失败时只记日志，不阻塞打开（读取侧仍按 active 过滤）。
  *
  * @param {import('node:sqlite').DatabaseSync} db 核心连接。
  * @param {(event: string, data?: object) => void} [log] 日志回调。
  */
 function ensureSharedKnowledgeUnique(db, log) {
+  const nowMs = Date.now()
+  const isActiveNow = (row) => {
+    if (row.status !== 'active') return false
+    if (row.expires_at === null || row.expires_at === '') return true
+    const time = Date.parse(row.expires_at)
+    return Number.isFinite(time) ? time > nowMs : true
+  }
+  const sortKey = (row) => {
+    const received = Date.parse(row.received_at ?? '')
+    return [
+      isActiveNow(row) ? 1 : 0,
+      row.status === 'active' ? 1 : 0,
+      Number.isFinite(received) ? received : 0,
+      Number(row.row_id) || 0,
+    ]
+  }
+  const replaceRef = (serialized, fromId, toId) => {
+    try {
+      const refs = JSON.parse(serialized)
+      if (!Array.isArray(refs) || !refs.includes(fromId)) return serialized
+      return JSON.stringify([...new Set(refs.map((ref) => (ref === fromId ? toId : ref)))])
+    } catch {
+      return serialized
+    }
+  }
   try {
-    db.exec(`DELETE FROM shared_knowledge
-              WHERE source_resource_id IS NOT NULL
-                AND shared_knowledge_id NOT IN (
-                  SELECT MIN(shared_knowledge_id) FROM shared_knowledge
-                   WHERE source_resource_id IS NOT NULL
-                   GROUP BY grant_id, source_resource_type, source_resource_id
-                )`)
+    const duplicates = db
+      .prepare(
+        `SELECT recipient_character_id, source_character_id, source_resource_type, source_resource_id
+           FROM shared_knowledge
+          WHERE source_resource_id IS NOT NULL
+          GROUP BY recipient_character_id, source_character_id, source_resource_type, source_resource_id
+         HAVING COUNT(*) > 1`,
+      )
+      .all()
+    if (duplicates.length > 0) {
+      const selectRows = db.prepare(
+        `SELECT rowid AS row_id, * FROM shared_knowledge
+          WHERE recipient_character_id = ? AND source_character_id = ? AND source_resource_type = ? AND source_resource_id = ?`,
+      )
+      const selectAssessment = db.prepare(
+        'SELECT * FROM shared_knowledge_assessments WHERE recipient_character_id = ? AND shared_knowledge_id = ?',
+      )
+      const moveAssessment = db.prepare(
+        'UPDATE shared_knowledge_assessments SET shared_knowledge_id = ? WHERE assessment_id = ?',
+      )
+      const deleteAssessment = db.prepare('DELETE FROM shared_knowledge_assessments WHERE assessment_id = ?')
+      const selectBeliefs = db.prepare(
+        'SELECT id, shared_knowledge_id, subject_type, subject_id, evidence_refs FROM beliefs WHERE shared_knowledge_id = ? OR subject_id = ? OR evidence_refs LIKE ?',
+      )
+      const updateBelief = db.prepare(
+        'UPDATE beliefs SET shared_knowledge_id = ?, subject_id = ?, evidence_refs = ? WHERE id = ?',
+      )
+      const selectBeliefChanges = db.prepare('SELECT id, evidence_refs FROM belief_changes WHERE evidence_refs LIKE ?')
+      const updateBeliefChange = db.prepare('UPDATE belief_changes SET evidence_refs = ? WHERE id = ?')
+      const deleteShared = db.prepare('DELETE FROM shared_knowledge WHERE shared_knowledge_id = ?')
+      db.exec('BEGIN IMMEDIATE')
+      try {
+        for (const group of duplicates) {
+          const rows = selectRows
+            .all(
+              group.recipient_character_id,
+              group.source_character_id,
+              group.source_resource_type,
+              group.source_resource_id,
+            )
+            .sort((left, right) => {
+              const a = sortKey(left)
+              const b = sortKey(right)
+              for (let index = 0; index < a.length; index += 1) {
+                if (a[index] !== b[index]) return b[index] - a[index]
+              }
+              return 0
+            })
+          const keeper = rows[0]
+          for (const loser of rows.slice(1)) {
+            const keeperId = keeper.shared_knowledge_id
+            const loserId = loser.shared_knowledge_id
+            const keeperAssessment = selectAssessment.get(group.recipient_character_id, keeperId)
+            const loserAssessment = selectAssessment.get(group.recipient_character_id, loserId)
+            if (loserAssessment) {
+              if (keeperAssessment === undefined) {
+                moveAssessment.run(keeperId, loserAssessment.assessment_id)
+              } else if (String(loserAssessment.updated_at ?? '') > String(keeperAssessment.updated_at ?? '')) {
+                deleteAssessment.run(keeperAssessment.assessment_id)
+                moveAssessment.run(keeperId, loserAssessment.assessment_id)
+              } else {
+                deleteAssessment.run(loserAssessment.assessment_id)
+              }
+            }
+            for (const belief of selectBeliefs.all(loserId, loserId, `%${loserId}%`)) {
+              updateBelief.run(
+                belief.shared_knowledge_id === loserId ? keeperId : belief.shared_knowledge_id,
+                belief.subject_type === 'shared_knowledge' && belief.subject_id === loserId ? keeperId : belief.subject_id,
+                replaceRef(belief.evidence_refs, loserId, keeperId),
+                belief.id,
+              )
+            }
+            for (const change of selectBeliefChanges.all(`%${loserId}%`)) {
+              updateBeliefChange.run(replaceRef(change.evidence_refs, loserId, keeperId), change.id)
+            }
+            deleteShared.run(loserId)
+          }
+        }
+        db.exec('COMMIT')
+        log?.('shared-knowledge-duplicates-merged', { groups: duplicates.length })
+      } catch (error) {
+        try {
+          db.exec('ROLLBACK')
+        } catch {
+          /* 回滚失败保留原错误 */
+        }
+        throw error
+      }
+    }
+    db.exec('DROP INDEX IF EXISTS idx_shared_knowledge_grant_resource')
     // 部分索引：`source_resource_id` 为 NULL 的 curated 交付不参与唯一性（SQLite 语义）。
     db.exec(
-      'CREATE UNIQUE INDEX IF NOT EXISTS idx_shared_knowledge_grant_resource ON shared_knowledge(grant_id, source_resource_type, source_resource_id) WHERE source_resource_id IS NOT NULL',
+      'CREATE UNIQUE INDEX IF NOT EXISTS idx_shared_knowledge_recipient_resource ON shared_knowledge(recipient_character_id, source_character_id, source_resource_type, source_resource_id) WHERE source_resource_id IS NOT NULL',
     )
   } catch (error) {
     log?.('shared-knowledge-unique-failed', { message: error?.message ?? String(error) })

@@ -181,6 +181,7 @@ try {
         approval: issuePublicKnowledgeTicket({
           domainKey: 'general',
           title: '公共知识',
+          content: '公开内容',
           approverKind: 'user',
           approver: 'user:test',
         }),
@@ -234,6 +235,7 @@ try {
         approval: issuePublicKnowledgeTicket({
           domainKey: 'general',
           title: '公开规则',
+          content: '公共知识内容',
           approverKind: 'user',
           approver: 'user:test',
         }),

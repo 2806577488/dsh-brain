@@ -110,7 +110,7 @@ try {
 
   // ── 2. 角色存在性（R-R1） ───────────────────────────────────────────────
   check('setCharacter：不存在角色被拒绝，存在角色可绑定', () => {
-    seedCharacters(memory, ['self', 'c-A', 'c-B'])
+    seedCharacters(memory, ['self', 'c-A', 'c-B', 'c-C'])
     assert.equal(memory.setCharacter('s-ghost', 'c-ghost'), null)
     assert.equal(memory.characterOf('s-ghost'), 'self', '被拒后不应留下绑定')
     const bound = memory.setCharacter('s-A', 'c-A')
@@ -173,12 +173,126 @@ try {
   })
 
   // ── 5. shared_knowledge 唯一约束（R-S1） ────────────────────────────────
-  check('shared_knowledge：存在 (grant, resource) 部分唯一索引', () => {
+  check('shared_knowledge：存在 (recipient, resource) 部分唯一索引，旧索引已移除', () => {
     const row = handle
-      .prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_shared_knowledge_grant_resource'")
+      .prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_shared_knowledge_recipient_resource'")
       .get()
     assert.ok(row !== undefined, '缺少唯一索引')
     assert.ok(String(row.sql).includes('UNIQUE'), row.sql)
+    const old = handle
+      .prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_shared_knowledge_grant_resource'")
+      .get()
+    assert.equal(old, undefined, '旧 (grant, resource) 唯一索引未移除')
+  })
+
+  function makeGrantForFact(fact) {
+    const created = memory.accessGrantCreate(
+      { recipientCharacterId: 'c-B', resourceType: 'memory_fact', resourceId: fact.id, scope: 'single_resource' },
+      { sessionId: 's-A' },
+    )
+    assert.ok(created !== null, '授权创建失败')
+    const ticket = issueApprovalTicket({ grantId: created.id, approverKind: 'user', approver: 'user:followup' })
+    const approved = memory.accessGrantApprove(created.id, { sessionId: 's-A', ticket })
+    assert.equal(approved?.status, 'active')
+    return approved
+  }
+
+  check('shared_knowledge：同一事项重复授权只保留一条快照', () => {
+    const fact = memory.upsertFact({ side: 'user', text: '同一事项可反复授权', kind: 'other', sessionId: 's-A' }).fact
+    const countRows = () =>
+      Number(
+        handle
+          .prepare(
+            'SELECT COUNT(*) AS c FROM shared_knowledge WHERE recipient_character_id = ? AND source_resource_type = ? AND source_resource_id = ?',
+          )
+          .get('c-B', 'memory_fact', fact.id).c,
+      )
+    const g1 = makeGrantForFact(fact)
+    const first = memory.sharedKnowledgeDeliver(g1.id, { sessionId: 's-B' })
+    assert.ok(first !== null)
+    const g2 = makeGrantForFact(fact)
+    const second = memory.sharedKnowledgeDeliver(g2.id, { sessionId: 's-B' })
+    assert.ok(second !== null)
+    assert.equal(second.id, first.id, '重复授权应复用同一条共享快照')
+    assert.equal(countRows(), 1, '重复授权产生了多条 shared_knowledge')
+    // 撤销旧授权：当前快照仍由新授权支撑。
+    memory.accessGrantRevoke(g1.id, { sessionId: 's-A' })
+    assert.ok(memory.sharedKnowledgeGet(second.id, { sessionId: 's-B' }) !== null)
+    // 撤销最后一张有效授权：共享知识 revoked。
+    memory.accessGrantRevoke(g2.id, { sessionId: 's-A' })
+    assert.equal(memory.sharedKnowledgeGet(second.id, { sessionId: 's-B' }), null)
+    // 再次授权可以重新交付同一条快照（不新增行；同一旧 grant 仍不可复活）。
+    const g3 = makeGrantForFact(fact)
+    const third = memory.sharedKnowledgeDeliver(g3.id, { sessionId: 's-B' })
+    assert.ok(third !== null)
+    assert.equal(third.id, first.id)
+    assert.equal(countRows(), 1)
+  })
+
+  check('shared_knowledge：撤销绑定的授权时回落到另一张有效授权', () => {
+    const fact = memory.upsertFact({ side: 'user', text: '同时存在两张有效授权', kind: 'other', sessionId: 's-A' }).fact
+    const g1 = makeGrantForFact(fact)
+    const g2 = makeGrantForFact(fact)
+    const shared = memory.sharedKnowledgeDeliver(g2.id, { sessionId: 's-B' })
+    assert.ok(shared !== null)
+    assert.equal(shared.grantId, g2.id)
+    memory.accessGrantRevoke(g2.id, { sessionId: 's-A' })
+    const still = memory.sharedKnowledgeGet(shared.id, { sessionId: 's-B' })
+    assert.ok(still !== null, '还有 g1 有效时撤销 g2 不应收回共享')
+    assert.equal(still.grantId, g1.id, '应回落到仍有效的 g1')
+    memory.accessGrantRevoke(g1.id, { sessionId: 's-A' })
+    assert.equal(memory.sharedKnowledgeGet(shared.id, { sessionId: 's-B' }), null)
+  })
+
+  check('shared_knowledge：接收者撤销后旧 grant 不能重新交付，只有新 grant 可以', () => {
+    const fact = memory.upsertFact({ side: 'user', text: '接收者撤销后的重新交付', kind: 'other', sessionId: 's-A' }).fact
+    const g1 = makeGrantForFact(fact)
+    const g2 = makeGrantForFact(fact)
+    const delivered = memory.sharedKnowledgeDeliver(g2.id, { sessionId: 's-B' })
+    assert.ok(delivered !== null)
+    assert.equal(memory.sharedKnowledgeRevoke(delivered.id, { sessionId: 's-B' }).status, 'revoked')
+    assert.equal(memory.sharedKnowledgeDeliver(g1.id, { sessionId: 's-B' }), null, '旧 grant 复活了接收者已撤销的共享')
+    const g3 = makeGrantForFact(fact)
+    const again = memory.sharedKnowledgeDeliver(g3.id, { sessionId: 's-B' })
+    assert.ok(again !== null, '撤销后新签发的 grant 应可重新交付')
+    assert.equal(again.id, delivered.id)
+  })
+
+  check('shared_knowledge：不同来源角色的同名资源不合并', () => {
+    assert.ok(memory.setCharacter('s-C', 'c-C') !== null)
+    const recordId = 'shared-same-resource-id'
+    const recordA = memory.continuityCreate(
+      { recordId, title: 'A 的同名事项', domainKey: 'general_task' },
+      { sessionId: 's-A' },
+    )
+    const recordC = memory.continuityCreate(
+      { recordId, title: 'C 的同名事项', domainKey: 'general_task' },
+      { sessionId: 's-C' },
+    )
+    assert.ok(recordA !== null && recordC !== null)
+    const grantFor = (sessionId) => {
+      const created = memory.accessGrantCreate(
+        { recipientCharacterId: 'c-B', resourceType: 'continuity_record', resourceId: recordId },
+        { sessionId },
+      )
+      assert.ok(created !== null)
+      const ticket = issueApprovalTicket({ grantId: created.id, approverKind: 'user', approver: 'user:followup' })
+      const approved = memory.accessGrantApprove(created.id, { sessionId, ticket })
+      assert.equal(approved?.status, 'active')
+      return approved
+    }
+    const sharedA = memory.sharedKnowledgeDeliver(grantFor('s-A').id, { sessionId: 's-B' })
+    const sharedC = memory.sharedKnowledgeDeliver(grantFor('s-C').id, { sessionId: 's-B' })
+    assert.ok(sharedA !== null && sharedC !== null)
+    assert.notEqual(sharedA.id, sharedC.id, '不同 owner 的同名资源被合并')
+    assert.ok(sharedA.content.includes('A 的同名事项'), sharedA.content)
+    assert.ok(sharedC.content.includes('C 的同名事项'), sharedC.content)
+    const count = handle
+      .prepare(
+        "SELECT COUNT(*) AS c FROM shared_knowledge WHERE source_resource_type = 'continuity_record' AND source_resource_id = ?",
+      )
+      .get(recordId)
+    assert.equal(Number(count.c), 2)
   })
 
   // ── 6. 公共知识写入审批（R-P1） ─────────────────────────────────────────
@@ -188,6 +302,7 @@ try {
     const approval = issuePublicKnowledgeTicket({
       domainKey: 'general',
       title: '有票据',
+      content: '允许写入',
       approverKind: 'user',
       approver: 'user:test',
     })
@@ -203,6 +318,22 @@ try {
       { approval },
     )
     assert.equal(reused, null)
+    // v3.8.8（S5）：票据绑定正文——同标题换正文不能复用旧票据。
+    const changedContent = memory.publicKnowledgePut(
+      { domainKey: 'general', title: '有票据', content: '被改写的内容' },
+      { approval },
+    )
+    assert.equal(changedContent, null, '同标题换正文仍能用旧票据写入')
+    // 空正文不能签发（票据必须绑定一个明确的正文）。
+    assert.equal(
+      issuePublicKnowledgeTicket({
+        domainKey: 'general',
+        title: '有票据',
+        approverKind: 'user',
+        approver: 'user:test',
+      }),
+      null,
+    )
   })
 
   // ── 7. 领域状态 / 未知域 / replace / recordType / 迁移器 ────────────────
@@ -237,6 +368,23 @@ try {
     assert.equal(released.ok, true)
     // 未声明的附加状态仍拒绝。
     assert.equal(store.updateStatus('rec-a1', 'triaged', { characterId: 'c-A' }).ok, false)
+  })
+
+  check('未知域只接受核心状态，不接受 fallback 域的附加状态', () => {
+    const ghost = store.createRecord({
+      characterId: 'c-A',
+      recordId: 'rec-ghost-status',
+      domainKey: 'audit_ghost',
+      title: '未知域状态',
+    })
+    assert.ok(ghost !== null)
+    assert.equal(ghost.domainKey, 'general_event')
+    assert.equal(ghost.rawDomainKey, 'audit_ghost')
+    const optional = store.updateStatus('rec-ghost-status', 'planned', { characterId: 'c-A' })
+    assert.equal(optional.ok, false, '未知域不应接受 fallback 域的附加状态')
+    assert.equal(optional.reason, 'invalid-status')
+    const core = store.updateStatus('rec-ghost-status', 'active', { characterId: 'c-A' })
+    assert.equal(core.ok, true, JSON.stringify(core))
   })
 
   check('recordType 白名单：显式非法拒绝，默认值退到白名单首项', () => {
@@ -400,6 +548,71 @@ try {
     const other = registerEpisodeTypes(['special'])
     assert.deepEqual(other.types, ['special'])
     assert.deepEqual(descriptor.types, ['case'], '注册表被跨实例污染')
+  })
+
+  // ── 11. v3.8.8（S9）：旧库重复 shared_knowledge 合并 ──────────────────
+  check('旧库重复 shared_knowledge：升级时合并为一条并保留评估/观点引用', () => {
+    const legacyDir = path.join(ROOT, 'legacy-shared')
+    const legacyFile = path.join(legacyDir, 'brain.db')
+    const h1 = acquireDatabase({ dbFile: legacyFile, dataDir: legacyDir, log: silent })
+    // 模拟旧库语义：去掉新唯一索引，同一接收者 + 资源存在两条（两张 grant）的快照。
+    h1.db.exec('DROP INDEX IF EXISTS idx_shared_knowledge_recipient_resource')
+    const insertShared = h1.db.prepare(
+      `INSERT INTO shared_knowledge(
+         shared_knowledge_id, recipient_character_id, source_character_id, source_resource_type,
+         source_resource_id, grant_id, content, provenance, received_at, status, confidence,
+         revoked_at, expires_at)
+       VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)`,
+    )
+    insertShared.run(
+      'shared-old-a', 'c-B', 'c-A', 'memory_fact', 'fact-legacy', 'grant-old-a', '旧快照', '{}',
+      '2026-01-01T00:00:00.000Z', 'active', 0.5,
+    )
+    insertShared.run(
+      'shared-old-b', 'c-B', 'c-A', 'memory_fact', 'fact-legacy', 'grant-old-b', '较新的快照', '{}',
+      '2026-02-01T00:00:00.000Z', 'active', 0.5,
+    )
+    h1.db.prepare(
+      `INSERT INTO shared_knowledge_assessments(
+         assessment_id, shared_knowledge_id, recipient_character_id, assessment, confidence, note, created_at, updated_at)
+       VALUES('assess-old-a', 'shared-old-a', 'c-B', 'accepted', 0.7, '旧评估', '2026-01-02T00:00:00.000Z', '2026-01-02T00:00:00.000Z')`,
+    ).run()
+    h1.db.prepare(
+      `INSERT INTO beliefs(
+         id, character_id, subject_type, subject_id, proposition, confidence, status, evidence_refs,
+         source_type, shared_knowledge_id, source_turn_id, created_at, updated_at)
+       VALUES('belief-old-a', 'c-B', 'shared_knowledge', 'shared-old-a', '旧观点', 0.6, 'active',
+         ?, 'shared_knowledge', 'shared-old-a', NULL, '2026-01-02T00:00:00.000Z', '2026-01-02T00:00:00.000Z')`,
+    ).run(JSON.stringify(['shared-old-a', 'evidence-x']))
+    h1.db.prepare(
+      `INSERT INTO belief_changes(id, belief_id, character_id, change_type, evidence_refs, at)
+       VALUES('bchg-old-a', 'belief-old-a', 'c-B', 'created', ?, '2026-01-02T00:00:00.000Z')`,
+    ).run(JSON.stringify(['shared-old-a']))
+    h1.release()
+
+    const h2 = acquireDatabase({ dbFile: legacyFile, dataDir: legacyDir, log: silent })
+    const rows = h2.db
+      .prepare(
+        "SELECT * FROM shared_knowledge WHERE recipient_character_id = 'c-B' AND source_resource_type = 'memory_fact' AND source_resource_id = 'fact-legacy'",
+      )
+      .all()
+    assert.equal(rows.length, 1, '重复快照未合并')
+    assert.equal(rows[0].shared_knowledge_id, 'shared-old-b', '应保留仍有效且更新的快照')
+    const belief = h2.db.prepare("SELECT * FROM beliefs WHERE id = 'belief-old-a'").get()
+    assert.equal(belief.shared_knowledge_id, 'shared-old-b')
+    assert.equal(belief.subject_id, 'shared-old-b', '共享观点 subject_id 仍指向已删除的旧快照')
+    assert.deepEqual(JSON.parse(belief.evidence_refs), ['shared-old-b', 'evidence-x'])
+    const change = h2.db.prepare("SELECT * FROM belief_changes WHERE id = 'bchg-old-a'").get()
+    assert.deepEqual(JSON.parse(change.evidence_refs), ['shared-old-b'])
+    const assessment = h2.db.prepare("SELECT * FROM shared_knowledge_assessments WHERE assessment_id = 'assess-old-a'").get()
+    assert.equal(assessment.shared_knowledge_id, 'shared-old-b', '评估未迁移到保留行')
+    const indexes = h2.db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'shared_knowledge'")
+      .all()
+      .map((item) => item.name)
+    assert.ok(indexes.includes('idx_shared_knowledge_recipient_resource'))
+    assert.equal(indexes.includes('idx_shared_knowledge_grant_resource'), false)
+    h2.release()
   })
 
   ctx.disposeAll()

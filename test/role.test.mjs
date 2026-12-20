@@ -125,7 +125,7 @@ check('可以从实体上关掉共享记忆说明', () => {
 
 check('身份说明自己讲了共享记忆就不重复补一句', () => {
   const text = buildRoleText(
-    normalizeRoleConfig({ title: 'X', identity: '所有会话共享同一套患者档案，算同一次合作。' }),
+    normalizeRoleConfig({ title: 'X', identity: '所有会话共享同一套客户档案，算同一次合作。' }),
   )
   assert.equal(text.split('所有会话共享').length - 1, 1, '同义句只出现一次')
 })

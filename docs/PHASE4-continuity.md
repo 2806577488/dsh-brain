@@ -541,6 +541,9 @@ schema、不影响其它领域（§4「医疗扩展作为第三方示例，不�
 - 附加状态只属于声明它的领域：`validateStatus('general_task', 'blocked')` 拒绝，即使
   `software_project` 声明了 `blocked`（领域隔离，互不影响）；
 - 未知状态拒绝（`unknown-status`），不影响其它领域；
+- 未知领域只接受核心 5 态；fallback 域的附加状态不借给未知域（v3.8.8 / S10：
+  `validateStatus('ghost_domain', 'planned')` 返回 `unknown-domain-status`，
+  `continuity.updateStatus` 对降级记录按 `rawDomainKey` 校验附加状态）；
 - 核心状态之间的迁移**不在本模块裁决**（`canTransition` 返回 `delegated: true`），避免造出
   第二套状态机；只有「附加状态 ↔ 附加状态」按 `transitions` 判断，未声明迁移不凭空禁止
   （`described: false`）；
@@ -699,6 +702,8 @@ schema、不影响其它领域（§4「医疗扩展作为第三方示例，不�
   领域附加状态（`blocked` / `released` / `triaged` …），核心 5 态仍由本模块状态机裁决；
 - **未知域不伪装**：`unknown === true` 时扩展 `status` 强制 `unknown-domain`，显式
   `status:'valid'` 会被拒绝覆盖并写 `continuity-extension-status-coerced` 日志；
+- **未知域生命周期**（v3.8.8 / S10）：`updateStatus` 按 `rawDomainKey` 校验附加状态；
+  未知领域只接受核心状态，fallback 域的附加状态不再借用（`unknown-domain-status`）；
 - **扩展域与记录域**：显式 `domainKey` 与记录领域不同时不再静默——返回值带
   `domainMismatch: true`，审计摘要标 `(domain-mismatch)`（记录是通用容器，允许挂领域切片）；
 - **`registry.replace` 不允许 schemaVersion 回退**（`schema-version-regression`）；

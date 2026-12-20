@@ -1146,7 +1146,10 @@ export function createDomainRegistry(options = {}) {
     })
   }
 
-  /** 校验某状态在该领域是否可用：核心状态全域可用，附加状态只属于声明它的领域。 */
+  /**
+   * 校验某状态在该领域是否可用：核心状态全域可用，附加状态只属于声明它的领域。
+   * v3.8.8（S10）：未知领域只允许核心状态；fallback 域的附加状态不借给未知域。
+   */
   function validateStatus(domainKey, status) {
     const requestedDomainKey = normalizeRequestedKey(domainKey)
     const { known, definition } = resolveDomain(requestedDomainKey)
@@ -1156,14 +1159,22 @@ export function createDomainRegistry(options = {}) {
     if (!known) log?.('domain-registry-unknown', { requestedDomainKey, domainKey: definition.domainKey, source: 'validateStatus' })
     const normalizedStatus = typeof status === 'string' ? status.trim() : ''
     const isCore = CORE_LIFECYCLE_STATUSES.includes(normalizedStatus)
-    const isOptional = definition.optionalStates.includes(normalizedStatus)
+    const isOptional = known && definition.optionalStates.includes(normalizedStatus)
     const errors = []
     if (!isCore && !isOptional) {
-      pushError(errors, {
-        code: 'unknown-status',
-        status: normalizedStatus,
-        message: `状态 ${normalizedStatus || '(empty)'} 不在领域 ${definition.domainKey} 的允许状态中`,
-      })
+      if (!known && definition.optionalStates.includes(normalizedStatus)) {
+        pushError(errors, {
+          code: 'unknown-domain-status',
+          status: normalizedStatus,
+          message: `未知领域 ${requestedDomainKey} 不接受附加状态 ${normalizedStatus}`,
+        })
+      } else {
+        pushError(errors, {
+          code: 'unknown-status',
+          status: normalizedStatus,
+          message: `状态 ${normalizedStatus || '(empty)'} 不在领域 ${definition.domainKey} 的允许状态中`,
+        })
+      }
     }
     return {
       ok: errors.length === 0,

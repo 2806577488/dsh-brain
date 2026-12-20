@@ -138,7 +138,7 @@ export const GENERIC_ENTITY_EXTRACT_PROMPT = [
   'name 必须来自给定名单；没有可整理的返回 {"entities":[]}。',
 ].join('\n')
 
-/** 按领域开关取结构化抽取提示词（缺省 = 医疗开启，兼容旧调用方）。 */
+/** 按领域开关取结构化抽取提示词（缺省 = 医疗关闭；只有显式开启医疗才用医疗提示词）。 */
 export function entityExtractPromptOf(domains) {
   return domainsOf(domains).medical ? ENTITY_EXTRACT_PROMPT : GENERIC_ENTITY_EXTRACT_PROMPT
 }
@@ -592,7 +592,7 @@ export function kindLabelOf(kind, { domains } = {}) {
  */
 export function createEntityStore({ db, log, now = () => new Date().toISOString(), domains } = {}) {
   // v3.5.1（Phase 2 解耦）：医疗扩展的字段白名单 / 匿名病例分支只在显式开启时生效。
-  // 缺省（未传 domains）= 开启，保持低层直接调用（entity.test / case.test）的旧行为；
+  // v3.8.4（S6）：缺省（未传 domains）= 关闭；医疗套件（case.test 等）显式传 medical:true；
   // memory.js 作为核心入口总是显式传 `{ medical: config.domains.medical }`。
   const medicalEnabled = domainsOf(domains).medical
   const factKinds = medicalEnabled ? ENTITY_FACT_KINDS : CORE_FACT_KINDS

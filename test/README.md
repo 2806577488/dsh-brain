@@ -8,7 +8,7 @@
 $node = 'C:\Users\Administrator\.dsh\dsh-runtimes\dsh-next-primary-runtime\dependencies\node\bin\node.exe'
 & $node test\smoke.mjs            # 149 项：存储/采集/记忆/情绪/人格/上下文/命令/降级
 & $node test\e2e.mjs              # 14 项：整理→角色 bootstrap→实体抽取→注入 全链路
-& $node test\entity.test.mjs      # 27 项：实体层（抽取/关联/扩散/槽位/结构化字段）
+& $node test\entity.test.mjs      # 26 项：实体层（通用语境；抽取/关联/扩散/槽位/结构化字段）
 & $node test\character.test.mjs   # 10 项：角色层（版本化存储/降级）
 & $node test\role.test.mjs        # 16 项：域角色（通用规范 + 红线不丢 + 信号否定词）
 & $node test\fixes.test.mjs       # 9 项：v2.3.1 修复回归
@@ -361,14 +361,14 @@ $node = 'C:\Users\Administrator\.dsh\dsh-runtimes\dsh-next-primary-runtime\depen
 & $node test\entity.test.mjs
 ```
 
-- 规则抽取：身份前缀（患者/病人/客户/项目/宠物）、敬称后缀、敬称算代号（王先生）；
+- 规则抽取（通用语境，v3.8.8 起不借用医疗示例）：身份前缀（客户/项目/宠物）、敬称后缀、敬称算代号（王先生）；
   `今天天气不错` 这类普通句子**不产生对象**
-- v2.3.1：`这位大姐` / `一个阿姨` / `项目一起做` / `病人好多了` / `我们下一个病人再看` 都不建号；
+- v2.3.1：`这位大姐` / `一个阿姨` / `项目一起做` / `客户好多了` / `我们下一个客户再看` 都不建号；
   `kindLabelOf('person') === '人物'`；`upsert` 的 id 不再出现 `ent-undefined-`
 - 存储：`upsert` 幂等（按归一化名字）、按名字/别名查找、`ingestTurns` 抽实体 + 关联轮次
   （v2.3.1 起不再把整句用户原话写成 `mention` 事实）
 - `resolveMentions`：本轮提到谁（全表匹配，不受 500 条窗口影响）；渲染「当前对象」段
-  （结构化要点带 `[主诉]` 标签、空对象整块跳过、超预算按整行裁）
+  （结构化要点带 `[要点]` 标签、空对象整块跳过、超预算按整行裁）
 - `resolveForTurn`：没点名且没有指代词（他/她/这位…）时不继承上一个对象
 
 ## 角色层（v2.2.0，`test/character.test.mjs`）

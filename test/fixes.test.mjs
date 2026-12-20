@@ -194,16 +194,16 @@ try {
   // -------------------------------------------------------------------------
   // M4：事实注入相关性下限
   // -------------------------------------------------------------------------
-  check('M4 零重叠的病例事实不再硬塞进别的对象', () => {
+  check('M4 零重叠的事项事实不再硬塞进别的对象', () => {
     const facts = [
-      { id: 'f1', side: 'user', text: '客户张三对花生过敏', kind: 'other', weight: 0.5, lastSeenAt: new Date().toISOString() },
+      { id: 'f1', side: 'user', text: '客户张三偏好邮件沟通', kind: 'other', weight: 0.5, lastSeenAt: new Date().toISOString() },
       { id: 'f2', side: 'user', text: '用户喜欢直接、少绕弯', kind: 'preference', weight: 0.72, lastSeenAt: new Date().toISOString() },
     ]
-    const picked = selectFacts(facts, '李四的降压药怎么调', 6)
+    const picked = selectFacts(facts, '李四的报价方案怎么改', 6)
     const ids = picked.map((fact) => fact.id)
-    assert.equal(ids.includes('f1'), false, '无关病例事实被注入了')
+    assert.equal(ids.includes('f1'), false, '无关事项事实被注入了')
     assert.equal(ids.includes('f2'), true, '长期画像类不应该被相关性下限过滤')
-    const kept = selectFacts(facts, '张三上次的过敏记录呢', 6).map((fact) => fact.id)
+    const kept = selectFacts(facts, '张三上次说的偏好呢', 6).map((fact) => fact.id)
     assert.equal(kept.includes('f1'), true, '相关时要能召回')
   })
 
@@ -291,8 +291,8 @@ try {
           name: '张三',
           kind: 'person',
           kindLabel: '客户',
-          facts: [{ kind: '主诉', text: '咳嗽三天，夜间加重', at: new Date().toISOString() }],
-          turns: [{ user: '客户张三，反馈三天前的问题', at: new Date().toISOString() }],
+          facts: [{ kind: '要点', text: '下周三前给出方案', at: new Date().toISOString() }],
+          turns: [{ user: '客户张三，反馈下周三前要上线', at: new Date().toISOString() }],
         },
       ],
       related: [],

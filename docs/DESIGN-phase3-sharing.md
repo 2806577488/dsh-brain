@@ -137,15 +137,26 @@ sharedKnowledgeDeliver / List / Get / Revoke
 
 ### 8.2 公共知识写入
 
-`memory.publicKnowledgePut(input, { approval })` 要求宿主签发的公共知识票据（域 + 标题绑定、
+`memory.publicKnowledgePut(input, { approval })` 要求宿主签发的公共知识票据（域 + 标题 + 正文绑定、
 5 分钟 TTL、HMAC）；无票据写入被拒绝（`public-knowledge-write-rejected` 日志），
 模型只能提出请求，不能直接向所有角色注入全局知识。
 
+v3.8.8（S5）起，票据签名覆盖正文的 SHA-256（`contentHash`，与 store 相同的 trim 归一化）：
+`issuePublicKnowledgeTicket` 必须带 `content`，有效期内换正文、换域或换标题都不能复用同一张票据。
+
 ### 8.3 唯一约束
 
-`shared_knowledge` 增加 `(grant_id, source_resource_type, source_resource_id)` 部分唯一索引
-（`source_resource_id IS NOT NULL`），旧库在打开时先去重再建索引；并发交付同一 grant
-由唯一索引兜底，冲突时读回既有行保持幂等。
+`shared_knowledge` 的 `(recipient_character_id, source_character_id, source_resource_type, source_resource_id)` 部分唯一索引
+（`source_resource_id IS NOT NULL`；v3.8.8 / S9 起替代旧的 `(grant_id, …)` 键）。
+同一接收者 + 同一来源角色 + 同一资源只保留一条共享快照（不同 owner 的同名资源 id 不合并）：
+
+- 同一 grant 重复交付幂等；已撤销/过期的同一 grant 交付返回 null（不复活接收者已拒绝的共享）；
+- 同一事项的新授权重新交付时复用同一条快照，并绑定到当前覆盖该资源的、有效期最晚的 active grant
+  （同到期时间选最新创建）；撤销当前绑定的 grant 时，若还有其它有效 grant 则换绑继续有效，
+  否则 `shared_knowledge` 标记 revoked；
+- 旧库打开时先合并重复行（优先保留仍有效、最新的快照），把被合并行的评估与观点引用迁到保留行，
+  再建新索引；并发交付由唯一索引兜底，冲突时读回既有行保持幂等；
+- `curated_summary`（`source_resource_id IS NULL`）仍按 grant 固化各自摘要，不参与该唯一性。
 
 ---
 

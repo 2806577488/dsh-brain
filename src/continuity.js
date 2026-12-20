@@ -1104,7 +1104,9 @@ export function createContinuityStore({
       if (registryValidateStatus === null) return { ok: false, reason: 'invalid-status' }
       let check = null
       try {
-        check = registryValidateStatus(record.domainKey, target)
+        // v3.8.8（S10）：未知域（domainKey 已降级为 general_event）不能借用 fallback 域的
+        // 附加状态——按原始 rawDomainKey 校验，未知域只接受核心状态。
+        check = registryValidateStatus(record.rawDomainKey ?? record.domainKey, target)
       } catch (error) {
         log?.('continuity-status-validate-failed', {
           recordId: record.recordId,

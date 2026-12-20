@@ -309,10 +309,14 @@ check('领域生命周期：附加状态只属于声明域，核心状态全域�
   assert.equal(registry.validateStatus('technical_issue', 'nonsense').ok, false)
   assert.equal(registry.validateStatus('technical_issue', '').ok, false)
 
-  // 未知域的状态来自 fallback，而不是任意领域。
+  // v3.8.8（S10）：未知域只接受核心状态；fallback 域的附加状态不借给未知域。
+  assert.equal(registry.validateStatus('ghost_domain', 'active').ok, true)
+  assert.equal(registry.validateStatus('ghost_domain', 'active').unknown, true)
   const unknownLifecycle = registry.validateStatus('ghost_domain', 'planned')
   assert.equal(unknownLifecycle.unknown, true)
-  assert.equal(unknownLifecycle.ok, true)
+  assert.equal(unknownLifecycle.ok, false)
+  assert.equal(unknownLifecycle.isOptional, false)
+  assert.equal(unknownLifecycle.errors[0].code, 'unknown-domain-status')
   assert.equal(registry.validateStatus('ghost_domain', 'blocked').ok, false)
 
   // 核心状态迁移委托 continuity.js，本模块不复制第二套状态机。

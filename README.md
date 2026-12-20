@@ -20,6 +20,16 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v3.8.8：残余语义边界收口（S5/S9/S10、P2-12）
+
+- **S5**：公共知识写入票据绑定正文 SHA-256；换正文不能复用旧票据。
+- **S9**：同一事项重复授权只保留一条 `shared_knowledge` 快照（旧库升级自动合并）。
+- **S10**：未知领域只接受核心生命周期状态，不接受 fallback 域的附加状态。
+- **P2-12**：通用测试示例清理为 client/project/person 语境；全量 38 个入口通过。
+- **部署必备**：跨角色授权 / 公共知识写入依赖审批密钥，必须显式配置
+  `approvalKey`（插件 config）、`DSH_BRAIN_APPROVAL_KEY` 或 `DSH_BRAIN_APPROVAL_KEY_FILE`
+  三者之一；未配置时这两类写入 fail-closed（一直 pending / 不可写）。
+
 ## v3.8.7：审查/未完成报告归档
 
 - [未完成项与风险报告](docs/REMAINING-WORK.md)；审查与验证报告索引见 [docs/reports](docs/reports/README.md)。

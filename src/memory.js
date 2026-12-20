@@ -5118,6 +5118,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
       const approved = verifyPublicKnowledgeTicket(options?.approval, {
         domainKey: input?.domainKey,
         title: input?.title,
+        content: input?.content,
       })
       if (!approved) {
         log('public-knowledge-write-rejected', {
