@@ -1,7 +1,7 @@
-# 未完成项与风险报告（v3.9.14）
+# 未完成项与风险报告（v3.9.15）
 
-**版本：** v3.9.14
-**测试基线：** 40 个入口全过（原 38 + 2 个任务书回归文件，`docs/evidence/full-suite-v3140.txt`）
+**版本：** v3.9.15
+**测试基线：** 40 个入口全过（原 38 + 2 个任务书回归文件，`docs/evidence/full-suite-v3150.txt`）
 **依据：** 用户《dsh-brain：Phase 1–4 跨阶段完整性修复与长期记忆架构升级任务书》及
 `docs/reports/taskbook-v390-audit.md`（独立审计摘要）。
 
@@ -37,7 +37,7 @@
 ### P1-02 原始证据追溯（部分推进）
 - v3.9.1：`memory_facts` 增加 `source_turn_id` / `source_algorithm`（旧库补列；规则事实记 turn id+rule，
   LLM 补 llm；旧数据 NULL 不伪造）。**仍缺**：证据表/一事实多证据、模型版本、LLM 事实精确轮次。
-- v3.9.3 起摘要不可变版本保存在 `memory_summary_versions`（仍无来源 turn 区间）；`cognitive_profile_events` 只有 reason；
+- v3.9.3 起摘要不可变版本保存在 `memory_summary_versions`；v3.9.15 起版本带 `source_turn_ids`（仍无模型/算法版本）；`cognitive_profile_events` 只有 reason；
   `mood_history` 已有规则码 + 来源会话/事件序号（v3.9.11）；`persona_changes` 自动/基线变化 refs 缺失或无历史。
 - `entity_facts` 的 LLM 结构化字段 `turn_id/session_id` 常为空。
 - `memory_episodes.turn_ids` 已校验存在性+同角色（v3.9.12）；仍无数据库外键约束。
@@ -59,7 +59,7 @@
 
 ## 4. 验证与证据
 
-- 全量：`docs/evidence/full-suite-v3140.txt`（40 个入口全过）
+- 全量：`docs/evidence/full-suite-v3150.txt`（40 个入口全过）
 - 任务书回归：`test/v390-ownership.test.mjs`（12 项：Pending 归属、未认领、重启恢复、wm 焦点隔离、P0-03 裸 ID 拒绝、Pending 合并完整、reset 备份失败中止、摘要不截断、摘要版本历史）、
   `test/v390-consolidate.test.mjs`（3 项：混合角色拆批、处理中切换绑定仍归原角色、失败整批回滚重试）
 - 独立审计：`docs/reports/taskbook-v390-audit.md`

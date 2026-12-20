@@ -3421,7 +3421,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
     // v3.9.2（P1-03）：滚动摘要只追加，不因 limit 截掉早期摘要内容；
     // 注入侧预算裁剪属于上下文构建，不应反向丢失摘要历史。
     const next = previous.length > 0 ? `${previous}；${value}` : value
-    setSummaryForCharacter(target, next, characterId)
+    setSummaryForCharacter(target, next, characterId, options.sourceTurnIds)
     return next
   }
 
@@ -3528,7 +3528,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
   }
 
   /** 内部：覆盖指定角色摘要（入库前强制去除噪声分句）。 */
-  function setSummaryForCharacter(side, text, characterId = DEFAULT_CHARACTER_ID) {
+  function setSummaryForCharacter(side, text, characterId = DEFAULT_CHARACTER_ID, sourceTurnIds = []) {
     const target = FACT_SIDES.includes(side) ? side : 'user'
     const scope = String(characterId ?? DEFAULT_CHARACTER_ID)
     const value = stripNoisePieces(String(text ?? '')).trim()
@@ -3544,9 +3544,16 @@ export function createMemoryService({ ctx, config, log, dir }) {
     try {
       handle
         .prepare(
-          'INSERT INTO memory_summary_versions(character_id, side, summary, chars, created_at) VALUES(?, ?, ?, ?, ?)',
+          'INSERT INTO memory_summary_versions(character_id, side, summary, chars, created_at, source_turn_ids) VALUES(?, ?, ?, ?, ?, ?)',
         )
-        .run(scope, target, value, value.length, updatedAt)
+        .run(
+          scope,
+          target,
+          value,
+          value.length,
+          updatedAt,
+          JSON.stringify(Array.isArray(sourceTurnIds) ? sourceTurnIds.filter((id) => typeof id === 'string').slice(0, 500) : []),
+        )
     } catch (error) {
       log('summary-version-failed', { characterId: scope, side: target, message: error?.message ?? String(error) })
     }
@@ -3860,8 +3867,9 @@ export function createMemoryService({ ctx, config, log, dir }) {
         })
         const parsed = parseDualSummary(output)
         if (!parsed) continue
-        if (parsed.user.length > 0) setSummaryForCharacter('user', parsed.user, owner)
-        if (parsed.self.length > 0) setSummaryForCharacter('self', parsed.self, owner)
+        const summaryTurnIds = ownerTurns.map((item) => item.id)
+        if (parsed.user.length > 0) setSummaryForCharacter('user', parsed.user, owner, summaryTurnIds)
+        if (parsed.self.length > 0) setSummaryForCharacter('self', parsed.self, owner, summaryTurnIds)
         log('summary-updated', { characterId: owner, user: parsed.user.length, self: parsed.self.length })
       }
       setMeta(handle, 'memory.last_summary_rowid', watermark)

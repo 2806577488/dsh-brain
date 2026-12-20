@@ -142,7 +142,8 @@ const SCHEMA_SQL = [
      side TEXT NOT NULL,
      summary TEXT NOT NULL,
      chars INTEGER NOT NULL DEFAULT 0,
-     created_at TEXT NOT NULL
+     created_at TEXT NOT NULL,
+     source_turn_ids TEXT NOT NULL DEFAULT '[]'
    )`,
   // v14（Phase 1）：情绪与人格也必须归属到角色——它们直接构成"角色独立人格"，
   // 不能跨角色共享。新库的 `character_id` **没有默认值**：写入必须显式给出角色（由 boundary 解析）。
@@ -981,6 +982,7 @@ function ensureSchema(db, meta) {
   // v3.9.11（任务书 P1-02）：情绪轨迹记录来源会话/事件序号，可回溯到对应轮次。
   ensureColumn(db, 'mood_history', 'source_session_id', 'source_session_id TEXT')
   ensureColumn(db, 'mood_history', 'source_seq', 'source_seq INTEGER')
+  ensureColumn(db, 'memory_summary_versions', 'source_turn_ids', "source_turn_ids TEXT NOT NULL DEFAULT '[]'")
   ensureColumn(db, 'memory_episodes', 'character_id', "character_id TEXT NOT NULL DEFAULT 'self'")
   ensureColumn(db, 'entities', 'character_id', "character_id TEXT NOT NULL DEFAULT 'self'")
   // v2.3.7（schema 12）：删除 v2.3.5 的中性 narrative 标记列（语义归 App 文游插件，brain 不再保留）。

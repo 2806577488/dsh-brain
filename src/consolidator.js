@@ -588,7 +588,7 @@ export function createConsolidator({ ctx, config, log }) {
       // v3.9.0（P0-02）：摘要写入固定角色作用域（旧实现用当前 session 绑定 → 角色切换后串写）。
       if (typeof memory.appendSummary === 'function') {
         const maxChars = Math.max(120, Number(settings.summaryAppendMaxChars) || 600)
-        const summaryScope = internalOwnerScope(characterId, { maxChars, sessionId })
+        const summaryScope = internalOwnerScope(characterId, { maxChars, sessionId, sourceTurnIds: turnIds })
         try {
           summaryChars += String(memory.appendSummary('user', summary, summaryScope) ?? '').length
           if (rule.assistantHighlight) {

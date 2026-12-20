@@ -1,5 +1,12 @@
 # 变更记录
 
+## v3.9.15 — 摘要版本记录来源轮次（P1-02）
+
+- `memory_summary_versions` 增加 `source_turn_ids`（旧库幂等补列）；`setSummaryForCharacter`
+  接收来源轮次并落库；`appendSummary` 透传 options.sourceTurnIds；consolidator 追加摘要传入本批
+  turnIds；`runSummary` 每角色摘要传入该角色 ownerTurns ids。
+- 全量 40 入口通过（`docs/evidence/full-suite-v3150.txt`）。
+
 ## v3.9.14 — 情绪历史读取暴露来源序号（P1-02）
 
 - `rowToHistory` 增加 `sourceSessionId` / `sourceSeq` 字段，`mood.history()` 返回的轨迹可回溯到
