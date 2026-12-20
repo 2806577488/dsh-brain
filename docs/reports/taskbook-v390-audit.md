@@ -252,6 +252,16 @@
 - 仍未达标：P1-02 主体剩余项（模型/算法版本、LLM 精确轮次、persona/character refs）；P1-03 剩余
   共享内容变更后不自动重新评估、真实崩溃注入测试等。
 
+## 24. v3.9.19 补丁（`e463857`，tag `v3.9.19`，package 3.9.19）
+
+- **P1-02（部分）**：`memory_summary_versions` 增加 `source_algorithm`（旧库幂等补列）；
+  `setSummaryForCharacter` 记录生成算法，`appendSummary` 透传 `options.sourceAlgorithm`；
+  consolidator 的摘要作用域传入 `settings.consolidateMode`。`v390-consolidate` 断言每个摘要版本带
+  `source_algorithm='rule'` 且 `source_turn_ids` 非空。
+- 全量 41 个入口 `TOTAL=41 FAIL=0`（`docs/evidence/full-suite-v3919.txt`）。
+- 仍未达标：P1-02 精确模型名/版本、LLM 事实精确轮次、persona/character refs；
+  P1-03 剩余共享内容变更后不自动重新评估、真实崩溃注入测试等。
+
 ## 19. v3.9.14 补丁（`b72d396`，tag `v3.9.14`，package 3.9.14）
 
 - **P1-02（部分）**：`mood.history()` 返回的轨迹增加 `sourceSessionId` / `sourceSeq` 字段，可回溯到
