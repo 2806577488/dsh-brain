@@ -4329,6 +4329,58 @@ export function createMemoryService({ ctx, config, log, dir }) {
         exactOnly: options.exactOnly === true,
       })
     },
+    /**
+     * v3.12.4（Phase 5 多方式统一入口）：按输入选择一个召回方式：
+     * search（关键词/精确原文）、original（只原文）、turn/entity/episode/belief/time（继续追溯）。
+     * 所有方式都经过同一角色作用域与证据格式。
+     */
+    recallLookup(input = {}) {
+      const characterId = scopeFromOptions(input)
+      if (typeof characterId !== 'string') return { ok: false, reason: 'character-required', evidence: [] }
+      const store = recall5Store()
+      if (!store) return { ok: false, reason: 'memory-unavailable', evidence: [] }
+      const mode = String(
+        input.mode ??
+          (input.entityId !== undefined
+            ? 'entity'
+            : input.episodeId !== undefined
+              ? 'episode'
+              : input.beliefId !== undefined
+                ? 'belief'
+                : input.turnId !== undefined
+                  ? 'turn'
+                  : input.from !== undefined || input.to !== undefined
+                    ? 'time'
+                    : 'search'),
+      ).toLowerCase()
+      try {
+        if (mode === 'search') {
+          return { ...store.searchTurns({ characterId, query: input.query ?? input.text, limit: input.limit, cursor: input.cursor }), mode }
+        }
+        if (mode === 'original') {
+          return { ...store.recallOriginal({ characterId, query: input.query ?? input.text, limit: input.limit, cursor: input.cursor }), mode }
+        }
+        if (mode === 'turn') {
+          if (input.turnId === undefined && input.id === undefined) return { ok: false, reason: 'id-required', evidence: [] }
+          return {
+            ...store.expand({ characterId, kind: 'turn', id: input.turnId ?? input.id, before: input.before, after: input.after, limit: input.limit }),
+            mode,
+          }
+        }
+        if (mode === 'entity' || mode === 'episode' || mode === 'belief') {
+          const idField = mode === 'entity' ? 'entityId' : mode === 'episode' ? 'episodeId' : 'beliefId'
+          const id = input[idField] ?? input.id
+          if (typeof id !== 'string' || id.length === 0) return { ok: false, reason: 'id-required', evidence: [] }
+          return { ...store.expand({ characterId, kind: mode, id, limit: input.limit, cursor: input.cursor }), mode }
+        }
+        if (mode === 'time') {
+          return { ...store.expand({ characterId, kind: 'time', from: input.from, to: input.to, limit: input.limit, cursor: input.cursor }), mode }
+        }
+        return { ok: false, reason: 'unsupported-lookup-mode', mode }
+      } catch (error) {
+        return { ok: false, reason: 'lookup-failed', error: error?.message ?? String(error), mode }
+      }
+    },
     /** 只返回完整原文轮次（user + assistant），不以摘要/事实/推断替代。 */
     recallOriginal(query, options = {}) {
       const characterId = scopeFromOptions(options)

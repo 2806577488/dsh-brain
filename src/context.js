@@ -2498,6 +2498,33 @@ export function createContextService({ ctx, config, log }) {
           lines.push(String(item.text ?? ''))
         }
       }
+      // v3.12.4：组织上下文时同步记录“已召回引用”锚点（只写工作记忆锚点表，不改长期记忆）。
+      if (options.updateAnchors !== false && typeof memory.recallAnchorSet === 'function') {
+        for (const item of evidence) {
+          if (!item || typeof item.id !== 'string' || item.id.length === 0) continue
+          const key = `${item.kind ?? 'memory'}:${item.id}`
+          try {
+            memory.recallAnchorSet(
+              'recalled_ref',
+              key,
+              {
+                kind: item.kind ?? null,
+                id: item.id,
+                trust: item.trust ?? null,
+                sourceTurnId: item.sourceTurnId ?? null,
+                sourceEpisodeId: item.sourceEpisodeId ?? null,
+              },
+              {
+                sessionId,
+                sourceTurnId: typeof item.sourceTurnId === 'string' ? item.sourceTurnId : undefined,
+                sourceEpisodeId: typeof item.sourceEpisodeId === 'string' ? item.sourceEpisodeId : undefined,
+              },
+            )
+          } catch {
+            /* 锚点更新失败不影响本轮上下文组织 */
+          }
+        }
+      }
       return {
         ok: true,
         mode,

@@ -1,5 +1,16 @@
 # 变更记录
 
+## v3.12.4 — Phase 5：多方式统一召回入口 + 上下文召回自动记录锚点
+
+- memory 服务新增 `recallLookup(input)`：按 `mode` 或输入字段（`entityId`/`episodeId`/`beliefId`/
+  `turnId`/`from`+`to`）自动分派到 keyword search / original / entity / episode / belief / turn / time，
+  全部统一角色作用域、证据结构与明确错误（`unsupported-lookup-mode` 等）。
+- `context.recallEvidence` 在组织成功上下文后自动把 evidence 写入 `recalled_ref` 锚点（仅锚点表，
+  `updateAnchors:false` 可关闭）；长期表不变。`recallAnchorSet` 自动记录 trust/sourceTurnId/sourceEpisodeId。
+- 新增 `test/v3124-phase5-lookup-anchors.test.mjs`（3 项：search/original、自动分派 entity/episode/time/
+  unsupported/跨角色、context 自动记录 recalled_ref 且不改长期表）；全量 **53 个入口**通过
+  （`docs/evidence/full-suite-v3124.txt`）。
+
 ## v3.12.3 — Phase 5 D6/D7：相似经历区分、角色隔离、索引重建与性能验证
 
 - `recall5.js` 性能优化：索引覆盖快速检查（角色原文数 == 已索引不同 turn 数时跳过逐行 NOT EXISTS）；

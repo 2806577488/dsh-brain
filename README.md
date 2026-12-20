@@ -20,6 +20,11 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v3.12.4：Phase 5 统一多方式召回入口与锚点联动
+
+- `recallLookup` 统一分派 search/original/entity/episode/belief/turn/time；`context.recallEvidence`
+  自动记录 recalled_ref 锚点（不写长期记忆）；全量 53 入口通过。
+
 ## v3.12.3：Phase 5 D6/D7 相似经历/角色隔离与索引性能
 
 - 大历史检索优化（覆盖快速检查、批量原文查询、仅本页匹配词）；相似经历按 entity/episode 不混淆；
