@@ -3375,6 +3375,7 @@ function personaView({ persona, memory, sessionId = '' }) {
 function resetAll({ memory, mood, persona }) {
   const backups = []
   const details = []
+  let aborted = false
   for (const [name, service] of [
     ['记忆', memory],
     ['情绪', mood],
@@ -3386,6 +3387,11 @@ function resetAll({ memory, mood, persona }) {
     }
     try {
       const result = service.reset({ backup: true })
+      if (result?.ok === false) {
+        aborted = true
+        details.push(`${name}：重置中止（${result.reason ?? 'backup-failed'}，未删除）`)
+        continue
+      }
       backups.push(...(result?.backups ?? []))
       details.push(`${name}：已重置`)
     } catch (error) {
@@ -3393,7 +3399,11 @@ function resetAll({ memory, mood, persona }) {
     }
   }
   return {
-    kind: 'success',
-    text: ['已重置大脑（已备份原文件）', ...details, backups.length > 0 ? `备份：${backups.length} 个文件` : '备份：无'].join('\n'),
+    kind: aborted ? 'error' : 'success',
+    text: [
+      aborted ? '重置未完成（部分层因备份失败被中止，未删除）' : '已重置大脑（已备份原文件）',
+      ...details,
+      backups.length > 0 ? `备份：${backups.length} 个文件` : '备份：无',
+    ].join('\n'),
   }
 }

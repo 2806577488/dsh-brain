@@ -531,6 +531,7 @@ export function createMoodService({ config, log, dir }) {
           backups.push(backupFile)
         } catch (error) {
           log('db-backup-failed', { message: error?.message ?? String(error) })
+          return { ok: false, reason: 'backup-failed', error: error?.message ?? String(error), backups: [] }
         }
       }
       handle.transaction(() => {
@@ -552,7 +553,7 @@ export function createMoodService({ config, log, dir }) {
           .run(MOOD_BASELINE.self.valence, MOOD_BASELINE.self.affection, MOOD_BASELINE.self.energy, now)
       })
       log('mood-reset', { backups: backups.length })
-      return { backups }
+      return { ok: true, backups }
     },
     getLastSeq,
     setLastSeq,

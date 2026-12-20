@@ -1,5 +1,16 @@
 # 变更记录
 
+## v3.9.1 — 任务书第一阶段补丁（P1-02 / P1-03）
+
+- P1-03：连发用户消息合并超过 `maxTextChars` 时不再截掉旧前缀（Pending 保留全部原文）；
+  `memory/mood/persona` 的 `reset` 在要求备份却备份失败时中止，不继续删除；
+  `/brain reset confirm` 显示中止原因与 kind=error。
+- P1-02（部分）：`memory_facts` 补 `source_turn_id` / `source_algorithm`（旧库幂等补列）；
+  规则事实记录来源轮次 + `rule`，LLM 补充标 `llm`；合并只补空来源（COALESCE），不覆盖已有证据。
+  旧数据/无法确认来源的字段保持 NULL（不伪造）。
+- 测试：`v390-ownership` 增至 11 项（Pending 合并完整、reset 备份失败中止），
+  `v390-consolidate` 校验规则事实来源轮次。全量 40 入口通过（`docs/evidence/full-suite-v391.txt`）。
+
 ## v3.9.0 — 任务书 P0-01/P0-02/P1-01 归属修复 + 长期记忆无损（第一阶段）
 
 - **P0-01 Pending 首次接收固化角色**：`collector_pending` 主键改为

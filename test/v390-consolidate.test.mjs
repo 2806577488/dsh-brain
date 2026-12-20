@@ -145,6 +145,14 @@ try {
       .prepare("SELECT character_id, text FROM memory_facts WHERE text LIKE '%北极%' AND character_id = 'c-B' OR text LIKE '%南极%' AND character_id = 'c-A'")
       .all()
     assert.deepEqual(crossFacts, [], 'facts 跨角色写入')
+    // P1-02（第一阶段）：规则事实带来源轮次与生成算法；旧数据为空但不伪造。
+    const sourced = db
+      .prepare("SELECT character_id, source_turn_id, source_algorithm FROM memory_facts WHERE source_session = 's-mix'")
+      .all()
+    for (const fact of sourced) {
+      assert.ok(fact.source_turn_id && fact.source_turn_id.startsWith('turn-s-mix-'), JSON.stringify(fact))
+      assert.equal(fact.source_algorithm, 'rule')
+    }
   })
 
   // ── 2. 下游写入期间发生角色切换：仍归批次固定角色 ─────────────────────────

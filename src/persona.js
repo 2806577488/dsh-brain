@@ -631,6 +631,7 @@ export function createPersonaService({ config, log, dir }) {
           backups.push(backupFile)
         } catch (error) {
           log('db-backup-failed', { message: error?.message ?? String(error) })
+          return { ok: false, reason: 'backup-failed', error: error?.message ?? String(error), backups: [] }
         }
       }
       handle.transaction(() => {
@@ -655,7 +656,7 @@ export function createPersonaService({ config, log, dir }) {
         setMeta(handle, `persona.updated_at.${side}`, now)
       }
       log('persona-reset', { backups: backups.length })
-      return { backups }
+      return { ok: true, backups }
     },
     getLastSeq,
     setLastSeq,

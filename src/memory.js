@@ -630,6 +630,9 @@ function rowToFact(row) {
     scopeKind: typeof row.scope_kind === 'string' && row.scope_kind.length > 0 ? row.scope_kind : 'global',
     scopeId: typeof row.scope_id === 'string' ? row.scope_id : '',
     sourceSession: typeof row.source_session === 'string' && row.source_session.length > 0 ? row.source_session : null,
+    // v3.9.1（P1-02）：事实的证据轮次与生成算法（旧库缺列时 null，不伪造）。
+    sourceTurnId: typeof row.source_turn_id === 'string' && row.source_turn_id.length > 0 ? row.source_turn_id : null,
+    sourceAlgorithm: typeof row.source_algorithm === 'string' && row.source_algorithm.length > 0 ? row.source_algorithm : null,
     // v2.3.4：来源与置信（`conf` 由两个计数派生，不落库）。
     sourceKind,
     nPlus,
@@ -2292,8 +2295,8 @@ export function createMemoryService({ ctx, config, log, dir }) {
     }
     const result = handle
       .prepare(
-        `INSERT OR IGNORE INTO memory_facts(id, side, text, norm, kind, weight, hits, created_at, last_seen_at, scope_kind, scope_id, source_session, source_kind, n_plus, n_minus, character_id)
-         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT OR IGNORE INTO memory_facts(id, side, text, norm, kind, weight, hits, created_at, last_seen_at, scope_kind, scope_id, source_session, source_kind, n_plus, n_minus, character_id, source_turn_id, source_algorithm)
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         fact.id,
@@ -2312,6 +2315,8 @@ export function createMemoryService({ ctx, config, log, dir }) {
         Number.isFinite(Number(fact.nPlus)) ? Math.max(0, Math.round(Number(fact.nPlus))) : 0,
         Number.isFinite(Number(fact.nMinus)) ? Math.max(0, Math.round(Number(fact.nMinus))) : 0,
         characterId,
+        typeof fact.sourceTurnId === 'string' && fact.sourceTurnId.length > 0 ? fact.sourceTurnId : null,
+        typeof fact.sourceAlgorithm === 'string' && fact.sourceAlgorithm.length > 0 ? fact.sourceAlgorithm : null,
       )
     return (Number(result.changes) || 0) > 0
   }
@@ -2441,9 +2446,16 @@ export function createMemoryService({ ctx, config, log, dir }) {
         const nextWeight = Math.min(1, (Number(match.weight) || 0.5) + 0.04)
         const nextHits = (Number(match.hits) || 1) + 1
         // v3.9.0（P1-03）：合并只更新频次/权重/最近时间，不覆盖已有事实正文（原文快照不可变）。
+        const sourceTurnId = typeof item?.sourceTurnId === 'string' && item.sourceTurnId.length > 0 ? item.sourceTurnId : null
+        const sourceAlgorithm =
+          typeof item?.sourceAlgorithm === 'string' && item.sourceAlgorithm.length > 0 ? item.sourceAlgorithm : null
         handle
-          .prepare('UPDATE memory_facts SET weight = ?, hits = ?, last_seen_at = ? WHERE id = ?')
-          .run(nextWeight, nextHits, now, match.id)
+          .prepare(
+            `UPDATE memory_facts SET weight = ?, hits = ?, last_seen_at = ?,
+               source_turn_id = COALESCE(source_turn_id, ?), source_algorithm = COALESCE(source_algorithm, ?)
+             WHERE id = ?`,
+          )
+          .run(nextWeight, nextHits, now, sourceTurnId, sourceAlgorithm, match.id)
         Object.assign(match, { weight: nextWeight, hits: nextHits })
         merged += 1
         continue
@@ -2473,6 +2485,9 @@ export function createMemoryService({ ctx, config, log, dir }) {
         nPlus: 0,
         nMinus: 0,
         characterId,
+        sourceTurnId: typeof item?.sourceTurnId === 'string' && item.sourceTurnId.length > 0 ? item.sourceTurnId : null,
+        sourceAlgorithm:
+          typeof item?.sourceAlgorithm === 'string' && item.sourceAlgorithm.length > 0 ? item.sourceAlgorithm : null,
       }
       if (!insertFactRow(fact)) {
         // UNIQUE(side, scope_kind, scope_id, norm) 忽略：同一作用域里已有归一化相同的一条，
@@ -3581,6 +3596,8 @@ export function createMemoryService({ ctx, config, log, dir }) {
             ...scopeForFact(fact, sessionId, characterId, 'user'),
             sourceSession: sessionId || null,
             sourceKind: 'user_said',
+            sourceTurnId: typeof turn?.id === 'string' && turn.id.length > 0 ? turn.id : null,
+            sourceAlgorithm: 'rule',
             characterId,
           })
         }
@@ -3590,6 +3607,8 @@ export function createMemoryService({ ctx, config, log, dir }) {
             ...scopeForFact(fact, sessionId, characterId, 'self'),
             sourceSession: sessionId || null,
             sourceKind: 'user_said',
+            sourceTurnId: typeof turn?.id === 'string' && turn.id.length > 0 ? turn.id : null,
+            sourceAlgorithm: 'rule',
             characterId,
           })
         }
@@ -3615,6 +3634,8 @@ export function createMemoryService({ ctx, config, log, dir }) {
           ...llmScope(fact, 'user'),
           sourceSession: llmSourceSession,
           sourceKind: 'inferred',
+          sourceTurnId: null,
+          sourceAlgorithm: 'llm',
           characterId: llmCharacter,
         })
       }
@@ -3624,6 +3645,8 @@ export function createMemoryService({ ctx, config, log, dir }) {
           ...llmScope(fact, 'self'),
           sourceSession: llmSourceSession,
           sourceKind: 'inferred',
+          sourceTurnId: null,
+          sourceAlgorithm: 'llm',
           characterId: llmCharacter,
         })
       }
@@ -3843,6 +3866,8 @@ export function createMemoryService({ ctx, config, log, dir }) {
         backups.push(backupFile)
       } catch (error) {
         log('db-backup-failed', { message: error?.message ?? String(error) })
+        // v3.9.1（P1-03）：要求备份却备份失败 → 中止 reset，不能继续删除长期记忆。
+        return { ok: false, reason: 'backup-failed', error: error?.message ?? String(error), backups: [] }
       }
     }
     handle.transaction(() => {
@@ -3945,7 +3970,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
     competence = undefined
     writeMarkdown(true)
     log('memory-reset', { backups: backups.length })
-    return { backups }
+    return { ok: true, backups }
   }
 
   /**

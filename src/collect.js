@@ -227,13 +227,15 @@ export function createCollector({ ctx, config, log, onTurn, onSystemEvent, resol
         : undefined
     let merged = text
     if (existing !== undefined && typeof existing.text === 'string' && existing.text.length > 0) {
-      const limit = Number(config?.maxTextChars) > 0 ? Number(config.maxTextChars) : 0
       const joined = `${existing.text}\n${text}`
-      merged = limit > 0 && joined.length > limit ? joined.slice(joined.length - limit) : joined
+      // v3.9.1（P1-03）：连发的用户消息全部保留；旧实现超过 maxTextChars 时丢掉旧前缀
+      // （用户原话尚未入库即永久丢失）。maxTextChars 只限制单条 admitText 的输入截断，
+      // 不再用于截掉已经进入 Pending 的原文。
+      merged = joined
       logSkip(sessionId, event, 'pending-appended', {
         appended: text.length,
         merged: merged.length,
-        dropped: joined.length - merged.length,
+        dropped: 0,
       })
     }
     pending.set(key, { text: merged, seq, characterId })

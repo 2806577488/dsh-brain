@@ -63,9 +63,9 @@ function createCtx() {
   return ctx
 }
 
-function boot(dir) {
+function boot(dir, extra = {}) {
   const ctx = createCtx()
-  memoryPlugin.apply(ctx, { dataDir: dir })
+  memoryPlugin.apply(ctx, { dataDir: dir, ...extra })
   return ctx
 }
 
@@ -244,6 +244,44 @@ try {
       0,
       'B 的上下文能取到 A 的未巩固轮次',
     )
+  })
+
+  // ── 6. P1-03：连发用户消息合并不得头截断；reset 备份失败必须中止 ───────────
+  check('P1-03：连发用户消息超 maxTextChars 仍保留全部 Pending 原文', () => {
+    const longCtx = boot(path.join(ROOT, 'long-pending'), { maxTextChars: 50, factExtractMode: 'off' })
+    const longMemory = longCtx.get('brainMemory')
+    seedCharacters(longMemory, ['c-L'])
+    assert.ok(longMemory.setCharacter('s-long', 'c-L') !== null)
+    emit(longCtx, 's-long', userEvent(1, '第一条用户消息内容共四十个字左右用来测试合并是否保留全部原文内容'))
+    emit(longCtx, 's-long', userEvent(2, '第二条用户消息内容共四十个字左右用来测试合并是否保留全部原文内容'))
+    const pending = longMemory.getPending('s-long', 'c-L')
+    assert.ok(pending !== undefined)
+    assert.ok(pending.text.includes('第一条'), '旧前缀被 maxTextChars 截掉了')
+    assert.ok(pending.text.includes('第二条'))
+    longCtx.disposeAll()
+  })
+  check('P1-03：reset 备份失败时中止，不删除长期记忆', () => {
+    const before = memory2.turns({ sessionId: 's-shared' }).length
+    const db = memory2.handle().db
+    const originalExec = db.exec.bind(db)
+    let failed = false
+    db.exec = (sql) => {
+      if (String(sql).trimStart().toUpperCase().startsWith('VACUUM INTO')) {
+        failed = true
+        throw new Error('forced-backup-failure')
+      }
+      return originalExec(sql)
+    }
+    let result
+    try {
+      result = memory2.reset({ backup: true })
+    } finally {
+      db.exec = originalExec
+    }
+    assert.equal(failed, true)
+    assert.equal(result?.ok, false)
+    assert.equal(result?.reason, 'backup-failed')
+    assert.equal(memory2.turns({ sessionId: 's-shared' }).length, before, '备份失败后仍删除了长期记忆')
   })
 
   ctx2.disposeAll()

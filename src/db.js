@@ -942,6 +942,9 @@ function ensureSchema(db, meta) {
   // v2.3.5（P0.5）：角色隔离。旧库幂等补列，旧数据 character_id='self'（单角色行为逐字不变）。
   ensureColumn(db, 'memory_turns', 'character_id', "character_id TEXT NOT NULL DEFAULT 'self'")
   ensureColumn(db, 'memory_facts', 'character_id', "character_id TEXT NOT NULL DEFAULT 'self'")
+  // v3.9.1（任务书 P1-02）：事实的证据轮次与生成算法（旧库补列，旧行为 null=不可追溯，不伪造）。
+  ensureColumn(db, 'memory_facts', 'source_turn_id', 'source_turn_id TEXT')
+  ensureColumn(db, 'memory_facts', 'source_algorithm', 'source_algorithm TEXT')
   ensureColumn(db, 'memory_episodes', 'character_id', "character_id TEXT NOT NULL DEFAULT 'self'")
   ensureColumn(db, 'entities', 'character_id', "character_id TEXT NOT NULL DEFAULT 'self'")
   // v2.3.7（schema 12）：删除 v2.3.5 的中性 narrative 标记列（语义归 App 文游插件，brain 不再保留）。

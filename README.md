@@ -20,6 +20,14 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v3.9.1：任务书第一阶段补丁（P1-02/P1-03）
+
+- 连发用户消息不再因 `maxTextChars` 截掉 Pending 旧前缀；`reset` 备份失败会中止（记忆/情绪/人格），
+  `/brain reset confirm` 如实报错，不会“备份失败仍全删”。
+- `memory_facts` 增加 `source_turn_id` / `source_algorithm`：规则事实记录来源轮次，LLM 补充标 `llm`，
+  旧数据字段为 NULL（不伪造）。
+- 全量 40 个入口通过。
+
 ## v3.9.0：任务书第一阶段（P0-01/P0-02/P1-01 + 长期记忆无损）
 
 - Pending 按首次接收角色固化；角色切换 / 重启后不会把 A 的消息配对给 B。

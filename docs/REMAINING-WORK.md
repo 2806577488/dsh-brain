@@ -1,7 +1,7 @@
-# 未完成项与风险报告（v3.9.0 任务书第一阶段后）
+# 未完成项与风险报告（v3.9.1 任务书第一阶段补丁后）
 
-**版本：** v3.9.0
-**测试基线：** 40 个入口全过（原 38 + 2 个任务书回归文件，`docs/evidence/full-suite-v390.txt`）
+**版本：** v3.9.1
+**测试基线：** 40 个入口全过（原 38 + 2 个任务书回归文件，`docs/evidence/full-suite-v391.txt`）
 **依据：** 用户《dsh-brain：Phase 1–4 跨阶段完整性修复与长期记忆架构升级任务书》及
 `docs/reports/taskbook-v390-audit.md`（独立审计摘要）。
 
@@ -18,7 +18,7 @@
 
 | 任务 | 状态 | 说明 |
 |---|---|---|
-| P0-01 Pending 首次接收确定角色 | **基本关闭** | `collector_pending` 主键含 `character_id`；内存 Pending 按 (session, character) 分槽；助手回复只与当前角色 Pending 配对；旧库旧行保留在未认领槽 `character_id=''`，不自动归属；角色切换/重启不改变原 Pending 所有权；`onTurn` 明确失败/清理失败不推进水位；同 `(session,seq)` 异主写入进隔离区。**剩余**：连发多条用户消息合并超过 `maxTextChars` 仍会头截断（见 §3）。 |
+| P0-01 Pending 首次接收确定角色 | **基本关闭** | `collector_pending` 主键含 `character_id`；内存 Pending 按 (session, character) 分槽；助手回复只与当前角色 Pending 配对；旧库旧行保留在未认领槽 `character_id=''`，不自动归属；角色切换/重启不改变原 Pending 所有权；`onTurn` 明确失败/清理失败不推进水位；同 `(session,seq)` 异主写入进隔离区。v3.9.1 起连发消息合并不再头截断。 |
 | P0-02 Consolidator 按角色隔离批次 | **基本关闭** | `unconsolidatedOwners` / 带固定 owner 的 `unconsolidatedTurns`；批次 owner 用模块私有 WeakMap 作用域贯穿 `applyFacts/rememberEpisode/appendSummary/markConsolidated/entityIngest/cognitiveIngest`；LLM 返回后二次校验批次仍属于该 owner；`runFactExtraction`/`runSummary` 也按角色分组；facts+episode+summary+mark 同一事务，失败整批回滚。**剩余**：commit 后的 entity/cognitive 步骤失败不会自动补偿；`characterNeedsRevision` 仍按全库轮数。
 
 **仍开放**：`handle()/entities()/characters()/boundaryFor()` 等低层直通、`events()/archives()/snapshot()`
@@ -33,20 +33,19 @@
 - **系统级限制**：Cordis 同进程 Host 插件共享 ctx，插件内无法认证调用者；真正的系统级隔离需 Host
   签发不可伪造的请求主体/能力。当前 P0-03 不能宣称完全达标。
 
-### P1-02 原始证据追溯
-- `memory_facts` 无 `source_turn_id` / 证据表：事实只能回到 session，不能定位具体轮次；LLM 事实合并/补充
-  来源、模型/算法版本未落库。
+### P1-02 原始证据追溯（部分推进）
+- v3.9.1：`memory_facts` 增加 `source_turn_id` / `source_algorithm`（旧库补列；规则事实记 turn id+rule，
+  LLM 补 llm；旧数据 NULL 不伪造）。**仍缺**：证据表/一事实多证据、模型版本、LLM 事实精确轮次。
 - `memory_summaries` 只有文本和 updated_at，无来源 turn 区间/版本；`cognitive_profile_events` 只有 reason；
   `mood_history` 只有规则码；`persona_changes` 自动/基线变化 refs 缺失或无历史。
 - `entity_facts` 的 LLM 结构化字段 `turn_id/session_id` 常为空。
 - `memory_episodes.turn_ids` 无外键且 API 不校验 turnIds 存在性（可悬空/伪造引用）。
 
 ### P1-03 长期记忆无损（剩余）
-- 连发用户消息超 `maxTextChars`（20000）时 `collect.js` 头截断，未入库原话丢失。
 - `appendSummary` 超长时头截断 + 覆盖式 UPSERT，无历史/版本；`memory_summaries` 可回退。
 - `mood_history` 超限按行删除；`persona_baseline` / `persona_traits` 覆盖无快照；
   `continuity_extension_data` 更新/迁移就地覆盖 `data_json`（timeline 只记版本摘要）。
-- `reset()` 默认先备份，但 `VACUUM INTO` 失败仍继续全删（无强制中止）；`removeFact` 无持久审计。
+- `removeFact` 无持久审计（`reset` 备份失败已中止：v3.9.1）。
 - S9 旧库合并会删除重复行与较旧评估（非无损历史）；共享重交付原地改写 content/provenance 且保留旧评估。
 - 采集 `pending` 原文未入库前的内存 Pending 不持久（仅内存 Map）；进程崩溃窗口仍存在。
 
@@ -57,14 +56,14 @@
 
 ## 4. 验证与证据
 
-- 全量：`docs/evidence/full-suite-v390.txt`（40 个入口全过）
-- 任务书回归：`test/v390-ownership.test.mjs`（9 项：Pending 归属、未认领、重启恢复、wm 焦点隔离、P0-03 裸 ID 拒绝）、
+- 全量：`docs/evidence/full-suite-v391.txt`（40 个入口全过）
+- 任务书回归：`test/v390-ownership.test.mjs`（11 项：Pending 归属、未认领、重启恢复、wm 焦点隔离、P0-03 裸 ID 拒绝、Pending 合并完整、reset 备份失败中止）、
   `test/v390-consolidate.test.mjs`（3 项：混合角色拆批、处理中切换绑定仍归原角色、失败整批回滚重试）
 - 独立审计：`docs/reports/taskbook-v390-audit.md`
 
 ## 5. 结论
 
-P0-01 / P0-02 / P1-01 已完成第一阶段（主链路与关键回归通过）；P1-03 关闭了最危险的原文轮次/事实删除与覆盖，
-但待处理消息截断、摘要/人格/领域扩展覆盖历史等仍待下一轮；**P0-03 与 P1-02 未达标**，
+P0-01 / P0-02 / P1-01 已完成第一阶段（主链路与关键回归通过）；P1-03 关闭了最危险的原文轮次/事实删除与覆盖、
+Pending 合并截断、reset 备份失败继续删，但仍剩摘要/人格/领域扩展覆盖历史等；**P0-03 与 P1-02 未达标**，
 不能宣称 Phase 1–4 全部完成。下一步按任务书继续：先补 P0-03 低层直通与观测面过滤（或明确 Host TCB 边界），
 再补 P1-02 证据链、P1-03 历史快照/防截断。
