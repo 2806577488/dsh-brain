@@ -271,6 +271,16 @@
 - 仍未达标：P1-02 精确模型名/版本、LLM 事实精确轮次、character 来源 refs；
   P1-03 剩余共享内容变更后不自动重新评估、真实崩溃注入测试等。
 
+## 26. v3.9.21 补丁（`569728d`，tag `v3.9.21`，package 3.9.21）
+
+- **P1-02（部分）**：`character_versions` 增加 `evidence_turn_ids` / `source_algorithm`（旧库幂等补列）；
+  `character.save` 接收来源轮次与生成算法并落库，`versions()` 输出这两个字段；
+  consolidator 角色步骤传入最后 8 轮证据 turn id，`/brain who revise` 同样传入。
+  `character.test` 断言新版本保留 `evidenceTurnIds` 与 `sourceAlgorithm='llm'`。
+- 全量 41 个入口 `TOTAL=41 FAIL=0`（`docs/evidence/full-suite-v3921.txt`）。
+- 仍未达标：P1-02 精确模型名/版本、LLM 事实精确轮次；P1-03 剩余共享内容变更后不自动重新评估、
+  真实崩溃注入测试等。
+
 ## 19. v3.9.14 补丁（`b72d396`，tag `v3.9.14`，package 3.9.14）
 
 - **P1-02（部分）**：`mood.history()` 返回的轨迹增加 `sourceSessionId` / `sourceSeq` 字段，可回溯到
