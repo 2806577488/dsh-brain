@@ -64,6 +64,7 @@ import { createPublicKnowledgeStore } from './public-knowledge.js'
 import { createDomainRegistry } from './domain-registry.js'
 import { rankEntityResolution } from './resolver.js'
 import { createLearningStore } from './learning.js'
+import { createRecall5Store } from './recall5.js'
 import { completeText, resolveRoute } from './llm.js'
 import { FACT_SYSTEM_PROMPT, SUMMARY_SYSTEM_PROMPT } from './prompts.js'
 import { clamp01, oneLine, shortId } from './store.js'
@@ -824,6 +825,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
   const markdownFile = path.join(dir, 'brain.md')
   let handle
   let learning
+  let recall5 = null
   let characters
   let entities
   let episodeRegistry
@@ -2236,6 +2238,17 @@ export function createMemoryService({ ctx, config, log, dir }) {
       // 容量只能约束当前上下文/索引，不能删除长期记忆。原文保留，consolidated 才是
       // 是否已整理的唯一标记；maxTurns 不再产生删除。
       evicted = 0
+      // v3.12.0（Phase 5 D1）：新原文入库后增量维护可重建倒排索引（只索引派生表，不动原文）。
+      try {
+        recall5Store()?.indexTurn({
+          id: entry.id,
+          characterId,
+          user: entry.user,
+          assistant: entry.assistant,
+        })
+      } catch (error) {
+        log('recall5-index-hook-failed', { message: error?.message ?? String(error) })
+      }
     })
     // v3.9.0（P0-01）：同一 (session, seq) 已有别的角色的轮次 → 不能把重放当成功吞掉。
     if (inserted === 0 && entry.seq !== null && entry.sessionId !== null) {
@@ -4097,6 +4110,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
     handle.transaction(() => {
       handle.db.exec('DELETE FROM memory_turns')
       handle.db.exec('DELETE FROM memory_derived_jobs')
+      handle.db.exec('DELETE FROM memory_search_terms')
       handle.db.exec('DELETE FROM memory_facts')
       handle.db.exec('DELETE FROM memory_fact_evidence')
       handle.db.exec('DELETE FROM memory_summaries')
@@ -4253,6 +4267,13 @@ export function createMemoryService({ ctx, config, log, dir }) {
     return identityPolicyNow() === 'self-fallback' ? DEFAULT_CHARACTER_ID : null
   }
 
+  /** v3.12.0（Phase 5）：原始记忆检索/索引存储（派生索引可重建）。 */
+  function recall5Store() {
+    if (handle === undefined) return null
+    if (recall5 === null) recall5 = createRecall5Store({ handle, log })
+    return recall5
+  }
+
   const service = {
     name: 'dsh-memory',
     config,
@@ -4291,6 +4312,68 @@ export function createMemoryService({ ctx, config, log, dir }) {
     rememberTurn,
     rememberEvent,
     events,
+    // v3.12.0（Phase 5 D1/D2）：原始记忆统一检索入口、原文精确定位、可重建索引。
+    recallSearch(options = {}) {
+      const characterId = scopeFromOptions(options)
+      if (typeof characterId !== 'string') {
+        return { ok: false, reason: 'character-required', evidence: [], total: 0, nextCursor: null, hasMore: false }
+      }
+      const store = recall5Store()
+      if (!store) return { ok: false, reason: 'memory-unavailable', evidence: [], total: 0 }
+      return store.searchTurns({
+        characterId,
+        query: options.query ?? options.text,
+        limit: options.limit,
+        cursor: options.cursor,
+        exactOnly: options.exactOnly === true,
+      })
+    },
+    /** 只返回完整原文轮次（user + assistant），不以摘要/事实/推断替代。 */
+    recallOriginal(query, options = {}) {
+      const characterId = scopeFromOptions(options)
+      if (typeof characterId !== 'string') return { ok: false, reason: 'character-required', turns: [], evidence: [], total: 0 }
+      const store = recall5Store()
+      if (!store) return { ok: false, reason: 'memory-unavailable', turns: [], evidence: [], total: 0 }
+      return store.recallOriginal({ characterId, query, limit: options.limit, cursor: options.cursor })
+    },
+    recallTurn(turnId, options = {}) {
+      const characterId = scopeFromOptions(options)
+      if (typeof characterId !== 'string') return { ok: false, reason: 'character-required' }
+      return recall5Store()?.recallTurn({ characterId, turnId }) ?? { ok: false, reason: 'memory-unavailable' }
+    },
+    recallTurnContext(turnId, options = {}) {
+      const characterId = scopeFromOptions(options)
+      if (typeof characterId !== 'string') return { ok: false, reason: 'character-required' }
+      return (
+        recall5Store()?.recallTurnContext({
+          characterId,
+          turnId,
+          before: options.before,
+          after: options.after,
+        }) ?? { ok: false, reason: 'memory-unavailable' }
+      )
+    },
+    /** 只重建索引表（不修改/不删除 memory_turns）；characterId 字符串可指定角色，不传则重建全部。 */
+    recallRebuildIndex(characterIdOrOptions) {
+      const store = recall5Store()
+      if (!store) return -1
+      let characterId
+      if (typeof characterIdOrOptions === 'string') characterId = characterIdOrOptions
+      else if (characterIdOrOptions === undefined) characterId = null
+      else characterId = scopeFromOptions(characterIdOrOptions)
+      if (characterId === null && characterIdOrOptions !== undefined) return -1
+      return store.rebuildIndex(characterId)
+    },
+    recallIndexStats(characterIdOrOptions) {
+      const store = recall5Store()
+      if (!store) return { terms: 0, indexedTurns: 0 }
+      let characterId
+      if (typeof characterIdOrOptions === 'string') characterId = characterIdOrOptions
+      else if (characterIdOrOptions === undefined) characterId = null
+      else characterId = scopeFromOptions(characterIdOrOptions)
+      if (characterId === null && characterIdOrOptions !== undefined) return { terms: 0, indexedTurns: 0 }
+      return store.indexStats(characterId)
+    },
     // v2.1.0：召回自学习（context 层调用；enabled=false 时全是 no-op）。
     recallLearning() {
       return { enabled: learning?.enabled === true, mode: learning?.mode ?? 'rule' }

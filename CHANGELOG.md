@@ -1,5 +1,21 @@
 # 变更记录
 
+## v3.12.0 — Phase 5 D1/D2：原始记忆统一检索、可重建索引与原文精确定位
+
+- 新增 `memory_search_terms` 可重建倒排索引（character_id/source_type/source_id/term/weight/updated_at
+  + lookup index），仅索引派生表，不改原文；新原文入库后增量维护，首次检索/重建可按角色补齐。
+- 新增 `src/recall5.js` + memory 服务方法：
+  - `recallSearch({sessionId?,query,limit,cursor,exactOnly})`：索引词项 + 精确短语 LIKE，
+    返回带 `kind/id/characterId/derived/trust/sourceTurnId/originalText` 的证据、total、`nextCursor/hasMore`；
+  - `recallOriginal(query,{sessionId,limit,cursor})`：只返回完整 user/assistant 原文轮次；
+  - `recallTurn(turnId,{sessionId})` / `recallTurnContext(turnId,{before,after})`：原文定位与同角色同会话窗口；
+  - `recallRebuildIndex(characterId?)` / `recallIndexStats(characterId?)`：索引重建与统计。
+- 所有入口强制角色作用域；跨角色 turn 返回 `character-mismatch`；多角色无作用域返回 `character-required`；
+  `reset` 清理 `memory_search_terms`。
+- 新增 `test/v3120-phase5-recall.test.mjs`（7 项：原文命中、recallOriginal、跨角色拒绝、上下文窗口、
+  cursor 续召、角色隔离、索引重建不改原文）；全量 **49 个入口**通过
+  （`docs/evidence/full-suite-v3120.txt`）。
+
 ## v3.11.4 — 阶段 B（P1）：召回学习自适应统计按角色隔离
 
 - `src/learning.js`：词权重 `recall_term_weights` 与特征权重 `recall_feature_weights` 用角色前缀 key

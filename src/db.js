@@ -178,6 +178,17 @@ const SCHEMA_SQL = [
      completed_at TEXT,
      UNIQUE(job_type, character_id, batch_key)
    )`,
+  // v3.12.0（任务书 Phase 5 D1）：原文可重建倒排索引（派生数据，不改/不替代 memory_turns）。
+  `CREATE TABLE IF NOT EXISTS memory_search_terms (
+     character_id TEXT NOT NULL,
+     source_type TEXT NOT NULL DEFAULT 'turn',
+     source_id TEXT NOT NULL,
+     term TEXT NOT NULL,
+     weight REAL NOT NULL DEFAULT 1,
+     updated_at TEXT NOT NULL,
+     PRIMARY KEY(character_id, source_type, source_id, term)
+   )`,
+  'CREATE INDEX IF NOT EXISTS idx_memory_search_terms_lookup ON memory_search_terms(character_id, source_type, term)',
   // v14（Phase 1）：情绪与人格也必须归属到角色——它们直接构成"角色独立人格"，
   // 不能跨角色共享。新库的 `character_id` **没有默认值**：写入必须显式给出角色（由 boundary 解析）。
   `CREATE TABLE IF NOT EXISTS mood_state (
