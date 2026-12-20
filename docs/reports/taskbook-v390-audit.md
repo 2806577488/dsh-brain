@@ -84,3 +84,17 @@
 3. **P1-03**：移除待处理消息头截断（保留全句/溢出记录）、摘要/情绪/人格/领域扩展使用不可变历史或
    revision 表；reset 备份失败中止；S9 合并前存快照；补崩溃/重放测试。
 4. 最后再宣称 Phase 1–4 收口，并更新本报告为绑定新 commit/tag 的版本。
+
+## 6. v3.9.1 补丁（`03e985f`，tag `v3.9.1`，package 3.9.1）
+
+- **P1-03**：`collect.js` 的 `rememberPending` 不再在合并超过 `maxTextChars` 时头截断旧消息；
+  `memory/mood/persona` 的 `reset` 在要求备份却 `VACUUM INTO` 失败时立即返回
+  `{ok:false, reason:'backup-failed'}` 并中止，`/brain reset confirm` 显示中止（kind=error）。
+- **P1-02（部分）**：`memory_facts` 增加 `source_turn_id` / `source_algorithm`（幂等补列）；
+  规则事实写来源 turn id + `rule`，LLM 补充标 `llm`；合并用 COALESCE 只补空来源，不覆盖已有证据；
+  旧数据/无法确认来源保持 NULL，不伪造。
+- 测试：`v390-ownership` 增至 11 项（新增 Pending 合并完整、reset 备份失败不删数据），
+  `v390-consolidate` 校验规则事实来源；全量 40 入口 `TOTAL=40 FAIL=0`
+  （`docs/evidence/full-suite-v391.txt`，对应代码提交 `03e985f`）。
+- 仍未达标项与 §4 相同：**P0-03、P1-02 主体、P1-03 剩余历史/截断/审计问题未关闭**；
+  本报告不构成 Phase 1–4 完成的声明。
