@@ -1,5 +1,18 @@
 # 变更记录
 
+## v3.11.4 — 阶段 B（P1）：召回学习自适应统计按角色隔离
+
+- `src/learning.js`：词权重 `recall_term_weights` 与特征权重 `recall_feature_weights` 用角色前缀 key
+  （`self`/空沿用旧无前缀 key 兼容迁移，其他角色 `c:<characterId>|…`）；`termWeights/termFactor/
+  featureWeights/writeTerm` 全部接受 characterId。
+- `recall_misses` / `recall_item_stats` 增加 `character_id`（旧库幂等补列）；`recordMiss`/`recordInjection`/
+  `applyAttribution`/`recentMisses`/`topTerms`/`stats` 接受并按角色过滤；`stats` 的 items/misses 按角色统计。
+- memory 服务包装与 context 调用链（buildContextText / noteInjection / finalizeInjection / applyAttribution /
+  recordRecallMiss / /brain learn）传当前角色；`recallFeatureWeights(characterId)`、`recallTermFactor(terms,
+  characterId)` 等供内部按角色使用。
+- 新增 `test/v3114-learning-role-scope.test.mjs`（6 项）；全量 **48 个入口**通过
+  （`docs/evidence/full-suite-v3114.txt`）。
+
 ## v3.11.3 — 阶段 B（P1）：access 自适应状态按角色隔离 + 安全边界文档
 
 - `context.js`：access shadow 统计由单一 `meta` key/缓存改为按角色作用域：

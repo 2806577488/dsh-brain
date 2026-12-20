@@ -69,8 +69,9 @@
 - 其它会话临时状态（最近用户文本、注入冷却、lastRecall、Pending 注入归因）在 v2.5.0 起已用
   `observationKey(sessionId, characterId)` 按会话+角色分槽；工作记忆焦点 `wm_state` 主键包含
   `character_id`。
-- 仍需后续轮次审计：`recall_item_stats`（按 memory_id，全局表）、`recall_term_weights` /
-  `recall_feature_weights` / `recall_misses` 等学习统计目前仍非按角色分表（跨角色可能共享权重）。
+- v3.11.4 起召回学习统计也按角色作用域：词/特征权重使用带角色前缀的 key（self/空沿用旧 key 兼容）；
+  `recall_misses` / `recall_item_stats` 记录 `character_id`，统计/读取按角色过滤。
+- 仍需后续轮次审计：其他非召回学习类的全局辅助索引（Phase 5 索引设计时需要显式角色列）。
 
 ## 6. 复核入口
 

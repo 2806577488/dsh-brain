@@ -3172,7 +3172,10 @@ export function createMemoryService({ ctx, config, log, dir }) {
     const now = options.now ?? Date.now()
     const snippetChars = options.snippetChars ?? 120
     // v2.1.0：召回打分乘上学习到的 term / 特征权重（没有学习数据时全为 1）。
-    const featureWeights = learning !== undefined ? learning.featureWeights() : { relevance: 1, salience: 1, recency: 1, topic: 1, affection: 1 }
+    const featureWeights =
+      learning !== undefined
+        ? learning.featureWeights(characterId ?? '')
+        : { relevance: 1, salience: 1, recency: 1, topic: 1, affection: 1 }
     const scored = []
     for (const turn of rows) {
       if (isNoiseTurn(turn)) continue
@@ -3213,7 +3216,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
       }
       for (const gram of queryGrams) if (grams.has(gram)) matchedTerms.push(gram)
       const uniqueMatchedTerms = [...new Set(matchedTerms)].slice(0, 10)
-      const learnedTerm = learning !== undefined ? learning.termFactor(uniqueMatchedTerms) : 1
+      const learnedTerm = learning !== undefined ? learning.termFactor(uniqueMatchedTerms, characterId ?? '') : 1
       const baseScore =
         featureWeights.relevance * relevance * 0.55 +
         featureWeights.topic * topicOverlap * 0.2 +
@@ -3431,7 +3434,10 @@ export function createMemoryService({ ctx, config, log, dir }) {
     const now = options.now ?? Date.now()
     const queryGrams = bigrams(normalizeFactText(query))
     if (queryGrams.size === 0) return []
-    const featureWeights = learning !== undefined ? learning.featureWeights() : { relevance: 1, salience: 1, recency: 1, topic: 1, affection: 1 }
+    const featureWeights =
+      learning !== undefined
+        ? learning.featureWeights(characterId ?? '')
+        : { relevance: 1, salience: 1, recency: 1, topic: 1, affection: 1 }
     const episodeWhere = []
     const episodeParams = []
     if (characterId !== undefined) {
@@ -3459,7 +3465,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
       const recency = 1 / (1 + ageDays / 14)
       const salience = clamp01(episode.salience, 0.5)
       const matchedTerms = terms.filter((term) => queryGrams.has(term) || normalizeFactText(query).includes(term)).slice(0, 8)
-      const learnedTerm = learning !== undefined ? learning.termFactor(matchedTerms) : 1
+      const learnedTerm = learning !== undefined ? learning.termFactor(matchedTerms, characterId ?? '') : 1
       const baseScore =
         featureWeights.relevance * relevance * 0.55 + featureWeights.salience * salience * 0.3 + featureWeights.recency * recency * 0.15
       const score = baseScore * learnedTerm
@@ -4289,17 +4295,17 @@ export function createMemoryService({ ctx, config, log, dir }) {
     recallLearning() {
       return { enabled: learning?.enabled === true, mode: learning?.mode ?? 'rule' }
     },
-    recallFeatureWeights() {
-      return learning?.featureWeights() ?? { relevance: 1, salience: 1, recency: 1, topic: 1, affection: 1 }
+    recallFeatureWeights(characterId = '') {
+      return learning?.featureWeights(characterId) ?? { relevance: 1, salience: 1, recency: 1, topic: 1, affection: 1 }
     },
-    recallTermFactor(terms) {
-      return learning?.termFactor(terms) ?? 1
+    recallTermFactor(terms, characterId = '') {
+      return learning?.termFactor(terms, characterId) ?? 1
     },
-    recordRecallInjection(items) {
-      return learning?.recordInjection(items) ?? 0
+    recordRecallInjection(items, characterId = '') {
+      return learning?.recordInjection(items, characterId) ?? 0
     },
-    applyRecallAttribution(input) {
-      const result = learning?.applyAttribution(input) ?? { ok: false, reason: 'disabled' }
+    applyRecallAttribution(input, characterId = '') {
+      const result = learning?.applyAttribution({ ...(input ?? {}), characterId }) ?? { ok: false, reason: 'disabled' }
       // v2.3.6（P0.6）：学习层的 used 信号 = 用户"用上了这条"的既有确认信号（不新造事件）。
       try {
         const used = Array.isArray(input?.attribution?.usedIds) ? input.attribution.usedIds.length : 0
@@ -4319,8 +4325,8 @@ export function createMemoryService({ ctx, config, log, dir }) {
       }
       return result
     },
-    learningStats() {
-      return learning?.stats() ?? { enabled: false }
+    learningStats(characterId = '') {
+      return learning?.stats(characterId) ?? { enabled: false }
     },
     resetRecallLearning() {
       return learning?.reset() ?? false

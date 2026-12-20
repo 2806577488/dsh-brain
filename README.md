@@ -20,6 +20,11 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v3.11.4：召回学习自适应统计按角色隔离
+
+- 词权重/特征权重用角色前缀 key；recall_misses/recall_item_stats 加 character_id；learning 读写 API 与
+  context 调用链按角色作用域。全量 48 入口通过。
+
 ## v3.11.3：access 自适应状态按角色隔离与安全边界文档
 
 - access shadow 统计/auto 切换态按角色隔离，reset 仅清当前角色；新增 `docs/SECURITY-BOUNDARY.md`

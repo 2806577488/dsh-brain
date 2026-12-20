@@ -631,7 +631,7 @@ export function buildContextText(input) {
   const affection = Number(moodState?.self?.affection ?? 0.5)
   const featureWeights =
     memory && typeof memory.recallFeatureWeights === 'function'
-      ? memory.recallFeatureWeights()
+      ? memory.recallFeatureWeights(scopedCharacter)
       : { relevance: 1, salience: 1, recency: 1, topic: 1, affection: 1 }
   if (affection >= 0.6) {
     // 好感度高 → 关系/陪伴类情节优先（学习到的 affection 特征权重可放大/收窄）。
@@ -1630,7 +1630,7 @@ export function createContextService({ ctx, config, log }) {
     // v2.5.0：没有会话就不记录归因（不再借用"最近活动会话"）。
     const key = typeof sessionId === 'string' ? sessionId : ''
     try {
-      if (memory && typeof memory.recordRecallInjection === 'function') memory.recordRecallInjection(sources)
+      if (memory && typeof memory.recordRecallInjection === 'function') memory.recordRecallInjection(sources, characterId)
     } catch (error) {
       log('recall-injection-failed', { message: error?.message ?? String(error) })
     }
@@ -1645,9 +1645,9 @@ export function createContextService({ ctx, config, log }) {
   }
 
   /** 把 rule 归因 + （可选）judge 结果应用掉。 */
-  function applyAttribution(memory, items, attribution, sessionId) {
+  function applyAttribution(memory, items, attribution, sessionId, characterId = '') {
     try {
-      memory.applyRecallAttribution({ items, attribution })
+      memory.applyRecallAttribution({ items, attribution }, characterId)
       if (
         Array.isArray(attribution.missedTopicTerms) &&
         attribution.missedTopicTerms.length > 0 &&
@@ -1655,6 +1655,7 @@ export function createContextService({ ctx, config, log }) {
       ) {
         memory.recordRecallMiss({
           sessionId,
+          characterId,
           at: new Date().toISOString(),
           terms: attribution.missedTopicTerms,
           sourceText: 'judge-missed-topic',
@@ -1696,7 +1697,7 @@ export function createContextService({ ctx, config, log }) {
       mode: info.mode,
     })
     if (info.mode !== 'llm' || judgeInFlight) {
-      applyAttribution(memory, items, attribution, key)
+      applyAttribution(memory, items, attribution, key, characterId)
       return
     }
     judgeInFlight = true
@@ -1714,11 +1715,11 @@ export function createContextService({ ctx, config, log }) {
           attribution.scores = scores
           attribution.missedTopicTerms = judged.missedTopicTerms
         }
-        applyAttribution(memory, items, attribution, key)
+        applyAttribution(memory, items, attribution, key, characterId)
       })
       .catch((error) => {
         log('recall-judge-failed', { message: error?.message ?? String(error) })
-        applyAttribution(memory, items, attribution, key)
+        applyAttribution(memory, items, attribution, key, characterId)
       })
       .finally(() => {
         judgeInFlight = false
@@ -1828,6 +1829,7 @@ export function createContextService({ ctx, config, log }) {
               if (terms.length > 0) {
                 memory.recordRecallMiss({
                   sessionId,
+                  characterId: collectCharacter,
                   turn: Number.isFinite(event.data?.turn) ? Number(event.data.turn) : null,
                   at: new Date(at).toISOString(),
                   terms,
@@ -2615,7 +2617,7 @@ export function buildCommandDefinition({ ctx, config, log }) {
         const query = args.slice(1).join(' ').trim()
         return recallView({ memory, context, query, sessionId })
       }
-      if (command === 'learn' || command === '学习') return learningView({ memory })
+      if (command === 'learn' || command === '学习') return learningView({ memory, sessionId })
       if (command === 'mood') return moodView({ mood, memory, sessionId })
       if (command === 'persona') return personaView({ persona, memory, sessionId })
       if (command === 'profile' || command === '角色') return profileView({ config })
@@ -2864,11 +2866,13 @@ function recallView({ memory, context, query, sessionId }) {
 }
 
 /** `/brain learn`：召回自学习效果（命中率 / top 学到的词 / 最近 misses / 特征权重）。 */
-function learningView({ memory }) {
+function learningView({ memory, sessionId = '' }) {
   if (!memory || typeof memory.learningStats !== 'function') return { kind: 'error', text: missing('记忆') }
   let stats
   try {
-    stats = memory.learningStats()
+    const characterId =
+      typeof memory.characterForSession === 'function' ? memory.characterForSession(sessionId) ?? '' : ''
+    stats = memory.learningStats(characterId)
   } catch (error) {
     return { kind: 'error', text: `读取学习统计失败：${error?.message ?? String(error)}` }
   }

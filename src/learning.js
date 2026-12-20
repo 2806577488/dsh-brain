@@ -347,14 +347,34 @@ export function forgetTopicTerms(text, previousText = '') {
     .slice(0, 10)
 }
 
-/** 读特征权重（缺行按 1）。 */
-export function readFeatureWeights(handle) {
+/** v3.11.4（P1）：学习权重按角色作用域。self/空沿用旧无前缀 key（兼容迁移），其他角色用 `c:<id>|` 前缀。 */
+function learningScope(characterId) {
+  return typeof characterId === 'string' ? characterId.trim() : ''
+}
+
+function learningKey(value, characterId) {
+  const scope = learningScope(characterId)
+  return scope.length === 0 || scope === 'self' ? value : `c:${scope}|${value}`
+}
+
+function learningPrefix(characterId) {
+  const scope = learningScope(characterId)
+  return scope.length === 0 || scope === 'self' ? '' : `c:${scope}|`
+}
+
+/** 读特征权重（缺行按 1）；可按 characterId 读取角色作用域 key。 */
+export function readFeatureWeights(handle, characterId = '') {
   const result = {}
   for (const feature of FEATURE_NAMES) result[feature] = 1
   try {
+    const prefix = learningPrefix(characterId)
     for (const row of handle.db.prepare('SELECT feature, weight FROM recall_feature_weights').all()) {
-      if (FEATURE_NAMES.includes(row.feature) && Number.isFinite(Number(row.weight))) {
-        result[row.feature] = Number(row.weight)
+      if (!Number.isFinite(Number(row.weight))) continue
+      if (prefix.length === 0) {
+        if (FEATURE_NAMES.includes(row.feature)) result[row.feature] = Number(row.weight)
+      } else if (typeof row.feature === 'string' && row.feature.startsWith(prefix)) {
+        const feature = row.feature.slice(prefix.length)
+        if (FEATURE_NAMES.includes(feature)) result[feature] = Number(row.weight)
       }
     }
   } catch {
@@ -390,13 +410,13 @@ export function createLearningStore({ handle, config = {}, log = () => {} }) {
    * v2.3.1：`recallLearningEnabled === false` 时**连读都不读**（直接返回全 1），
    * 避免"关了开关但老库里的学习数据还在影响召回"。
    */
-  function featureWeights() {
+  function featureWeights(characterId = '') {
     if (!enabled) return neutralFeatureWeights()
-    return readFeatureWeights(handle)
+    return readFeatureWeights(handle, characterId)
   }
 
   /** 查询若干 term 已学到的权重（只返回库里有的）。 */
-  function termWeights(terms) {
+  function termWeights(terms, characterId = '') {
     const result = new Map()
     if (!enabled) return result
     const unique = [...new Set((Array.isArray(terms) ? terms : []).map(normalizeTerm).filter((term) => term.length >= 2))].slice(
@@ -406,10 +426,13 @@ export function createLearningStore({ handle, config = {}, log = () => {} }) {
     if (unique.length === 0) return result
     try {
       const placeholders = unique.map(() => '?').join(',')
+      const prefix = learningPrefix(characterId)
+      const keys = unique.map((term) => `${prefix}${term}`)
       for (const row of handle.db
         .prepare(`SELECT term, weight FROM recall_term_weights WHERE term IN (${placeholders})`)
-        .all(...unique)) {
-        result.set(row.term, Number(row.weight))
+        .all(...keys)) {
+        const term = prefix.length > 0 && row.term.startsWith(prefix) ? row.term.slice(prefix.length) : row.term
+        result.set(term, Number(row.weight))
       }
     } catch {
       /* 缺表时按 1 */
@@ -421,17 +444,18 @@ export function createLearningStore({ handle, config = {}, log = () => {} }) {
    * 把一个记忆片段的检索词折算成整体倍率（几何平均；未学过的词不影响）。
    * 例：两个词 1.2 / 0.8 → 0.98；一个词 1.5 → 1.5。
    */
-  function termFactor(terms) {
+  function termFactor(terms, characterId = '') {
     if (!enabled) return 1
-    const weights = [...termWeights(terms).values()].filter((weight) => Number.isFinite(weight) && weight > 0)
+    const weights = [...termWeights(terms, characterId).values()].filter((weight) => Number.isFinite(weight) && weight > 0)
     if (weights.length === 0) return 1
     const meanLog = weights.reduce((total, weight) => total + Math.log(weight), 0) / weights.length
     return clamp(Math.exp(meanLog), 0.25, 3)
   }
 
   /** 注入计数（只记注入，归因在下一轮做）。 */
-  function recordInjection(items) {
+  function recordInjection(items, characterId = '') {
     if (!enabled) return 0
+    const owner = learningScope(characterId) || null
     let recorded = 0
     const at = new Date().toISOString()
     for (const item of Array.isArray(items) ? items : []) {
@@ -439,11 +463,12 @@ export function createLearningStore({ handle, config = {}, log = () => {} }) {
       try {
         handle.db
           .prepare(
-            `INSERT INTO recall_item_stats(memory_id, injected, used, ignored, usefulness, updated_at)
-             VALUES(?, 1, 0, 0, 0.5, ?)
-             ON CONFLICT(memory_id) DO UPDATE SET injected = injected + 1, updated_at = excluded.updated_at`,
+            `INSERT INTO recall_item_stats(memory_id, injected, used, ignored, usefulness, updated_at, character_id)
+             VALUES(?, 1, 0, 0, 0.5, ?, ?)
+             ON CONFLICT(memory_id) DO UPDATE SET injected = injected + 1, updated_at = excluded.updated_at,
+               character_id = COALESCE(recall_item_stats.character_id, excluded.character_id)`,
           )
-          .run(item.id, at)
+          .run(item.id, at, owner)
         recorded += 1
       } catch (error) {
         log('recall-injection-record-failed', { message: error?.message ?? String(error) })
@@ -462,10 +487,11 @@ export function createLearningStore({ handle, config = {}, log = () => {} }) {
   }
 
   /** 写一条 term（按天衰减后套用 fn）。 */
-  function writeTerm(term, fn, field) {
+  function writeTerm(term, fn, field, characterId = '') {
     const normalized = normalizeTerm(term)
     if (normalized.length < 2) return
-    const row = readTerm(normalized)
+    const key = learningKey(normalized, characterId)
+    const row = readTerm(key)
     const now = Date.now()
     const base = decayWeight(row?.weight ?? 1, row?.updated_at, now, decayPerDay)
     // term 权重用 weightMin（0.4）做地板，避免通用词被压到 0.19 后挤掉真正有用的词。
@@ -479,7 +505,7 @@ export function createLearningStore({ handle, config = {}, log = () => {} }) {
            ON CONFLICT(term) DO UPDATE SET weight = excluded.weight, hits = excluded.hits,
              misses = excluded.misses, updated_at = excluded.updated_at`,
         )
-        .run(normalized, next, hits, misses, new Date(now).toISOString())
+        .run(key, next, hits, misses, new Date(now).toISOString())
     } catch (error) {
       log('recall-term-write-failed', { message: error?.message ?? String(error) })
     }
@@ -489,7 +515,7 @@ export function createLearningStore({ handle, config = {}, log = () => {} }) {
    * 应用一次归因：单条 usefulness + term 权重 + 全局特征权重。
    * @param {{items: object[], attribution: object, assistantText?: string, nextUserText?: string}} input
    */
-  function applyAttribution({ items, attribution }) {
+  function applyAttribution({ items, attribution, characterId = '' }) {
     if (!enabled || attribution === undefined || attribution === null) return { ok: false, reason: 'disabled' }
     const list = (Array.isArray(items) ? items : []).filter((item) => typeof item?.id === 'string')
     if (list.length === 0) return { ok: false, reason: 'no-items' }
@@ -504,13 +530,14 @@ export function createLearningStore({ handle, config = {}, log = () => {} }) {
       handle.transaction(() => {
         // 1) 单条记忆注入/命中/忽略 + usefulness EMA。
         const itemStatement = handle.db.prepare(
-          `INSERT INTO recall_item_stats(memory_id, injected, used, ignored, usefulness, updated_at)
-           VALUES(?, 0, ?, ?, ?, ?)
+          `INSERT INTO recall_item_stats(memory_id, injected, used, ignored, usefulness, updated_at, character_id)
+           VALUES(?, 0, ?, ?, ?, ?, ?)
            ON CONFLICT(memory_id) DO UPDATE SET
              used = used + excluded.used,
              ignored = ignored + excluded.ignored,
              usefulness = excluded.usefulness,
-             updated_at = excluded.updated_at`,
+             updated_at = excluded.updated_at,
+             character_id = COALESCE(recall_item_stats.character_id, excluded.character_id)`,
         )
         for (const item of list) {
           const score = Number.isFinite(Number(scores[item.id]))
@@ -520,7 +547,14 @@ export function createLearningStore({ handle, config = {}, log = () => {} }) {
               : 0
           const row = handle.db.prepare('SELECT usefulness FROM recall_item_stats WHERE memory_id = ?').get(item.id)
           const usefulness = nextUsefulness(row?.usefulness ?? 0.5, score, usefulnessAlpha)
-          itemStatement.run(item.id, score > 0 ? 1 : 0, score > 0 ? 0 : 1, usefulness, at)
+          itemStatement.run(
+            item.id,
+            score > 0 ? 1 : 0,
+            score > 0 ? 0 : 1,
+            usefulness,
+            at,
+            learningScope(characterId) || null,
+          )
           updatedItems += 1
           // 2) 全局特征权重：预测分（注入时得分）vs 实际 use 的误差。
           const predicted = clamp(Number(item.score) || 0, 0, 1)
@@ -528,7 +562,7 @@ export function createLearningStore({ handle, config = {}, log = () => {} }) {
           if (Math.abs(error) >= 0.02 && item.features !== null && typeof item.features === 'object') {
             for (const [feature, value] of Object.entries(item.features)) {
               if (!FEATURE_NAMES.includes(feature) || !Number.isFinite(Number(value))) continue
-              const current = featureWeights()[feature] ?? 1
+              const current = featureWeights(characterId)[feature] ?? 1
               // 不对称更新：ignored 只轻轻降（×0.5），used 正常升；并限制在 [0.5,1.5]。
               const effectiveError = error < 0 ? error * 0.5 : error
               const next = clamp(
@@ -542,7 +576,7 @@ export function createLearningStore({ handle, config = {}, log = () => {} }) {
                   `INSERT INTO recall_feature_weights(feature, weight, updated_at) VALUES(?, ?, ?)
                    ON CONFLICT(feature) DO UPDATE SET weight = excluded.weight, updated_at = excluded.updated_at`,
                 )
-                .run(feature, next, at)
+                .run(learningKey(feature, characterId), next, at)
               updatedFeatures += 1
             }
           }
@@ -556,7 +590,7 @@ export function createLearningStore({ handle, config = {}, log = () => {} }) {
           if (term.length >= 2) usedTermSet.add(term)
         }
         for (const term of usedTermSet) {
-          writeTerm(term, (weight) => weight * (1 + learningRate), 'hits')
+          writeTerm(term, (weight) => weight * (1 + learningRate), 'hits', characterId)
           updatedTerms += 1
         }
         const demoted = new Set()
@@ -570,7 +604,7 @@ export function createLearningStore({ handle, config = {}, log = () => {} }) {
         }
         for (const term of demoted) {
           if (usedTermSet.has(term)) continue
-          writeTerm(term, (weight) => weight * (1 - learningRate), 'misses')
+          writeTerm(term, (weight) => weight * (1 - learningRate), 'misses', characterId)
           updatedTerms += 1
         }
       })
@@ -590,7 +624,7 @@ export function createLearningStore({ handle, config = {}, log = () => {} }) {
   }
 
   /** 记录遗忘信号并加权相关词（下一轮召回优先）。 */
-  function recordMiss({ sessionId, turn, at, terms, sourceText }) {
+  function recordMiss({ sessionId, turn, at, terms, sourceText, characterId = '' }) {
     // v2.3.1：学习关闭时连表都不落（否则"关了开关"仍会写 recall_misses/term 权重）。
     if (!enabled) return { ok: false, reason: 'disabled' }
     const list = (Array.isArray(terms) ? terms : [])
@@ -600,15 +634,16 @@ export function createLearningStore({ handle, config = {}, log = () => {} }) {
     if (list.length === 0) return { ok: false, reason: 'no-terms' }
     try {
       handle.db
-        .prepare('INSERT INTO recall_misses(session_id, turn, at, terms, source_text) VALUES(?, ?, ?, ?, ?)')
+        .prepare('INSERT INTO recall_misses(session_id, turn, at, terms, source_text, character_id) VALUES(?, ?, ?, ?, ?, ?)')
         .run(
           typeof sessionId === 'string' ? sessionId : null,
           Number.isFinite(Number(turn)) ? Math.round(Number(turn)) : null,
           typeof at === 'string' ? at : new Date().toISOString(),
           list.join(' '),
           String(sourceText ?? '').slice(0, 400),
+          learningScope(characterId) || null,
         )
-      for (const term of list) writeTerm(term, (weight) => weight * missBoost, 'misses')
+      for (const term of list) writeTerm(term, (weight) => weight * missBoost, 'misses', characterId)
       log('recall-miss', { terms: list, sourceChars: String(sourceText ?? '').length })
       return { ok: true, terms: list }
     } catch (error) {
@@ -618,18 +653,27 @@ export function createLearningStore({ handle, config = {}, log = () => {} }) {
   }
 
   /** 最近 miss（新→旧）。 */
-  function recentMisses(limit = 5) {
+  function recentMisses(limit = 5, characterId = '') {
     if (!enabled || limit <= 0) return []
     try {
-      return handle.db
-        .prepare('SELECT * FROM recall_misses ORDER BY id DESC LIMIT ?')
-        .all(limit)
-        .map((row) => ({
+      const scope = learningScope(characterId)
+      const rows =
+        scope.length === 0
+          ? handle.db.prepare('SELECT * FROM recall_misses ORDER BY id DESC LIMIT ?').all(limit)
+          : scope === 'self'
+            ? handle.db
+                .prepare("SELECT * FROM recall_misses WHERE character_id IS NULL OR character_id = 'self' ORDER BY id DESC LIMIT ?")
+                .all(limit)
+            : handle.db
+                .prepare('SELECT * FROM recall_misses WHERE character_id = ? ORDER BY id DESC LIMIT ?')
+                .all(scope, limit)
+      return rows.map((row) => ({
           at: row.at,
           sessionId: row.session_id,
           turn: row.turn,
           terms: splitTerms(row.terms),
           sourceText: row.source_text,
+          characterId: row.character_id ?? null,
         }))
     } catch {
       return []
@@ -637,14 +681,25 @@ export function createLearningStore({ handle, config = {}, log = () => {} }) {
   }
 
   /** top 学到的词（偏离 1 最多的）。 */
-  function topTerms(limit = 8) {
+  function topTerms(limit = 8, characterId = '') {
     if (!enabled) return []
     try {
-      return handle.db
+      const prefix = learningPrefix(characterId)
+      const rows = handle.db
         .prepare(
-          'SELECT term, weight, hits, misses FROM recall_term_weights ORDER BY ABS(weight - 1) DESC, weight DESC LIMIT ?',
+          'SELECT term, weight, hits, misses FROM recall_term_weights ORDER BY ABS(weight - 1) DESC, weight DESC',
         )
-        .all(limit)
+        .all()
+      const selected = []
+      for (const row of rows) {
+        if (prefix.length === 0) {
+          if (typeof row.term === 'string' && !row.term.startsWith('c:')) selected.push(row)
+        } else if (typeof row.term === 'string' && row.term.startsWith(prefix)) {
+          selected.push({ ...row, term: row.term.slice(prefix.length) })
+        }
+        if (selected.length >= limit) break
+      }
+      return selected
         .map((row) => ({
           term: row.term,
           weight: Number(row.weight),
@@ -657,7 +712,7 @@ export function createLearningStore({ handle, config = {}, log = () => {} }) {
   }
 
   /** 学习统计（/brain learn 与 snapshot）。 */
-  function stats() {
+  function stats(characterId = '') {
     const result = {
       enabled,
       mode,
@@ -673,19 +728,23 @@ export function createLearningStore({ handle, config = {}, log = () => {} }) {
     }
     if (!enabled) return result
     try {
-      result.features = featureWeights()
-      result.topTerms = topTerms(8)
-      result.recentMisses = recentMisses(5)
+      result.features = featureWeights(characterId)
+      result.topTerms = topTerms(8, characterId)
+      result.recentMisses = recentMisses(5, characterId)
+      const scope = learningScope(characterId)
+      const owner = scope || null
+      const whereOwner = scope.length === 0 ? '' : scope === 'self' ? "WHERE (character_id IS NULL OR character_id = 'self')" : 'WHERE character_id = ?'
+      const params = scope.length === 0 || scope === 'self' ? [] : [scope]
       const row = handle.db
-        .prepare('SELECT COUNT(*) AS tracked, COALESCE(SUM(injected),0) AS injected, COALESCE(SUM(used),0) AS used, COALESCE(SUM(ignored),0) AS ignored FROM recall_item_stats')
-        .get()
+        .prepare(`SELECT COUNT(*) AS tracked, COALESCE(SUM(injected),0) AS injected, COALESCE(SUM(used),0) AS used, COALESCE(SUM(ignored),0) AS ignored FROM recall_item_stats ${whereOwner}`)
+        .get(...params)
       result.items.tracked = Number(row?.tracked) || 0
       result.items.injected = Number(row?.injected) || 0
       result.items.used = Number(row?.used) || 0
       result.items.ignored = Number(row?.ignored) || 0
       const judgments = result.items.used + result.items.ignored
       result.items.hitRate = judgments > 0 ? result.items.used / judgments : 0
-      const misses = handle.db.prepare('SELECT COUNT(*) AS c FROM recall_misses').get()
+      const misses = handle.db.prepare(`SELECT COUNT(*) AS c FROM recall_misses ${whereOwner}`).get(...params)
       result.misses = Number(misses?.c) || 0
     } catch {
       /* 缺表时返回空统计 */
