@@ -3967,6 +3967,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
       for (const table of [
         'continuity_artifacts',
         'continuity_extension_data',
+        'continuity_extension_history',
         'continuity_actions',
         'continuity_decisions',
         'continuity_knowledge',

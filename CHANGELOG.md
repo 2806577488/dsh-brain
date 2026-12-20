@@ -1,5 +1,13 @@
 # 变更记录
 
+## v3.9.8 — 领域扩展快照更新前保留不可变历史（P1-03）
+
+- `continuity_extension_data` 每次更新（含并发插入后转更新）前，把旧快照整行写入
+  `continuity_extension_history`（含旧 data_json/domain/schema/status/updated_at）；
+  `memory.reset` 一并清理该历史表。
+- 测试：`followup-v382` 连续更新同一扩展并断言旧 `data_json` 仍可追溯；全量 40 入口通过
+  （`docs/evidence/full-suite-v398.txt`）。
+
 ## v3.9.7 — 共享快照重交付/撤销前保留不可变历史（P1-03）
 
 - 新增 `shared_knowledge_history` 表：共享快照在重交付（redelivered）、撤销/换绑

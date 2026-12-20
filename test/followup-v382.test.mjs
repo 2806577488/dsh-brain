@@ -422,6 +422,17 @@ try {
     assert.equal(written.ok, true)
     assert.equal(written.extension.status, 'unknown-domain')
     assert.equal(written.extension.unknown, true)
+    // v3.9.8（P1-03）：扩展快照更新前保留不可变历史。
+    const rewritten = store.upsertExtension(
+      'rec-unknown',
+      { domainKey: 'ghost_zone', schemaVersion: 1, data: { anything: 2 } },
+      { characterId: 'c-A' },
+    )
+    assert.equal(rewritten.ok, true)
+    const old = handle2.db
+      .prepare("SELECT data_json FROM continuity_extension_history WHERE character_id = 'c-A' AND record_id = 'rec-unknown' ORDER BY id ASC LIMIT 1")
+      .get()
+    assert.ok(old !== undefined && JSON.parse(old.data_json).anything === 1, '扩展更新前没有保留旧快照')
   })
 
   check('registry.replace：schemaVersion 不允许回退', () => {

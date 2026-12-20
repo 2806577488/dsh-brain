@@ -309,6 +309,21 @@ const EXTENSION_SCHEMA_SQL = [
      updated_at TEXT NOT NULL,
      UNIQUE(character_id, record_id)
    )`,
+  // v3.9.8（任务书 P1-03）：扩展快照每次更新前保存不可变历史副本。
+  `CREATE TABLE IF NOT EXISTS continuity_extension_history (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     character_id TEXT NOT NULL,
+     record_id TEXT NOT NULL,
+     domain_key TEXT NOT NULL,
+     schema_version INTEGER NOT NULL,
+     data_json TEXT NOT NULL,
+     status TEXT NOT NULL,
+     unknown INTEGER NOT NULL DEFAULT 0,
+     created_at TEXT NOT NULL,
+     updated_at TEXT NOT NULL,
+     archived_at TEXT NOT NULL,
+     reason TEXT NOT NULL DEFAULT 'superseded'
+   )`,
   'CREATE INDEX IF NOT EXISTS idx_continuity_extension_domain ON continuity_extension_data(character_id, domain_key, updated_at DESC)',
 ]
 
@@ -623,6 +638,14 @@ export function createContinuityStore({
           `UPDATE continuity_extension_data
               SET domain_key = ?, schema_version = ?, data_json = ?, status = ?, unknown = ?, updated_at = ?
             WHERE character_id = ? AND record_id = ?`,
+        ),
+        archive: db.prepare(
+          `INSERT INTO continuity_extension_history(
+             character_id, record_id, domain_key, schema_version, data_json, status, unknown,
+             created_at, updated_at, archived_at, reason)
+           SELECT character_id, record_id, domain_key, schema_version, data_json, status, unknown,
+                  created_at, updated_at, ?, ?
+             FROM continuity_extension_data WHERE character_id = ? AND record_id = ?`,
         ),
       }
       return extensionStatements
@@ -2151,6 +2174,11 @@ export function createContinuityStore({
     const turnId = cleanId(sourceTurnId) || null
     const wrote = withTx(() => {
       if (existing) {
+        try {
+          statements.archive.run(at, 'updated', scope, id)
+        } catch (error) {
+          log?.('continuity-extension-history-failed', { message: error?.message ?? String(error) })
+        }
         statements.update.run(
           requestedDomainKey,
           version,
@@ -2175,6 +2203,11 @@ export function createContinuityStore({
         )
         if (Number(result.changes) === 0) {
           // 并发下另一进程已插入同一 (character_id, record_id)：改走更新路径，保持幂等。
+          try {
+            statements.archive.run(at, 'updated', scope, id)
+          } catch (error) {
+            log?.('continuity-extension-history-failed', { message: error?.message ?? String(error) })
+          }
           statements.update.run(
             requestedDomainKey,
             version,
