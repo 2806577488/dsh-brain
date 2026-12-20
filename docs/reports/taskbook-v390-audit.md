@@ -1,9 +1,9 @@
 # 任务书 v3.9.0 审计与整改报告（第一阶段）
 
-> **最新版本绑定（v3.9.29）**：代码提交 `38f3a69`、tag `v3.9.29`、package 3.9.29、
+> **最新版本绑定（v3.9.30）**：代码提交 `41d89f2`、tag `v3.9.30`、package 3.9.30、
 > `SCHEMA_VERSION = 14`、全量 43 入口 `TOTAL=43 FAIL=0`
-> （`docs/evidence/full-suite-v3929.txt`）。§1–§4 为最初审计基线；§6 起各节为逐版补丁记录，
-> 最新状态见 §34 与 `docs/REMAINING-WORK.md`。不得把历史节里的“未达标”当作当前状态。
+> （`docs/evidence/full-suite-v3930.txt`）。§1–§4 为最初审计基线；§6 起各节为逐版补丁记录，
+> 最新状态见 §35 与 `docs/REMAINING-WORK.md`。不得把历史节里的“未达标”当作当前状态。
 
 - **代码提交（验收基线）：** `4f416b6`（v3.9.0）
 - **Tag：** `v3.9.0`
@@ -361,6 +361,16 @@
 - 全量 43 个入口 `TOTAL=43 FAIL=0`（`docs/evidence/full-suite-v3929.txt`）。
 - 仍未达标：SQLite COMMIT 与 DSH 事件重放之间极短的 Host 窗口（需 Host 支持）；独立模型版本号；
   stale 后仍需显式重新评估；多轮批次无 sourceTurnId 时来源仍 NULL 等。
+
+## 35. v3.9.30 补丁（`41d89f2`，tag `v3.9.30`，package 3.9.30）
+
+- **P1-02（部分）**：`cognitive_profile_events` 增加 `source_episode_id` / `source_turn_ids`
+  （旧库幂等补列）；`cognition.updateProfile` 接受并记录来源，`profileHistory()` 输出；
+  `cognitiveIngest` 的 experience-integration 更新传入本批 episodeId 与 turn ids；
+  `cognitiveProfileUpdate`/`cognitiveProfileRebuild` 透传可选来源；未给/旧数据保持 NULL/`[]`。
+- 全量 43 个入口 `TOTAL=43 FAIL=0`（`docs/evidence/full-suite-v3930.txt`）。
+- 仍未达标：独立模型版本号；stale 后仍需显式重新评估；多轮批次无 sourceTurnId 时来源仍 NULL；
+  SQLite COMMIT 与 DSH 事件重放之间的 Host 侧极短窗口等。
 
 ## 19. v3.9.14 补丁（`b72d396`，tag `v3.9.14`，package 3.9.14）
 
