@@ -746,6 +746,10 @@ export function parseDualFactList(text) {
               text: String(item.text).trim(),
               kind: typeof item.kind === 'string' ? item.kind : undefined,
               weight: Number.isFinite(Number(item.weight)) ? Number(item.weight) : undefined,
+              sourceTurnId:
+                typeof item.sourceTurnId === 'string' && item.sourceTurnId.trim().length > 0
+                  ? item.sourceTurnId.trim()
+                  : undefined,
             }))
         : []
     return { user: pick(value.user), self: pick(value.self) }
@@ -3755,6 +3759,13 @@ export function createMemoryService({ ctx, config, log, dir }) {
         Array.isArray(list) && list.length === 1 && typeof list[0]?.id === 'string' && list[0].id.length > 0
           ? list[0].id
           : null
+      const llmBatchTurnIds = new Set(
+        (Array.isArray(list) ? list : []).map((turn) => turn?.id).filter((id) => typeof id === 'string' && id.length > 0),
+      )
+      const llmFactTurnId = (fact) => {
+        const claimed = typeof fact?.sourceTurnId === 'string' && llmBatchTurnIds.has(fact.sourceTurnId) ? fact.sourceTurnId : null
+        return claimed ?? llmSourceTurnId
+      }
       // v2.3.4（P0a）：LLM 低频补充 = 模型推出来的 → `inferred`（注入时标「（推测）」）。
       for (const fact of llmCharacter === null ? [] : llmFacts?.user ?? []) {
         userIncoming.push({
@@ -3762,7 +3773,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
           ...llmScope(fact, 'user'),
           sourceSession: llmSourceSession,
           sourceKind: 'inferred',
-          sourceTurnId: llmSourceTurnId,
+          sourceTurnId: llmFactTurnId(fact),
           sourceAlgorithm: 'llm',
           characterId: llmCharacter,
         })
@@ -3773,7 +3784,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
           ...llmScope(fact, 'self'),
           sourceSession: llmSourceSession,
           sourceKind: 'inferred',
-          sourceTurnId: llmSourceTurnId,
+          sourceTurnId: llmFactTurnId(fact),
           sourceAlgorithm: 'llm',
           characterId: llmCharacter,
         })
@@ -3843,7 +3854,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
                   content: [
                     {
                       type: 'text',
-                      text: ownerTurns.map((turn) => `用户：${turn.user}\n助手：${turn.assistant}`).join('\n\n'),
+                      text: ownerTurns.map((turn) => `[turn:${turn.id}]\n用户：${turn.user}\n助手：${turn.assistant}`).join('\n\n'),
                     },
                   ],
                 },

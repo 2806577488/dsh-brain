@@ -1,5 +1,13 @@
 # 变更记录
 
+## v3.9.23 — LLM 事实在提示中携带来源轮次标记（P1-02）
+
+- 事实抽取提示为每段对话加 `[turn:<id>]` 标记，要求模型为每条事实输出
+  `sourceTurnId`（跨多轮/不确定留空）；`parseDualFactList` 保留该字段。
+- `applyFacts` 只接受**本批 turnIds 中存在**的 `sourceTurnId`，否则退回单轮批次自动归因；
+  多轮无标记时仍为 NULL，不伪造。`smoke` 150 项通过；全量 41 入口通过
+  （`docs/evidence/full-suite-v3923.txt`）。
+
 ## v3.9.22 — 单轮 LLM 事实精确来源轮次（P1-02）
 
 - 批次只有一个来源轮次时，LLM 抽取的 user/self 事实 `source_turn_id` 指向该轮

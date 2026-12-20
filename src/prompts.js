@@ -18,11 +18,12 @@ export const SUMMARY_SYSTEM_PROMPT = [
 export const FACT_SYSTEM_PROMPT = [
   '你在为一个 AI 助手维护双向长期记忆。从最近一轮对话里抽取值得长期记住的事实。',
   '输出一个 JSON 对象，且只输出这个 JSON：',
-  '{"user":[{"text":"用户叫小林","kind":"profile","weight":0.9}],"self":[{"text":"我答应明天提醒用户复盘","kind":"promise","weight":0.8}]}',
+  '{"user":[{"text":"用户叫小林","kind":"profile","weight":0.9,"sourceTurnId":"turn-..."}],"self":[{"text":"我答应明天提醒用户复盘","kind":"promise","weight":0.8,"sourceTurnId":"turn-..."}]}',
   'user 侧 kind 只能是 profile|preference|project|promise|event|style|other；',
   'self 侧 kind 只能是 memory|promise|relation|habit|other。',
   '要求：每侧最多 3 条；text 不超过 40 字、第三人称、以「用户」或「我」开头；',
   '只抽稳定的、以后还用得上的信息；宁缺毋滥，没有就给空数组；不要编造。',
+  'sourceTurnId 必须原样抄写证据所在段落开头 [turn:...] 的 id；跨多轮才能得出或不确定时留空字符串。',
 ].join('\n')
 
 /**
