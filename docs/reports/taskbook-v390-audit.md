@@ -153,3 +153,12 @@
 - 全量 40 入口 `TOTAL=40 FAIL=0`（`docs/evidence/full-suite-v397.txt`）。
 - 仍未达标：P0-03 剩余低层直通/snapshot/setCharacter/Host 身份边界；P1-02 主体；
   P1-03 剩余 persona/领域扩展覆盖、旧评估取舍（内容变化不自动重评估）、真实崩溃注入测试。
+
+## 13. v3.9.8 补丁（`2a3c5c7`，tag `v3.9.8`，package 3.9.8）
+
+- **P1-03（部分）**：领域扩展快照更新前把旧整行写入 `continuity_extension_history`
+  （含旧 data_json/domain_key/schema_version/status/updated_at）；`memory.reset` 一并清理；
+  `followup-v382` 连续更新同一扩展并断言旧 `data_json` 仍可追溯。
+- 全量 40 入口 `TOTAL=40 FAIL=0`（`docs/evidence/full-suite-v398.txt`）。
+- 仍未达标：P0-03 剩余低层直通/snapshot/setCharacter/Host 身份边界；P1-02 主体；
+  P1-03 剩余 persona 覆盖无快照、`migrateExtensions` 迁移更新未保留旧快照、旧评估取舍、真实崩溃注入测试。
