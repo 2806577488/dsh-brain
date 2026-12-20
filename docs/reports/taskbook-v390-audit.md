@@ -226,6 +226,23 @@
 - 仍未达标：P0-03 剩余低层直通与 Host 身份边界；P1-02 剩余模型/算法版本、LLM 事实精确轮次、
   summary 模型版本、persona/character 来源 refs；P1-03 剩余旧评估取舍、真实崩溃注入测试。
 
+## 22. v3.9.17 补丁（`871aab8`，tag `v3.9.17`，package 3.9.17）
+
+- **P0-03 范围变更（用户明确指示）**：信任域只包括本仓库一次性安装的五个插件
+  （`dsh-memory` / `dsh-mood` / `dsh-persona` / `dsh-context` / `dsh-brain-ui`）；其他插件不关心。
+- 新增 `src/bundle-auth.js`：每个插件在 apply 时认领本 `ctx` 内唯一身份令牌（重复认领/伪造令牌拒绝）；
+  服务拥有者注册 brain* 服务；调用方凭令牌按权限表解析**受限门面**。
+  context → memory/context 完整、mood/persona 仅读取所需方法；mood/persona → 仅
+  `memory.characterForSession`；UI → 仅快照/整理/重置白名单方法（不能取 handle/rememberTurn/boundaryFor）。
+  context/consolidator/archiver 使用认证上下文代理，UI 按 ctx 身份解析服务。
+- **范围限制（需诚实记录）**：这是同进程 JS 的应用层能力隔离，不是密码学/进程级隔离；原始
+  `ctx.get('brain*')` 兼容服务仍保留给外部插件/测试（按用户要求不关心其他插件）。防不了蓄意代码读取内存或绕过代理。
+- 测试：新增 `test/v3917-bundle-auth.test.mjs` 8 项（身份唯一性、伪造令牌拒绝、服务拥有者校验、UI 最小权限、
+  ctx 隔离、真实插件与 UI state 路由）；`smoke.mjs` 的 broken-memory fixture 改为让已认证服务自身抛错。
+- 全量 41 个入口 `TOTAL=41 FAIL=0`（`docs/evidence/full-suite-v3917.txt`）。
+- 仍未达标：P1-02 主体剩余项（模型/算法版本、LLM 精确轮次、persona/character refs）；P1-03 剩余旧评估取舍、
+  真实崩溃注入测试。P0-03 在用户新限定的“五插件内部认证”范围内已实现；原“系统级 Host 身份”不再作为本目标验收项。
+
 ## 19. v3.9.14 补丁（`b72d396`，tag `v3.9.14`，package 3.9.14）
 
 - **P1-02（部分）**：`mood.history()` 返回的轨迹增加 `sourceSessionId` / `sourceSeq` 字段，可回溯到
