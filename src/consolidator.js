@@ -323,7 +323,7 @@ export function createConsolidator({ ctx, config, log }) {
    * 同样**不 await**、同一时刻只跑一个、失败只写日志；只接受已知对象名，
    * 模型写出的不在名单里的对象一律丢弃。
    */
-  function maybeExtractEntityFacts(memory, turns, sessionId, scope) {
+  function maybeExtractEntityFacts(memory, turns, sessionId, scope, characterId) {
     if (!entityLayerEnabled()) return
     if (String(config?.entityExtractMode ?? 'rule') !== 'llm') return
     if (entityExtractBusy) return
@@ -363,9 +363,19 @@ export function createConsolidator({ ctx, config, log }) {
         })
         const parsed = parseEntityExtraction(text, { domains: config?.domains })
         let applied = 0
+        // v3.9.28（P1-02）：单轮批次的结构化 LLM 实体事实挂上该轮 id 与会话 id；
+        // 多轮批次无法确定具体轮次，保持 NULL（不伪造来源）。
+        const singleTurnId =
+          Array.isArray(turns) && turns.length === 1 && typeof turns[0]?.id === 'string' && turns[0].id.length > 0
+            ? turns[0].id
+            : null
+        const applyScope =
+          singleTurnId !== null
+            ? internalOwnerScope(characterId, { sessionId, turnId: singleTurnId })
+            : scope
         for (const item of parsed) {
           if (!targets.includes(item.name)) continue
-          applied += Number(memory.entityApplyExtraction?.(item.name, item.facts, scope)) || 0
+          applied += Number(memory.entityApplyExtraction?.(item.name, item.facts, applyScope)) || 0
         }
         log('entity-extract-done', { targets: targets.length, parsed: parsed.length, applied })
       })
@@ -663,7 +673,7 @@ export function createConsolidator({ ctx, config, log }) {
     // v2.2.0：睡眠期顺带维护「我是谁」（不 await：模型慢，不能拖住整理）。
     maybeUpdateCharacter(memory, turns, sessionId)
     // v2.3.0：睡眠期结构化巩固（把对话抽成对象字段；只受 entityExtractMode 控制）。
-    maybeExtractEntityFacts(memory, turns, sessionId, scope)
+    maybeExtractEntityFacts(memory, turns, sessionId, scope, characterId)
 
     return {
       ok: true,

@@ -1,7 +1,7 @@
-# 未完成项与风险报告（v3.9.27）
+# 未完成项与风险报告（v3.9.28）
 
-**版本：** v3.9.27
-**测试基线：** 43 个入口全过（原 38 + 5 个任务书回归文件，`docs/evidence/full-suite-v3927.txt`）
+**版本：** v3.9.28
+**测试基线：** 43 个入口全过（原 38 + 5 个任务书回归文件，`docs/evidence/full-suite-v3928.txt`）
 **依据：** 用户《dsh-brain：Phase 1–4 跨阶段完整性修复与长期记忆架构升级任务书》及
 `docs/reports/taskbook-v390-audit.md`（独立审计摘要）。
 
@@ -49,7 +49,7 @@
 - v3.9.3 起摘要不可变版本保存在 `memory_summary_versions`；v3.9.15 起版本带 `source_turn_ids`，v3.9.19 起带 `source_algorithm`，v3.9.25 起带 `source_model`（路由模型名，仍无独立模型版本号）；`cognitive_profile_events` 只有 reason；
   `mood_history` 已有规则码 + 来源会话/事件序号（v3.9.11）；`persona_changes` 自动变化已带来源会话/事件序号（v3.9.20），
   基线/人工变化仍无来源 refs。
-- `entity_facts` 的 LLM 结构化字段 `turn_id/session_id` 常为空。
+- `entity_facts` 的 LLM 结构化字段：单轮批次现在带 `turn_id/session_id`（v3.9.28），多轮仍为 NULL。
 - `memory_episodes.turn_ids` 已校验存在性+同角色（v3.9.12）；仍无数据库外键约束。
 - 角色版本 `character_versions.evidence_turn_ids/source_algorithm/source_model` 已记录来源轮次、生成算法与
   路由模型名（v3.9.21/v3.9.27）；仍无独立模型版本号。
@@ -72,14 +72,17 @@
 
 ## 4. 验证与证据
 
-- 全量：`docs/evidence/full-suite-v3927.txt`（43 个入口全过）
+- 全量：`docs/evidence/full-suite-v3928.txt`（43 个入口全过）
 - 任务书回归：`test/v390-ownership.test.mjs`（12 项：Pending 归属、未认领、重启恢复、wm 焦点隔离、P0-03 裸 ID 拒绝、Pending 合并完整、reset 备份失败中止、摘要不截断、摘要版本历史）、
   `test/v390-consolidate.test.mjs`（3 项：混合角色拆批、处理中切换绑定仍归原角色、失败整批回滚重试）
 - 独立审计：`docs/reports/taskbook-v390-audit.md`
 
 ## 5. 结论
 
-P0-01 / P0-02 / P1-01 已完成第一阶段（主链路与关键回归通过）；P1-03 关闭了最危险的原文轮次/事实删除与覆盖、
-Pending 合并截断、reset 备份失败继续删，但仍剩摘要/人格/领域扩展覆盖历史等；**P0-03 与 P1-02 未达标**，
-不能宣称 Phase 1–4 全部完成。下一步按任务书继续：先补 P0-03 低层直通与观测面过滤（或明确 Host TCB 边界），
-再补 P1-02 证据链、P1-03 历史快照/防截断。
+P0-01 / P0-02 / P1-01 已完成第一阶段（主链路与关键回归通过）；P0-03 按用户 v3.9.17 限定的
+“仓库内五插件互认证”范围已实现应用层认证；P1-03 已关闭原文轮次/事实删除与覆盖、Pending 合并截断、
+reset 备份失败继续删、摘要/情绪/人格/基线/领域扩展覆盖历史、removeFact/S9 旧评估审计副本、共享不可变历史、
+扩展更新/迁移历史、共享评估 stale 检测与真实崩溃注入测试。P1-02 已补事实/摘要/人格/角色来源字段、
+多来源证据表、单轮 LLM 来源轮次与模型名。**仍有残余**：独立模型版本号、多轮 LLM 归因在模型未给
+sourceTurnId 时为 NULL、多轮 entity_facts 来源为空、采集 Pending 进程崩溃窗口（仅在内存 Map 与 DB 同步之间）。
+这些残余及用户明确排除的外部插件/系统级 Host 边界不在当前五插件范围验收内；在补齐前不宣称全部完成。

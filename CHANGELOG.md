@@ -1,5 +1,12 @@
 # 变更记录
 
+## v3.9.28 — LLM 实体事实单轮批次挂来源轮次/会话（P1-02）
+
+- `entityApplyExtraction` 透传 `turnId` / `sessionId` 到 `entities.applyExtraction` / `addFact`；
+  consolidator 的结构化实体抽取在**单轮批次**时传入该 turn id 与会话 id；多轮批次仍为 NULL。
+- `entity_facts.turn_id` / `session_id` 在单轮 LLM 结构化抽取下不再为空（规则/多轮保持空，不伪造）。
+- 全量 43 个入口通过（`docs/evidence/full-suite-v3928.txt`）。
+
 ## v3.9.27 — 角色版本记录 LLM 来源模型（P1-02）
 
 - `character_versions` 增加 `source_model`（旧库幂等补列）；`runCharacterStep` 把当前路由模型名写入

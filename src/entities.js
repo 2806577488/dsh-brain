@@ -1468,7 +1468,13 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
       if (factText.length === 0 || existing.has(factText)) continue
       const rawKind = String(fact.kind ?? '').trim()
       const kind = factKinds.includes(rawKind) ? rawKind : medicalEnabled ? '备注' : rawKind || '备注'
-      const id = addFact(entity.id, { kind, text: factText, characterId: scoped })
+      const id = addFact(entity.id, {
+        kind,
+        text: factText,
+        characterId: scoped,
+        turnId: typeof options.turnId === 'string' && options.turnId.length > 0 ? options.turnId : null,
+        sessionId: typeof options.sessionId === 'string' && options.sessionId.length > 0 ? options.sessionId : null,
+      })
       if (id) {
         created += 1
         existing.add(factText)

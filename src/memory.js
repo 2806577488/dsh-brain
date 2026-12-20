@@ -5822,7 +5822,13 @@ export function createMemoryService({ ctx, config, log, dir }) {
     entityApplyExtraction(name, items, options = {}) {
       const store = service.entities()
       const characterId = entityCharacterOf(options)
-      return store && characterId !== null ? store.applyExtraction(name, items, { characterId }) : 0
+      return store && characterId !== null
+        ? store.applyExtraction(name, items, {
+            characterId,
+            sessionId: typeof options.sessionId === 'string' && options.sessionId.length > 0 ? options.sessionId : null,
+            turnId: typeof options.turnId === 'string' && options.turnId.length > 0 ? options.turnId : null,
+          })
+        : 0
     },
     getLastSeq,
     setLastSeq,
