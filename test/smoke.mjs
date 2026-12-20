@@ -904,7 +904,11 @@ check(
   const llmTurn = llmMemory.turns()[0]
   check(
     'facts.llm-single-turn-source',
-    llmFact !== undefined && llmTurn !== undefined && llmFact.sourceTurnId === llmTurn.id && llmFact.sourceAlgorithm === 'llm',
+    llmFact !== undefined &&
+      llmTurn !== undefined &&
+      llmFact.sourceTurnId === llmTurn.id &&
+      llmFact.sourceAlgorithm === 'llm' &&
+      llmFact.sourceModel === 'deepseek-flash',
     { fact: llmFact, turnId: llmTurn?.id },
   )
 }

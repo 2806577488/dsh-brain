@@ -1,5 +1,16 @@
 # 变更记录
 
+## v3.9.25 — 事实与摘要版本记录 LLM 模型名（P1-02）
+
+- `memory_facts` / `memory_fact_evidence` / `memory_summary_versions` 增加模型字段
+  （旧库幂等补列；规则事实或旧数据保持 NULL，不伪造）。
+- LLM 事实抽取将当前路由 `resolveRoute(ctx,{}).model` 写入 `sourceModel`；
+  `mergeIntoDb` 合并时 `COALESCE` 补齐、证据行记 `model`。
+- `runSummary` 写摘要版本时记录 `source_algorithm='llm'` 与当前路由模型名；
+  consolidator 仍记录其 `consolidateMode`。
+- `smoke` 断言 LLM 事实 `sourceModel='deepseek-flash'`；全量 42 入口通过
+  （`docs/evidence/full-suite-v3925.txt`）。
+
 ## v3.9.24 — 真实进程崩溃注入测试（P1-03）
 
 - 新增 `test/v3924-crash-recovery.test.mjs`：独立 Node 子进程在 `handle.transaction(...)`

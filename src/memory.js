@@ -633,6 +633,7 @@ function rowToFact(row) {
     // v3.9.1（P1-02）：事实的证据轮次与生成算法（旧库缺列时 null，不伪造）。
     sourceTurnId: typeof row.source_turn_id === 'string' && row.source_turn_id.length > 0 ? row.source_turn_id : null,
     sourceAlgorithm: typeof row.source_algorithm === 'string' && row.source_algorithm.length > 0 ? row.source_algorithm : null,
+    sourceModel: typeof row.source_model === 'string' && row.source_model.length > 0 ? row.source_model : null,
     // v2.3.4：来源与置信（`conf` 由两个计数派生，不落库）。
     sourceKind,
     nPlus,
@@ -2304,8 +2305,8 @@ export function createMemoryService({ ctx, config, log, dir }) {
     }
     const result = handle
       .prepare(
-        `INSERT OR IGNORE INTO memory_facts(id, side, text, norm, kind, weight, hits, created_at, last_seen_at, scope_kind, scope_id, source_session, source_kind, n_plus, n_minus, character_id, source_turn_id, source_algorithm)
-         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT OR IGNORE INTO memory_facts(id, side, text, norm, kind, weight, hits, created_at, last_seen_at, scope_kind, scope_id, source_session, source_kind, n_plus, n_minus, character_id, source_turn_id, source_algorithm, source_model)
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         fact.id,
@@ -2326,6 +2327,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
         characterId,
         typeof fact.sourceTurnId === 'string' && fact.sourceTurnId.length > 0 ? fact.sourceTurnId : null,
         typeof fact.sourceAlgorithm === 'string' && fact.sourceAlgorithm.length > 0 ? fact.sourceAlgorithm : null,
+        typeof fact.sourceModel === 'string' && fact.sourceModel.length > 0 ? fact.sourceModel : null,
       )
     return (Number(result.changes) || 0) > 0
   }
@@ -2406,8 +2408,8 @@ export function createMemoryService({ ctx, config, log, dir }) {
     let evidenceStmt = null
     try {
       evidenceStmt = handle.prepare(
-        `INSERT OR IGNORE INTO memory_fact_evidence(fact_id, character_id, turn_id, session_id, source_kind, algorithm, created_at)
-         VALUES(?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT OR IGNORE INTO memory_fact_evidence(fact_id, character_id, turn_id, session_id, source_kind, algorithm, model, created_at)
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
       )
     } catch {
       evidenceStmt = null
@@ -2424,6 +2426,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
           typeof item?.sourceSession === 'string' ? item.sourceSession : null,
           normalizeFactSource(item?.sourceKind),
           typeof item?.sourceAlgorithm === 'string' ? item.sourceAlgorithm : null,
+          typeof item?.sourceModel === 'string' ? item.sourceModel : null,
           at,
         )
       } catch (error) {
@@ -2486,13 +2489,15 @@ export function createMemoryService({ ctx, config, log, dir }) {
         const sourceTurnId = typeof item?.sourceTurnId === 'string' && item.sourceTurnId.length > 0 ? item.sourceTurnId : null
         const sourceAlgorithm =
           typeof item?.sourceAlgorithm === 'string' && item.sourceAlgorithm.length > 0 ? item.sourceAlgorithm : null
+        const sourceModel = typeof item?.sourceModel === 'string' && item.sourceModel.length > 0 ? item.sourceModel : null
         handle
           .prepare(
             `UPDATE memory_facts SET weight = ?, hits = ?, last_seen_at = ?,
-               source_turn_id = COALESCE(source_turn_id, ?), source_algorithm = COALESCE(source_algorithm, ?)
+               source_turn_id = COALESCE(source_turn_id, ?), source_algorithm = COALESCE(source_algorithm, ?),
+               source_model = COALESCE(source_model, ?)
              WHERE id = ?`,
           )
-          .run(nextWeight, nextHits, now, sourceTurnId, sourceAlgorithm, match.id)
+          .run(nextWeight, nextHits, now, sourceTurnId, sourceAlgorithm, sourceModel, match.id)
         Object.assign(match, { weight: nextWeight, hits: nextHits })
         recordEvidence(match.id, characterId, item, now)
         merged += 1
@@ -2526,6 +2531,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
         sourceTurnId: typeof item?.sourceTurnId === 'string' && item.sourceTurnId.length > 0 ? item.sourceTurnId : null,
         sourceAlgorithm:
           typeof item?.sourceAlgorithm === 'string' && item.sourceAlgorithm.length > 0 ? item.sourceAlgorithm : null,
+        sourceModel: typeof item?.sourceModel === 'string' && item.sourceModel.length > 0 ? item.sourceModel : null,
       }
       if (!insertFactRow(fact)) {
         // UNIQUE(side, scope_kind, scope_id, norm) 忽略：同一作用域里已有归一化相同的一条，
@@ -3456,7 +3462,14 @@ export function createMemoryService({ ctx, config, log, dir }) {
     // v3.9.2（P1-03）：滚动摘要只追加，不因 limit 截掉早期摘要内容；
     // 注入侧预算裁剪属于上下文构建，不应反向丢失摘要历史。
     const next = previous.length > 0 ? `${previous}；${value}` : value
-    setSummaryForCharacter(target, next, characterId, options.sourceTurnIds, options.sourceAlgorithm)
+    setSummaryForCharacter(
+      target,
+      next,
+      characterId,
+      options.sourceTurnIds,
+      options.sourceAlgorithm,
+      options.sourceModel,
+    )
     return next
   }
 
@@ -3569,6 +3582,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
     characterId = DEFAULT_CHARACTER_ID,
     sourceTurnIds = [],
     sourceAlgorithm = null,
+    sourceModel = null,
   ) {
     const target = FACT_SIDES.includes(side) ? side : 'user'
     const scope = String(characterId ?? DEFAULT_CHARACTER_ID)
@@ -3585,7 +3599,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
     try {
       handle
         .prepare(
-          'INSERT INTO memory_summary_versions(character_id, side, summary, chars, created_at, source_turn_ids, source_algorithm) VALUES(?, ?, ?, ?, ?, ?, ?)',
+          'INSERT INTO memory_summary_versions(character_id, side, summary, chars, created_at, source_turn_ids, source_algorithm, source_model) VALUES(?, ?, ?, ?, ?, ?, ?, ?)',
         )
         .run(
           scope,
@@ -3595,6 +3609,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
           updatedAt,
           JSON.stringify(Array.isArray(sourceTurnIds) ? sourceTurnIds.filter((id) => typeof id === 'string').slice(0, 500) : []),
           typeof sourceAlgorithm === 'string' && sourceAlgorithm.length > 0 ? sourceAlgorithm : null,
+          typeof sourceModel === 'string' && sourceModel.length > 0 ? sourceModel : null,
         )
     } catch (error) {
       log('summary-version-failed', { characterId: scope, side: target, message: error?.message ?? String(error) })
@@ -3775,6 +3790,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
           sourceKind: 'inferred',
           sourceTurnId: llmFactTurnId(fact),
           sourceAlgorithm: 'llm',
+          sourceModel: typeof options.sourceModel === 'string' && options.sourceModel.length > 0 ? options.sourceModel : null,
           characterId: llmCharacter,
         })
       }
@@ -3786,6 +3802,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
           sourceKind: 'inferred',
           sourceTurnId: llmFactTurnId(fact),
           sourceAlgorithm: 'llm',
+          sourceModel: typeof options.sourceModel === 'string' && options.sourceModel.length > 0 ? options.sourceModel : null,
           characterId: llmCharacter,
         })
       }
@@ -3842,9 +3859,11 @@ export function createMemoryService({ ctx, config, log, dir }) {
         const ownerTurns = recent.filter((turn) => turn.characterId === owner)
         if (ownerTurns.length === 0) continue
         let llmFacts
+        let sourceModel = null
         if (config.factExtractMode === 'llm' && ctx !== undefined) {
           try {
             const route = resolveRoute(ctx, {})
+            sourceModel = typeof route?.model === 'string' && route.model.length > 0 ? route.model : null
             const output = await completeText(ctx, {
               route,
               system: FACT_SYSTEM_PROMPT,
@@ -3868,7 +3887,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
             log('fact-llm-failed', { characterId: owner, message: error?.message ?? String(error) })
           }
         }
-        applyFacts(ownerTurns, llmFacts, internalOwnerScope(owner, { watermark }))
+        applyFacts(ownerTurns, llmFacts, internalOwnerScope(owner, { watermark, sourceModel }))
       }
     } finally {
       extracting = false
@@ -3923,8 +3942,9 @@ export function createMemoryService({ ctx, config, log, dir }) {
         const parsed = parseDualSummary(output)
         if (!parsed) continue
         const summaryTurnIds = ownerTurns.map((item) => item.id)
-        if (parsed.user.length > 0) setSummaryForCharacter('user', parsed.user, owner, summaryTurnIds)
-        if (parsed.self.length > 0) setSummaryForCharacter('self', parsed.self, owner, summaryTurnIds)
+        const summaryModel = typeof route?.model === 'string' && route.model.length > 0 ? route.model : null
+        if (parsed.user.length > 0) setSummaryForCharacter('user', parsed.user, owner, summaryTurnIds, 'llm', summaryModel)
+        if (parsed.self.length > 0) setSummaryForCharacter('self', parsed.self, owner, summaryTurnIds, 'llm', summaryModel)
         log('summary-updated', { characterId: owner, user: parsed.user.length, self: parsed.self.length })
       }
       setMeta(handle, 'memory.last_summary_rowid', watermark)

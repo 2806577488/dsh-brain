@@ -1,6 +1,6 @@
 {
   "name": "@shenyue/dsh-brain",
-  "version": "3.9.24",
+  "version": "3.9.25",
   "private": true,
   "type": "module",
   "description": "DSH-native assistant brain as four independent host plugins: dual-side memory, mood, persona, and automatic system-prompt context assembly.",

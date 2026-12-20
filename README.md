@@ -20,6 +20,11 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v3.9.25：LLM 事实/摘要记录模型名
+
+- `memory_facts.source_model`、`memory_fact_evidence.model`、`memory_summary_versions.source_model`
+  记录产生时的路由模型名；规则来源保持 NULL。全量 42 入口通过。
+
 ## v3.9.24：真实进程崩溃注入测试
 
 - 新子进程测试在事务中 exit(9) 后重开数据库：未提交写入全部回滚、已提交原文保留、恢复后可写。

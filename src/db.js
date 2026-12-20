@@ -136,6 +136,7 @@ const SCHEMA_SQL = [
      session_id TEXT,
      source_kind TEXT,
      algorithm TEXT,
+     model TEXT,
      created_at TEXT NOT NULL,
      UNIQUE(fact_id, turn_id)
    )`,
@@ -156,7 +157,8 @@ const SCHEMA_SQL = [
      chars INTEGER NOT NULL DEFAULT 0,
      created_at TEXT NOT NULL,
      source_turn_ids TEXT NOT NULL DEFAULT '[]',
-     source_algorithm TEXT
+     source_algorithm TEXT,
+     source_model TEXT
    )`,
   // v14（Phase 1）：情绪与人格也必须归属到角色——它们直接构成"角色独立人格"，
   // 不能跨角色共享。新库的 `character_id` **没有默认值**：写入必须显式给出角色（由 boundary 解析）。
@@ -1022,6 +1024,10 @@ function ensureSchema(db, meta) {
   // v3.9.21（任务书 P1-02）：角色版本记录来源轮次与生成算法（llm / fallback）。
   ensureColumn(db, 'character_versions', 'evidence_turn_ids', "evidence_turn_ids TEXT NOT NULL DEFAULT '[]'")
   ensureColumn(db, 'character_versions', 'source_algorithm', 'source_algorithm TEXT')
+  // v3.9.25（任务书 P1-02）：记录 LLM 生成来源的模型（缺失/规则来源保持 NULL，不伪造）。
+  ensureColumn(db, 'memory_facts', 'source_model', 'source_model TEXT')
+  ensureColumn(db, 'memory_fact_evidence', 'model', 'model TEXT')
+  ensureColumn(db, 'memory_summary_versions', 'source_model', 'source_model TEXT')
   ensureColumn(db, 'memory_episodes', 'character_id', "character_id TEXT NOT NULL DEFAULT 'self'")
   ensureColumn(db, 'entities', 'character_id', "character_id TEXT NOT NULL DEFAULT 'self'")
   // v2.3.7（schema 12）：删除 v2.3.5 的中性 narrative 标记列（语义归 App 文游插件，brain 不再保留）。
