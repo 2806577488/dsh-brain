@@ -180,3 +180,11 @@
 - 全量 40 入口 `TOTAL=40 FAIL=0`（`docs/evidence/full-suite-v3100.txt`）。
 - 仍未达标：P0-03 剩余低层直通（handle/entities/characters/boundaryFor）、setCharacter/Host 身份边界；
   P1-02 主体；P1-03 剩余 persona 覆盖无快照、旧评估取舍、真实崩溃注入测试。
+
+## 16. v3.9.11 补丁（`2ac9f60`，tag `v3.9.11`，package 3.9.11）
+
+- **P1-02（部分）**：`mood_history` 增加 `source_session_id` / `source_seq`（旧库幂等补列）；
+  `mood.update` 接收采集回调的 `turn.sessionId` / `turn.seq` 并随 appendHistory 落库；
+  时间衰减等非轮次触发保持 NULL（不伪造来源）。
+- 全量 40 入口 `TOTAL=40 FAIL=0`（`docs/evidence/full-suite-v3110.txt`）。
+- 仍未达标：P0-03 剩余低层直通与 Host 身份边界；P1-02 主体（证据表/模型版本/summary 来源区间/persona/character 来源、episode turnIds 校验）；P1-03 剩余 persona 覆盖无快照、旧评估取舍、真实崩溃注入测试。
