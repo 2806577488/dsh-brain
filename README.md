@@ -20,6 +20,11 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v3.12.2：Phase 5 D4/D5 深层追溯与上下文证据组织
+
+- `recallExpand` 支持 turn/entity/episode/belief/time 继续追溯；`context.recallEvidence` 将证据组织为
+  `[原文]`/`[派生:…]` 带来源的上下文文本且只读长期记忆。全量 51 入口通过。
+
 ## v3.12.1：Phase 5 D3 工作记忆锚点
 
 - 新增 `recall_anchors` 与 `recallAnchors/recallAnchorSet/recallAnchorClear/recallAnchorRebuild`；

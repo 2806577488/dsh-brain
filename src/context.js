@@ -2450,6 +2450,65 @@ export function createContextService({ ctx, config, log }) {
     attachArchiver,
     consolidateNow,
     lastRecallStats,
+    /**
+     * v3.12.2（Phase 5 D5）：从 context 层组织 Phase 5 召回证据为当前上下文文本。
+     * 只读召回结果；不修改长期记忆；原文与派生信息使用不同标签与来源引用。
+     */
+    recallEvidence(options = {}) {
+      const memory = layer(ctx, 'brainMemory')
+      if (!memory) return { ok: false, reason: 'memory-unavailable', evidence: [], text: '' }
+      const sessionId = typeof options.sessionId === 'string' ? options.sessionId : ''
+      const characterId =
+        sessionId.length > 0 && typeof memory.characterForSession === 'function'
+          ? memory.characterForSession(sessionId) ?? null
+          : null
+      if (!characterId) return { ok: false, reason: 'character-required', evidence: [], text: '' }
+      const mode = options.mode === 'original' ? 'original' : 'search'
+      const query = String(options.query ?? options.text ?? '').trim()
+      const limit = Math.max(1, Math.min(20, Number(options.limit) || 5))
+      const result = Array.isArray(options.evidence)
+        ? { ok: true, evidence: options.evidence, total: options.evidence.length }
+        : mode === 'original'
+          ? memory.recallOriginal(query, { sessionId, limit, cursor: options.cursor })
+          : memory.recallSearch({ sessionId, query, limit, cursor: options.cursor })
+      if (!result?.ok) {
+        return {
+          ok: false,
+          reason: result?.reason ?? 'no-evidence',
+          evidence: [],
+          text: '',
+          characterId,
+          nextCursor: result?.nextCursor ?? null,
+          hasMore: result?.hasMore === true,
+        }
+      }
+      const evidence = Array.isArray(result.evidence) ? result.evidence : []
+      const lines = []
+      for (const item of evidence) {
+        if (item.kind === 'turn') {
+          const sourceIds = (item.sourceTurnIds ?? [item.id]).map((id) => `[turn:${id}]`).join(' ')
+          const roleTag = item.characterId ? `[character:${item.characterId}]` : ''
+          lines.push(`${sourceIds}${roleTag} [原文]`)
+          lines.push(`用户：${item.originalText?.user ?? item.user ?? ''}`)
+          lines.push(`助手：${item.originalText?.assistant ?? item.assistant ?? ''}`)
+        } else {
+          const refs = (item.sourceTurnIds ?? []).map((id) => `[turn:${id}]`).join(' ')
+          const roleTag = item.characterId ? `[character:${item.characterId}]` : ''
+          lines.push(`[${item.kind}:${item.id}]${roleTag} [派生:${item.trust ?? 'derived-unverified'}]${refs ? ` ${refs}` : ''}`)
+          lines.push(String(item.text ?? ''))
+        }
+      }
+      return {
+        ok: true,
+        mode,
+        characterId,
+        evidence,
+        text: lines.join('\n'),
+        total: result.total ?? evidence.length,
+        nextCursor: result.nextCursor ?? null,
+        hasMore: result.hasMore === true,
+      }
+    },
     archiveStats,
     memoryStatus,
     /** v2.3.8：`/brain access` 与观测用的 access 自动切换状态。 */

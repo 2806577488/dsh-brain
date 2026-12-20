@@ -304,6 +304,203 @@ export function createRecall5Store({ handle, log = () => {}, now = () => new Dat
   }
 
   // -------------------------------------------------------------------------
+  // Phase 5 D4：从锚点/引用继续追溯（实体 / Episode / 观点 / 时间 / 原文上下文）
+  // -------------------------------------------------------------------------
+  function pageEvidence(evidence, limit, cursor) {
+    const max = Math.min(100, Math.max(1, Number(limit) || 20))
+    const offset = parseCursor(cursor)
+    const total = evidence.length
+    const page = evidence.slice(offset, offset + max)
+    const nextCursor = offset + max < total ? String(offset + max) : null
+    return { ok: true, evidence: page, total, nextCursor, hasMore: nextCursor !== null }
+  }
+
+  function turnById(characterId, id) {
+    if (typeof id !== 'string' || id.length === 0) return null
+    const row = db
+      .prepare('SELECT id, session_id, seq, at, user_text, assistant_text, character_id FROM memory_turns WHERE id = ? AND character_id = ?')
+      .get(id, characterId)
+    return row ? turnRowToEvidence(row) : null
+  }
+
+  function expandEntity({ characterId, entityId, limit = 20, cursor = 0 } = {}) {
+    const role = typeof characterId === 'string' ? characterId : ''
+    if (role.length === 0) return { ok: false, reason: 'character-required', evidence: [] }
+    const entity = db.prepare('SELECT id, name, kind, character_id FROM entities WHERE id = ?').get(entityId)
+    if (!entity) return { ok: false, reason: 'source-missing', evidence: [] }
+    if (entity.character_id !== role) return { ok: false, reason: 'character-mismatch', evidence: [] }
+    const facts = db
+      .prepare('SELECT * FROM entity_facts WHERE entity_id = ? ORDER BY COALESCE(at, created_at) DESC, id ASC')
+      .all(entityId)
+    const turns = db
+      .prepare(
+        `SELECT t.id, t.session_id, t.seq, t.at, t.user_text, t.assistant_text, t.character_id
+           FROM entity_turns et JOIN memory_turns t ON t.id = et.turn_id
+          WHERE et.entity_id = ? AND t.character_id = ? ORDER BY t.rowid DESC`,
+      )
+      .all(entityId, role)
+    const evidence = []
+    for (const fact of facts) {
+      const source = fact.turn_id ? turnById(role, fact.turn_id) : null
+      evidence.push({
+        kind: 'entity_fact',
+        id: fact.id,
+        characterId: role,
+        derived: true,
+        trust: source ? 'derived-with-source' : 'derived-unverified',
+        sourceTurnId: source ? source.id : null,
+        sourceTurnIds: source ? [source.id] : [],
+        sourceEpisodeId: null,
+        sessionId: fact.session_id ?? null,
+        at: fact.at ?? fact.created_at,
+        text: fact.text,
+        provenance: { entityId, kind: fact.kind },
+      })
+    }
+    for (const turn of turns) evidence.push(turnRowToEvidence(turn))
+    return { ...pageEvidence(evidence, limit, cursor), entity: { id: entity.id, name: entity.name, kind: entity.kind } }
+  }
+
+  function expandEpisode({ characterId, episodeId, limit = 20, cursor = 0 } = {}) {
+    const role = typeof characterId === 'string' ? characterId : ''
+    if (role.length === 0) return { ok: false, reason: 'character-required', evidence: [] }
+    const episode = db.prepare('SELECT * FROM memory_episodes WHERE id = ?').get(episodeId)
+    if (!episode) return { ok: false, reason: 'source-missing', evidence: [] }
+    if (episode.character_id !== role) return { ok: false, reason: 'character-mismatch', evidence: [] }
+    let turnIds = []
+    try {
+      const parsed = JSON.parse(episode.turn_ids ?? '[]')
+      if (Array.isArray(parsed)) turnIds = parsed.filter((id) => typeof id === 'string')
+    } catch {
+      turnIds = []
+    }
+    const turns = []
+    for (const turnId of turnIds) {
+      const item = turnById(role, turnId)
+      if (item) turns.push(item)
+    }
+    const observations = db
+      .prepare('SELECT * FROM observations WHERE character_id = ? AND episode_id = ? ORDER BY rowid ASC')
+      .all(role, episodeId)
+    const evidence = [
+      {
+        kind: 'episode',
+        id: episode.id,
+        characterId: role,
+        derived: true,
+        trust: turns.length > 0 ? 'derived-with-source' : 'derived-unverified',
+        sourceTurnId: turns[0]?.id ?? null,
+        sourceTurnIds: turns.map((item) => item.id),
+        sourceEpisodeId: episode.id,
+        sessionId: episode.session_id ?? null,
+        at: episode.at ?? episode.created_at,
+        text: episode.summary,
+        provenance: { terms: episode.terms ?? '', salience: episode.salience ?? null },
+      },
+      ...turns,
+      ...observations.map((row) => ({
+        kind: 'observation',
+        id: row.id,
+        characterId: role,
+        derived: true,
+        trust: row.source_turn_id && turnById(role, row.source_turn_id) ? 'derived-with-source' : 'derived-unverified',
+        sourceTurnId: row.source_turn_id ?? null,
+        sourceTurnIds: row.source_turn_id ? [row.source_turn_id] : [],
+        sourceEpisodeId: row.episode_id ?? null,
+        sessionId: null,
+        at: row.observed_at ?? row.created_at,
+        text: row.content,
+        confidence: Number(row.confidence) || 0,
+        provenance: { observationType: row.observation_type, sourceType: row.source_type },
+      })),
+    ]
+    return pageEvidence(evidence, limit, cursor)
+  }
+
+  function expandBelief({ characterId, beliefId, limit = 20, cursor = 0 } = {}) {
+    const role = typeof characterId === 'string' ? characterId : ''
+    if (role.length === 0) return { ok: false, reason: 'character-required', evidence: [] }
+    const belief = db.prepare('SELECT * FROM beliefs WHERE id = ?').get(beliefId)
+    if (!belief) return { ok: false, reason: 'source-missing', evidence: [] }
+    if (belief.character_id !== role) return { ok: false, reason: 'character-mismatch', evidence: [] }
+    const changes = db
+      .prepare('SELECT * FROM belief_changes WHERE belief_id = ? AND character_id = ? ORDER BY at ASC, id ASC')
+      .all(beliefId, role)
+    const refs = []
+    try {
+      const parsed = JSON.parse(belief.evidence_refs ?? '[]')
+      if (Array.isArray(parsed)) refs.push(...parsed)
+    } catch {
+      /* ignore */
+    }
+    const turnIds = [...new Set([belief.source_turn_id, ...changes.map((item) => item.source_turn_id), ...refs].filter((id) => typeof id === 'string' && id.length > 0))]
+    const turns = turnIds.map((id) => turnById(role, id)).filter(Boolean)
+    const evidence = [
+      {
+        kind: 'belief',
+        id: belief.id,
+        characterId: role,
+        derived: true,
+        trust: turns.length > 0 ? 'derived-with-source' : 'derived-unverified',
+        sourceTurnId: turns[0]?.id ?? null,
+        sourceTurnIds: turns.map((item) => item.id),
+        sourceEpisodeId: null,
+        sessionId: null,
+        at: belief.updated_at ?? belief.created_at,
+        text: belief.proposition,
+        confidence: Number(belief.confidence) || 0,
+        provenance: { status: belief.status, sourceType: belief.source_type },
+      },
+      ...turns,
+      ...changes.map((row) => ({
+        kind: 'belief_change',
+        id: row.id,
+        characterId: role,
+        derived: true,
+        trust: 'derived-with-source',
+        sourceTurnId: row.source_turn_id ?? null,
+        sourceTurnIds: row.source_turn_id ? [row.source_turn_id] : [],
+        sourceEpisodeId: null,
+        sessionId: null,
+        at: row.at,
+        text: `${row.change_type}: ${row.old_status ?? ''} → ${row.new_status ?? ''}`.trim(),
+        provenance: { beliefId, reason: row.reason ?? null, oldConfidence: row.old_confidence, newConfidence: row.new_confidence },
+      })),
+    ]
+    return pageEvidence(evidence, limit, cursor)
+  }
+
+  function expandTime({ characterId, from, to, limit = 20, cursor = 0 } = {}) {
+    const role = typeof characterId === 'string' ? characterId : ''
+    if (role.length === 0) return { ok: false, reason: 'character-required', evidence: [] }
+    if (typeof from !== 'string' && typeof to !== 'string') return { ok: false, reason: 'time-range-required', evidence: [] }
+    const lower = typeof from === 'string' && from.length > 0 ? from : '0000'
+    const upper = typeof to === 'string' && to.length > 0 ? to : '9999'
+    const rows = db
+      .prepare(
+        `SELECT id, session_id, seq, at, user_text, assistant_text, character_id FROM memory_turns
+          WHERE character_id = ? AND at >= ? AND at <= ? ORDER BY at ASC, rowid ASC`,
+      )
+      .all(role, lower, upper)
+    return pageEvidence(rows.map((row) => turnRowToEvidence(row)), limit, cursor)
+  }
+
+  function expand({ characterId, kind, id, turnId, entityId, episodeId, beliefId, from, to, before = 3, after = 3, limit = 20, cursor = 0 } = {}) {
+    const refKind = kind ?? 'turn'
+    if (refKind === 'turn') {
+      const result = recallTurnContext({ characterId, turnId: id ?? turnId, before, after })
+      if (!result.ok) return result
+      const evidence = result.turns
+      return { ok: true, evidence: evidence.slice(0, Math.min(100, Math.max(1, Number(limit) || 20))), total: evidence.length, nextCursor: null, hasMore: false, anchor: result.anchor }
+    }
+    if (refKind === 'entity') return expandEntity({ characterId, entityId: id ?? entityId, limit, cursor })
+    if (refKind === 'episode') return expandEpisode({ characterId, episodeId: id ?? episodeId, limit, cursor })
+    if (refKind === 'belief') return expandBelief({ characterId, beliefId: id ?? beliefId, limit, cursor })
+    if (refKind === 'time') return expandTime({ characterId, from, to, limit, cursor })
+    return { ok: false, reason: 'unsupported-expand-kind', evidence: [] }
+  }
+
+  // -------------------------------------------------------------------------
   // Phase 5 D3：工作记忆锚点（可丢失/可重建，不存长期原文）
   // -------------------------------------------------------------------------
   const selectAnchors = db.prepare(
@@ -501,6 +698,7 @@ export function createRecall5Store({ handle, log = () => {}, now = () => new Dat
     recallOriginal,
     recallTurn,
     recallTurnContext,
+    expand,
     anchors,
     setAnchor,
     clearAnchors,

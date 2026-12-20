@@ -4375,6 +4375,14 @@ export function createMemoryService({ ctx, config, log, dir }) {
       if (characterId === null && characterIdOrOptions !== undefined) return { terms: 0, indexedTurns: 0 }
       return store.indexStats(characterId)
     },
+    /** v3.12.2（Phase 5 D4）：从原轮次/实体/Episode/观点/时间线索继续追溯；结果带来源与 derived 标识。 */
+    recallExpand(input = {}) {
+      const characterId = scopeFromOptions(input)
+      if (typeof characterId !== 'string') return { ok: false, reason: 'character-required', evidence: [] }
+      const store = recall5Store()
+      if (!store) return { ok: false, reason: 'memory-unavailable', evidence: [] }
+      return store.expand({ ...input, characterId })
+    },
     // v3.12.1（Phase 5 D3）：工作记忆锚点（可清空/可重建；只操作 recall_anchors）。
     recallAnchors(options = {}) {
       const characterId = scopeFromOptions(options)

@@ -1,5 +1,20 @@
 # 变更记录
 
+## v3.12.2 — Phase 5 D4/D5：深层追溯与上下文证据组织
+
+- `recall5.js` / memory 服务新增 `recallExpand({kind,id|entityId|episodeId|beliefId,from,to,before,after,limit,cursor})`：
+  - `turn`：原文上下文窗口；
+  - `entity`：entity_facts（带 sourceTurnId/trust）+ 关联原文 turns；
+  - `episode`：episode + 来源 turnIds 的原文 + observations；
+  - `belief`：belief + belief_changes + 其 evidence_refs/source_turn_id 解析出的原文；
+  - `time`：按角色 + 时间范围的原文 turns；全部按角色校验并分页。
+- `context.recallEvidence({sessionId,query,mode:'original'|'search',evidence?,limit,cursor})`：
+  把召回证据组织为上下文文本；原文用 `[原文][turn:…]` 与完整 user/assistant，派生条目用
+  `[<kind>:id][派生:<trust>]` + 来源 turn 引用；支持传入 expand 证据；只读不改长期表。
+- 新增 `test/v3122-phase5-expand.test.mjs`（7 项：entity/episode/belief/time 追溯、跨角色拒绝、
+  context 原文模式、上下文派生/原文标签区分且长期表计数不变）；全量 **51 个入口**通过
+  （`docs/evidence/full-suite-v3122.txt`）。
+
 ## v3.12.1 — Phase 5 D3：工作记忆锚点（按角色/会话可清空重建）
 
 - 新增 `recall_anchors` 表（character_id/session_id/kind/key/value_json/source_turn_id/source_episode_id/
