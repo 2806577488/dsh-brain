@@ -197,3 +197,12 @@
 - 全量 40 入口 `TOTAL=40 FAIL=0`（`docs/evidence/full-suite-v3120.txt`）。
 - 仍未达标：P0-03 剩余低层直通与 Host 身份边界；P1-02 主体（证据表/模型版本/summary 来源区间/persona/character 来源）；
   P1-03 剩余 persona 覆盖无快照、旧评估取舍、真实崩溃注入测试。
+
+## 18. v3.9.13 补丁（`d3e957f`，tag `v3.9.13`，package 3.9.13）
+
+- **P1-02/P1-03（部分）**：`persona.setBaseline` 在值变化前读取旧基线，并把 old_value→new_value
+  以 `reason='baseline'`、`status='applied'` 写入 `persona_changes`，不再无迹覆盖基线；
+  自动 traits 变化原有 `auto-collect` 历史（evidence_refs 仍为空）。
+- 全量 40 入口 `TOTAL=40 FAIL=0`（`docs/evidence/full-suite-v3130.txt`）。
+- 仍未达标：P0-03 剩余低层直通与 Host 身份边界；P1-02 主体（证据表/模型版本/summary 来源区间/persona/character 来源 refs）；
+  P1-03 剩余旧评估取舍、真实崩溃注入测试。
