@@ -281,6 +281,15 @@ try {
     assert.equal(memory2.archives(10).some((item) => item.id === 'arc-ownerA'), false)
     assert.equal(memory2.archives(10, { sessionId: 's-ownerB' }).some((item) => item.id === 'arc-ownerA'), false)
     assert.ok(memory2.archives(10, { sessionId: 's-ownerA' }).some((item) => item.id === 'arc-ownerA'))
+    // v3.9.12（P1-02）：Episode 的 turnIds 必须真实存在且属于同一角色，悬空引用被过滤。
+    const ep = memory2.rememberEpisode({
+      summary: '引用校验',
+      sessionId: 's-ownerA',
+      turnIds: ['turn-ghost-not-exist', turnA.id],
+    })
+    assert.ok(ep.episodeId !== null)
+    const epRow = memory2.handle().db.prepare('SELECT turn_ids FROM memory_episodes WHERE id = ?').get(ep.episodeId)
+    assert.deepEqual(JSON.parse(epRow.turn_ids), [turnA.id])
   })
 
   // ── 6. P1-03：连发用户消息合并不得头截断；reset 备份失败必须中止 ───────────

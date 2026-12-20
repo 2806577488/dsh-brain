@@ -20,6 +20,10 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v3.9.12：Episode turnIds 校验
+
+- `rememberEpisode` 过滤不存在/跨角色的 turnIds（不落悬空引用）。全量 40 入口通过。
+
 ## v3.9.11：情绪历史来源序号
 
 - `mood_history.source_session_id/source_seq` 记录触发情绪变化的事件来源（时间衰减保持 NULL）。

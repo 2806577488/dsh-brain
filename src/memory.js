@@ -3262,6 +3262,31 @@ export function createMemoryService({ ctx, config, log, dir }) {
       createdAt: typeof input?.createdAt === 'string' ? input.createdAt : new Date().toISOString(),
       characterId,
     }
+    // v3.9.12（任务书 P1-02）：Episode 只允许引用真实存在且同角色的轮次；
+    // 不存在/跨角色的 turnIds 过滤掉并记日志，绝不落悬空或伪造引用。
+    if (entry.turnIds.length > 0) {
+      try {
+        const placeholders = entry.turnIds.map(() => '?').join(',')
+        const valid = new Set(
+          handle
+            .prepare(`SELECT id FROM memory_turns WHERE character_id = ? AND id IN (${placeholders})`)
+            .all(characterId, ...entry.turnIds)
+            .map((row) => row.id),
+        )
+        const filtered = entry.turnIds.filter((turnId) => valid.has(turnId))
+        if (filtered.length !== entry.turnIds.length) {
+          log('episode-turnids-filtered', {
+            episodeId: entry.id,
+            characterId,
+            dropped: entry.turnIds.length - filtered.length,
+          })
+        }
+        entry.turnIds = filtered
+      } catch (error) {
+        log('episode-turnids-validate-failed', { episodeId: entry.id, message: error?.message ?? String(error) })
+        entry.turnIds = []
+      }
+    }
     const feltJson =
       entry.felt === null || entry.felt === undefined
         ? null

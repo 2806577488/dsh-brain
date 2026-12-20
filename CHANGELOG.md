@@ -1,5 +1,12 @@
 # 变更记录
 
+## v3.9.12 — Episode turnIds 校验（P1-02）
+
+- `rememberEpisode` 只保留「真实存在且属于同一角色」的 `turnIds`；不存在/跨角色的 turnIds
+  会被过滤并写 `episode-turnids-filtered` 日志（不再落悬空或伪造引用）；校验异常时清空 turnIds。
+- 测试：`v390-ownership` 校验悬空 turnId 被过滤、真实 turnId 保留；全量 40 入口通过
+  （`docs/evidence/full-suite-v3120.txt`）。
+
 ## v3.9.11 — 情绪历史记录来源会话/事件序号（P1-02 部分）
 
 - `mood_history` 增加 `source_session_id` / `source_seq`（旧库幂等补列）；采集回调把
