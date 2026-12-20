@@ -1,5 +1,20 @@
 # 变更记录
 
+## v3.12.3 — Phase 5 D6/D7：相似经历区分、角色隔离、索引重建与性能验证
+
+- `recall5.js` 性能优化：索引覆盖快速检查（角色原文数 == 已索引不同 turn 数时跳过逐行 NOT EXISTS）；
+  候选原文批量查询（分块 IN）、匹配词项仅为本页结果查询，避免大历史下 N+1 查询。
+- 索引足够时不再做 LIKE 全量兜底扫描；`exactOnly` 或索引候选不足时保留精确短语回退。
+- 新增 `test/v3123-phase5-isolation-perf.test.mjs`（6 项）：
+  - 同角色项目甲/乙两个相似经历：搜索按原文命中但来源身份正确；按实体/Episode 展开不混入对方；
+  - B 角色查询不得到 A 原文，跨角色 expand/recallTurn 返回 `character-mismatch`；
+  - 2000+ 轮大历史：仅重建索引，原文行数/文本长度不变，`EXPLAIN QUERY PLAN` 使用覆盖索引；
+  - 基准：重建 2000 轮索引约 600ms，关键词搜索（limit 5，total 2000）约 49ms，精确 token 约 6ms
+    （本机 Node v24 / 临时库实测；见证据日志）；
+  - 删除某轮索引自动补建/重建后原文仍在；无证据 `no-evidence`、缺失 `source-missing`、未知展开
+    `unsupported-expand-kind` 均显式返回。
+- 全量 **52 个入口**通过（`docs/evidence/full-suite-v3123.txt`）。
+
 ## v3.12.2 — Phase 5 D4/D5：深层追溯与上下文证据组织
 
 - `recall5.js` / memory 服务新增 `recallExpand({kind,id|entityId|episodeId|beliefId,from,to,before,after,limit,cursor})`：

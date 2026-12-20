@@ -81,6 +81,22 @@ export function createRecall5Store({ handle, log = () => {}, now = () => new Dat
   /** 给尚无索引行（或索引不完整）的原文补齐索引（有上限的批处理，直到查无缺失）。 */
   function ensureTurnIndex(characterId, max = 5000) {
     if (typeof characterId !== 'string' || characterId.length === 0) return 0
+    // 快速覆盖检查：角色原文数 == 已索引的不同 turn 数时无需逐行 NOT EXISTS（避免每次请求全扫）。
+    try {
+      const turnCount =
+        Number(db.prepare('SELECT COUNT(*) AS c FROM memory_turns WHERE character_id = ?').get(characterId)?.c) || 0
+      const indexedCount =
+        Number(
+          db
+            .prepare(
+              "SELECT COUNT(DISTINCT source_id) AS c FROM memory_search_terms WHERE character_id = ? AND source_type = 'turn'",
+            )
+            .get(characterId)?.c,
+        ) || 0
+      if (indexedCount >= turnCount) return 0
+    } catch {
+      /* 覆盖检查失败时继续走精确补建路径 */
+    }
     let totalIndexed = 0
     let remaining = Math.max(0, Number(max) || 0)
     while (remaining > 0) {
@@ -182,7 +198,8 @@ export function createRecall5Store({ handle, log = () => {}, now = () => new Dat
         }
       }
       // 精确文本匹配：即使索引词项缺失，原文完整可查（SQLite LIKE，非全库跨角色）。
-      if (q.length >= 2) {
+      // 索引已有足够候选时不做 LIKE 兜底扫描（性能：避免每次查询都扫描该角色全部原文）。
+      if (q.length >= 2 && (exactOnly || hits.size < 3)) {
         const like = `%${q.replaceAll('%', '\\%').replaceAll('_', '\\_')}%`
         for (const row of db
           .prepare(
@@ -197,28 +214,25 @@ export function createRecall5Store({ handle, log = () => {}, now = () => new Dat
       if (hits.size === 0) {
         return { ok: false, reason: 'no-evidence', query: q, evidence: [], total: 0, nextCursor: null, hasMore: false, terms }
       }
+      // 批量取原文（避免对每个候选反复 prepare/execute；候选数可能上千）。
+      const rowsById = new Map()
+      const hitIds = [...hits.keys()]
+      for (let i = 0; i < hitIds.length; i += 400) {
+        const chunk = hitIds.slice(i, i + 400)
+        const placeholders = chunk.map(() => '?').join(',')
+        for (const row of db
+          .prepare(
+            `SELECT id, session_id, seq, at, user_text, assistant_text, character_id FROM memory_turns
+              WHERE character_id = ? AND id IN (${placeholders})`,
+          )
+          .all(role, ...chunk)) {
+          rowsById.set(row.id, row)
+        }
+      }
       const rows = []
       for (const [id, weight] of hits) {
-        const row = db
-          .prepare(
-            'SELECT id, session_id, seq, at, user_text, assistant_text, character_id FROM memory_turns WHERE id = ? AND character_id = ?',
-          )
-          .get(id, role)
-        if (!row) continue
-        const matchedTerms = []
-        if (terms.length > 0) {
-          try {
-            const found = db
-              .prepare(
-                `SELECT term FROM memory_search_terms WHERE character_id = ? AND source_type = 'turn' AND source_id = ? AND term IN (${terms.map(() => '?').join(',')})`,
-              )
-              .all(role, id, ...terms)
-            for (const item of found) matchedTerms.push(item.term)
-          } catch {
-            /* ignore */
-          }
-        }
-        rows.push({ row, score: Number(weight) || 0, matchedTerms })
+        const row = rowsById.get(id)
+        if (row) rows.push({ row, score: Number(weight) || 0 })
       }
       rows.sort((left, right) => {
         if (right.score !== left.score) return right.score - left.score
@@ -229,7 +243,31 @@ export function createRecall5Store({ handle, log = () => {}, now = () => new Dat
       })
       const total = rows.length
       const page = rows.slice(offset, offset + max)
-      const evidence = page.map((item) => turnRowToEvidence(item.row, { score: item.score, matchedTerms: item.matchedTerms }))
+      // 只为本页结果查匹配词项（不把全部命中的中间信息做成 N+1 查询）。
+      const matchedBySource = new Map()
+      if (terms.length > 0 && page.length > 0) {
+        try {
+          const pageIds = page.map((item) => item.row.id)
+          const placeholders = pageIds.map(() => '?').join(',')
+          const termPlaceholders = terms.map(() => '?').join(',')
+          for (const item of db
+            .prepare(
+              `SELECT source_id, term FROM memory_search_terms
+                WHERE character_id = ? AND source_type = 'turn' AND term IN (${termPlaceholders})
+                  AND source_id IN (${placeholders})`,
+            )
+            .all(role, ...terms, ...pageIds)) {
+            const list = matchedBySource.get(item.source_id) ?? []
+            list.push(item.term)
+            matchedBySource.set(item.source_id, list)
+          }
+        } catch {
+          /* matchedTerms 只用于解释，失败不影响召回 */
+        }
+      }
+      const evidence = page.map((item) =>
+        turnRowToEvidence(item.row, { score: item.score, matchedTerms: matchedBySource.get(item.row.id) ?? [] }),
+      )
       const nextCursor = offset + max < total ? String(offset + max) : null
       return {
         ok: true,

@@ -20,6 +20,11 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v3.12.3：Phase 5 D6/D7 相似经历/角色隔离与索引性能
+
+- 大历史检索优化（覆盖快速检查、批量原文查询、仅本页匹配词）；相似经历按 entity/episode 不混淆；
+  2000 轮重建约 600ms、关键词查询约 49ms；新增 52 入口全量通过。
+
 ## v3.12.2：Phase 5 D4/D5 深层追溯与上下文证据组织
 
 - `recallExpand` 支持 turn/entity/episode/belief/time 继续追溯；`context.recallEvidence` 将证据组织为
