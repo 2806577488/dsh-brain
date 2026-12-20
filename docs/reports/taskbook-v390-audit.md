@@ -330,6 +330,15 @@
 - 仍未达标：stale 后仍需显式重新评估（不自动调用模型重评）；独立模型版本号、模型未给
   sourceTurnId 的多轮归因、采集 Pending 进程崩溃窗口等。
 
+## 32. v3.9.27 补丁（`84dd5e2`，tag `v3.9.27`，package 3.9.27）
+
+- **P1-02（部分）**：`character_versions` 增加 `source_model`（旧库幂等补列）；
+  `runCharacterStep` 记录 LLM 成功生成时的路由模型名，`character.save`/`versions()` 落库并输出；
+  规则兜底与旧数据保持 NULL；`character.test` 断言 `sourceModel='deepseek-flash'`。
+- 全量 43 个入口 `TOTAL=43 FAIL=0`（`docs/evidence/full-suite-v3927.txt`）。
+- 仍未达标：独立模型版本号（目前为路由模型名）；stale 后仍需显式重新评估；模型未给
+  sourceTurnId 的多轮归因；采集 Pending 进程崩溃窗口等。
+
 ## 19. v3.9.14 补丁（`b72d396`，tag `v3.9.14`，package 3.9.14）
 
 - **P1-02（部分）**：`mood.history()` 返回的轨迹增加 `sourceSessionId` / `sourceSeq` 字段，可回溯到
