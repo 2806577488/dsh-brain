@@ -1,7 +1,7 @@
-# 未完成项与风险报告（v3.9.16）
+# 未完成项与风险报告（v3.9.17）
 
-**版本：** v3.9.16
-**测试基线：** 40 个入口全过（原 38 + 2 个任务书回归文件，`docs/evidence/full-suite-v3160.txt`）
+**版本：** v3.9.17
+**测试基线：** 41 个入口全过（原 38 + 3 个任务书回归文件，`docs/evidence/full-suite-v3917.txt`）
 **依据：** 用户《dsh-brain：Phase 1–4 跨阶段完整性修复与长期记忆架构升级任务书》及
 `docs/reports/taskbook-v390-audit.md`（独立审计摘要）。
 
@@ -21,18 +21,23 @@
 | P0-01 Pending 首次接收确定角色 | **基本关闭** | `collector_pending` 主键含 `character_id`；内存 Pending 按 (session, character) 分槽；助手回复只与当前角色 Pending 配对；旧库旧行保留在未认领槽 `character_id=''`，不自动归属；角色切换/重启不改变原 Pending 所有权；`onTurn` 明确失败/清理失败不推进水位；同 `(session,seq)` 异主写入进隔离区。v3.9.1 起连发消息合并不再头截断。 |
 | P0-02 Consolidator 按角色隔离批次 | **基本关闭** | `unconsolidatedOwners` / 带固定 owner 的 `unconsolidatedTurns`；批次 owner 用模块私有 WeakMap 作用域贯穿 `applyFacts/rememberEpisode/appendSummary/markConsolidated/entityIngest/cognitiveIngest`；LLM 返回后二次校验批次仍属于该 owner；`runFactExtraction`/`runSummary` 也按角色分组；facts+episode+summary+mark 同一事务，失败整批回滚。**剩余**：commit 后的 entity/cognitive 步骤失败不会自动补偿；`characterNeedsRevision` 仍按全库轮数。
 
-**仍开放**：`handle()/entities()/characters()/boundaryFor()` 等低层直通、`events()/archives()/snapshot()`
-的全角色观测、Host 调用者身份（插件内无法认证）——见 `docs/REMAINING-WORK.md`。
+**仍开放**：原始公开 service 上的 `handle()/entities()/characters()/boundaryFor()`（外部插件/测试兼容面，
+不在用户限定的五插件认证范围）；`setCharacter` owner 校验。五插件内部认证见 v3.9.17，
+`events()/archives()/snapshot()` 已按角色过滤。
 
 ## 3. 仍未完成 / 未达标（下一轮）
 
-### P0-03 可信 Boundary（剩余）
-- `handle()` / `entities()` / `characters()` 仍返回可变底层对象（任意插件可直读直写全库）。
-- `boundaryFor(sessionId)` 可被任意 Host 调用者取得；`createAccessContext` 信任调用方自填角色。
-- `events()` 已按角色过滤（v3.9.5）；`archives()` 已按角色过滤、`recordArchive` 从轮次推导 owner（v3.9.6）；
-  `snapshot()` 已按角色过滤（v3.9.10）；`setCharacter` 无 owner 校验。
-- **系统级限制**：Cordis 同进程 Host 插件共享 ctx，插件内无法认证调用者；真正的系统级隔离需 Host
-  签发不可伪造的请求主体/能力。当前 P0-03 不能宣称完全达标。
+### P0-03 可信 Boundary（按用户确认的五插件范围部分关闭）
+- **用户确认的验收范围（v3.9.17）**：只要求本仓库一次性安装的五个插件之间不能互相乱拿乱改、需要认证；
+  其他插件不关心。已实现应用层 bundle-auth（每 ctx 唯一身份令牌、服务拥有者注册、按权限表返回受限门面）：
+  - context → memory/context 完整（它承担整理与命令），mood/persona 仅 current/history/health 与 traits/render/health/baseline；
+  - mood/persona → 只能取 memory 的 `characterForSession`；
+  - UI → 只能取快照/整理/重置所需方法，拿不到 `handle`/`rememberTurn`/`boundaryFor` 等。
+- **仍保留（且用户明确不在范围）**：`handle()`/`entities()`/`characters()`/`boundaryFor()` 等仍在原始公开 service 上，
+  外部插件仍可 `ctx.get('brain*')`；同进程 JS 无法防蓄意代码绕过认证代理或直接读内存。
+  如需防“五个插件之一被恶意篡改”，仍需 Host 进程级隔离/签名能力。
+- 与角色边界相关的已做项：`events()` 按角色过滤（v3.9.5）；`archives()` 按角色过滤、`recordArchive`
+  从轮次推导 owner（v3.9.6）；`snapshot()` 按角色过滤（v3.9.10）。`setCharacter` 无 owner 校验仍在。
 
 ### P1-02 原始证据追溯（部分推进）
 - v3.9.1：`memory_facts` 增加 `source_turn_id` / `source_algorithm`（旧库补列；规则事实记 turn id+rule，
@@ -60,7 +65,7 @@
 
 ## 4. 验证与证据
 
-- 全量：`docs/evidence/full-suite-v3160.txt`（40 个入口全过）
+- 全量：`docs/evidence/full-suite-v3917.txt`（41 个入口全过）
 - 任务书回归：`test/v390-ownership.test.mjs`（12 项：Pending 归属、未认领、重启恢复、wm 焦点隔离、P0-03 裸 ID 拒绝、Pending 合并完整、reset 备份失败中止、摘要不截断、摘要版本历史）、
   `test/v390-consolidate.test.mjs`（3 项：混合角色拆批、处理中切换绑定仍归原角色、失败整批回滚重试）
 - 独立审计：`docs/reports/taskbook-v390-audit.md`

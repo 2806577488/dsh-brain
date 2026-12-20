@@ -20,6 +20,14 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v3.9.17：五插件内部认证
+
+- 用户确认的信任域是**本仓库五个插件**（memory/mood/persona/context/UI），其他插件不关心。
+  新增 `src/bundle-auth.js`：每个插件认领本 ctx 唯一身份令牌，跨插件取值走权限表 + 受限门面；
+  UI 只拿到快照/整理/重置允许的方法，mood/persona 只拿到 `characterForSession`。
+- 这是同进程应用层认证（防误用/越权调用），不是防恶意代码读取内存或绕过 `ctx.get` 的平台隔离；
+  其他插件仍可通过原始 `ctx.get('brain*')` 访问服务。全量 41 入口通过。
+
 ## v3.9.16：事实多来源证据
 
 - 新增 `memory_fact_evidence`（同一事实可有多轮/多算法证据）；`reset` 一并清理。

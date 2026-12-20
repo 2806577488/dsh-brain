@@ -1,5 +1,18 @@
 # 变更记录
 
+## v3.9.17 — 五插件内部认证（P0-03，按用户限定的五插件范围）
+
+- 新增 `src/bundle-auth.js`：每个插件在 apply 时认领本 `ctx` 内唯一的不可伪造身份令牌，
+  注册自己提供的 brain* 服务；跨插件取服务必须通过身份令牌 + 权限表解析受限门面。
+- 四个 Host 插件的跨插件取值统一走认证代理：context → memory/mood/persona/context；
+  mood/persona → 只可取 `brainMemory.characterForSession`；UI → 只可读快照/整理/重置所需方法，
+  不可拿 `handle` / `rememberTurn` / `boundaryFor` 等。
+- 外部插件不在本次认证范围；原始 `ctx.get('brain*')` 兼容面仍保留给它们/测试（按用户要求不关心其他插件）。
+- 边界说明：同一 JS 进程内是应用层能力隔离，不是密码学/进程级隔离；可防五个插件正常 API 调用越权，
+  防不了蓄意读取内存或改用原始 ctx 的平台级攻击。
+- 测试：新增 `test/v3917-bundle-auth.test.mjs`（8 项：身份认领/伪造拒绝/UI 最小权限/ctx 隔离/真实插件与 UI 路由）。
+- 全量 41 个入口通过（`docs/evidence/full-suite-v3917.txt`）。
+
 ## v3.9.16 — 事实多来源证据表（P1-02）
 
 - 新增 `memory_fact_evidence`：事实每次被某轮/某算法支持时追加一行

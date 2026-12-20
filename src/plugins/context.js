@@ -20,6 +20,12 @@ import { buildCommandDefinition, createContextService } from '../context.js'
 import { createConsolidator } from '../consolidator.js'
 import { normalizeContextConfig } from '../config.js'
 import { createLayerLog, resolveDataDir } from '../store.js'
+import {
+  claimBundleIdentity,
+  createBundleContext,
+  registerBundleService,
+  releaseBundleIdentity,
+} from '../bundle-auth.js'
 import { provideLayer, serviceExists } from './util.js'
 
 /** Loader 行 id 里的插件名。 */
@@ -47,14 +53,26 @@ export function apply(ctx, rawConfig) {
     log('service-exists', { service: 'brainContext' })
     return
   }
+  const identity = claimBundleIdentity(ctx, 'dsh-context')
+  if (identity === null) {
+    log('bundle-auth-claim-failed', { plugin: 'dsh-context' })
+    return
+  }
+  try {
+    ctx.effect(() => () => releaseBundleIdentity(ctx, identity))
+  } catch {
+    /* 生命周期钩子不可用时仍保留身份 */
+  }
+  const authCtx = createBundleContext(ctx, identity)
 
-  const service = createContextService({ ctx, config, log })
-  const consolidator = createConsolidator({ ctx, config, log })
-  const archiver = createArchiver({ ctx, config, log })
+  const service = createContextService({ ctx: authCtx, config, log })
+  const consolidator = createConsolidator({ ctx: authCtx, config, log })
+  const archiver = createArchiver({ ctx: authCtx, config, log })
   service.attachConsolidator(consolidator)
   service.attachArchiver(archiver)
 
   if (!provideLayer(ctx, 'brainContext', service, log)) {
+    releaseBundleIdentity(ctx, identity)
     try {
       consolidator.dispose()
     } catch {
@@ -66,6 +84,9 @@ export function apply(ctx, rawConfig) {
       /* 静默 */
     }
     return
+  }
+  if (!registerBundleService(ctx, identity, 'brainContext', service)) {
+    log('bundle-service-register-failed', { service: 'brainContext' })
   }
 
   // 诊断：记录当前可用的模型路由。后台低频调用（角色/字段抽取/摘要）只能走这里；
@@ -168,7 +189,7 @@ export function apply(ctx, rawConfig) {
           return
         }
         // 保留 disposer：配置重载/HMR 时先注销再重注册，避免同名二次注册抛错后命令永久失效。
-        const disposeCommand = commandRuntime.register(buildCommandDefinition({ ctx, config, log }))
+        const disposeCommand = commandRuntime.register(buildCommandDefinition({ ctx: authCtx, config, log }))
         log('command-registered', { name: 'brain' })
         commandCtx.effect?.(() => () => {
           try {

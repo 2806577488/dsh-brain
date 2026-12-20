@@ -583,20 +583,18 @@ check(
 
 // 异常 → 空字符串
 const brokenCtx = boot({ dir: path.join(ROOT, 'broken') })
-brokenCtx.services.set('brainMemory', {
-  recentTurns() {
-    return []
-  },
-  factsForPrompt() {
-    throw new Error('boom')
-  },
-  summaries() {
-    throw new Error('boom')
-  },
-  profile() {
-    throw new Error('boom')
-  },
-})
+// v3.9.17（五插件内部认证）：context 只通过认证 broker 取 brainMemory；
+// 不能再直接替换 ctx.services 绕过认证。这里改为让已认证服务本身抛错，保留原测试语义。
+const brokenMemory = brokenCtx.get('brainMemory')
+brokenMemory.factsForPrompt = () => {
+  throw new Error('boom')
+}
+brokenMemory.summaries = () => {
+  throw new Error('boom')
+}
+brokenMemory.profile = () => {
+  throw new Error('boom')
+}
 check('context.error-returns-empty', brokenCtx.get('brainContext').sectionText('sess-main') === '')
 brokenCtx.disposeAll()
 

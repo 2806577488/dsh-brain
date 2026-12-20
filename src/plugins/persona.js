@@ -11,6 +11,12 @@ import { createCollector } from '../collect.js'
 import { normalizePersonaConfig } from '../config.js'
 import { createPersonaService } from '../persona.js'
 import { createLayerLog, resolveDataDir } from '../store.js'
+import {
+  claimBundleIdentity,
+  createBundleContext,
+  registerBundleService,
+  releaseBundleIdentity,
+} from '../bundle-auth.js'
 import { collectorCharacter, provideLayer, serviceExists } from './util.js'
 
 /** Loader 行 id 里的插件名。 */
@@ -38,6 +44,17 @@ export function apply(ctx, rawConfig) {
     log('service-exists', { service: 'brainPersona' })
     return
   }
+  const identity = claimBundleIdentity(ctx, 'dsh-persona')
+  if (identity === null) {
+    log('bundle-auth-claim-failed', { plugin: 'dsh-persona' })
+    return
+  }
+  try {
+    ctx.effect(() => () => releaseBundleIdentity(ctx, identity))
+  } catch {
+    /* 生命周期钩子不可用时仍保留身份 */
+  }
+  const authCtx = createBundleContext(ctx, identity)
 
   const service = createPersonaService({ config, log, dir })
   let initFailed = false
@@ -50,8 +67,12 @@ export function apply(ctx, rawConfig) {
   }
 
   if (!provideLayer(ctx, 'brainPersona', service, log)) {
+    releaseBundleIdentity(ctx, identity)
     service.close()
     return
+  }
+  if (!registerBundleService(ctx, identity, 'brainPersona', service)) {
+    log('bundle-service-register-failed', { service: 'brainPersona' })
   }
   if (initFailed) {
     log('layer-degraded', { layer: 'persona', reason: 'init-failed', status: service.health() })
@@ -62,7 +83,7 @@ export function apply(ctx, rawConfig) {
     ctx,
     config,
     log,
-    resolveCharacter: (sessionId) => collectorCharacter(ctx, sessionId, log),
+    resolveCharacter: (sessionId) => collectorCharacter(authCtx, sessionId, log),
     getLastSeq: (sessionId) => service.getLastSeq(sessionId),
     setLastSeq: (sessionId, seq) => service.setLastSeq(sessionId, seq),
     getPending: (sessionId, characterId) => service.getPending(sessionId, characterId),
@@ -73,7 +94,7 @@ export function apply(ctx, rawConfig) {
       const characterId =
         typeof turn.characterId === 'string' && turn.characterId.length > 0
           ? turn.characterId
-          : collectorCharacter(ctx, turn.sessionId, log)
+          : collectorCharacter(authCtx, turn.sessionId, log)
       if (characterId === null) {
         log('persona-collect-denied', { sessionId: turn.sessionId })
         return { ok: false }

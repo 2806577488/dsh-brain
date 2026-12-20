@@ -13,6 +13,11 @@ import { createCollector } from '../collect.js'
 import { normalizeMemoryConfig } from '../config.js'
 import { createMemoryService } from '../memory.js'
 import { createLayerLog, resolveDataDir } from '../store.js'
+import {
+  claimBundleIdentity,
+  registerBundleService,
+  releaseBundleIdentity,
+} from '../bundle-auth.js'
 import { provideLayer, serviceExists } from './util.js'
 
 /** Loader 行 id 里的插件名。 */
@@ -40,6 +45,16 @@ export function apply(ctx, rawConfig) {
     log('service-exists', { service: 'brainMemory' })
     return
   }
+  const identity = claimBundleIdentity(ctx, 'dsh-memory')
+  if (identity === null) {
+    log('bundle-auth-claim-failed', { plugin: 'dsh-memory' })
+    return
+  }
+  try {
+    ctx.effect(() => () => releaseBundleIdentity(ctx, identity))
+  } catch {
+    /* 生命周期钩子不可用时仍保留身份 */
+  }
 
   const service = createMemoryService({ ctx, config, log, dir })
   let initFailed = false
@@ -52,8 +67,12 @@ export function apply(ctx, rawConfig) {
   }
 
   if (!provideLayer(ctx, 'brainMemory', service, log)) {
+    releaseBundleIdentity(ctx, identity)
     service.close()
     return
+  }
+  if (!registerBundleService(ctx, identity, 'brainMemory', service)) {
+    log('bundle-service-register-failed', { service: 'brainMemory' })
   }
 
   // v2.5.0（Phase 1 / D3）：初始化失败仍提供 health 面，但不订阅采集、不读写任何角色记忆。

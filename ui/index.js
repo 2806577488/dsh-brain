@@ -36,6 +36,12 @@ const ROWS = ['dsh-memory', 'dsh-mood', 'dsh-persona', 'dsh-context', 'dsh-brain
 /** 重置需要这个确认词。 */
 const RESET_CONFIRM = 'RESET'
 
+/** 与 src/bundle-auth.js 共用的全局 broker symbol（UI 是独立包，不直接 import src）。 */
+const BUNDLE_AUTH_SYMBOL = Symbol.for('@shenyue/dsh-brain/bundle-auth/v1')
+
+/** ctx -> 本 UI 插件认领到的身份令牌。 */
+const bundleIdentities = new WeakMap()
+
 const DEFAULT_CONFIG = {
   enabled: true,
   dataDir: '',
@@ -134,6 +140,16 @@ function safe(read, fallback) {
 function layer(ctx, serviceName) {
   try {
     if (ctx === null || typeof ctx !== 'object' || typeof ctx.get !== 'function') return undefined
+    // v3.9.17（五插件内部认证）：brain* 服务只能通过本 UI 的身份令牌解析；
+    // 未认领身份/无权限的服务一律返回 undefined（不再直接 ctx.get 原始服务）。
+    if (typeof serviceName === 'string' && serviceName.startsWith('brain')) {
+      const broker = globalThis[BUNDLE_AUTH_SYMBOL]
+      if (broker !== undefined && broker !== null) {
+        const token = bundleIdentities.get(ctx)
+        if (token === undefined) return undefined
+        return broker.resolve(ctx, token, serviceName) ?? undefined
+      }
+    }
     return ctx.get(serviceName) ?? undefined
   } catch {
     return undefined
@@ -447,6 +463,25 @@ export function apply(ctx, rawConfig) {
   if (!config.enabled) {
     log('layer-disabled', { layer: 'ui' })
     return
+  }
+
+  // v3.9.17（五插件内部认证）：UI 作为 dsh-brain-ui 身份认领本 ctx 的唯一令牌。
+  const broker = globalThis[BUNDLE_AUTH_SYMBOL]
+  if (broker !== undefined && broker !== null) {
+    const identity = broker.claim(ctx, 'dsh-brain-ui')
+    if (identity === null) {
+      log('bundle-auth-claim-failed', { plugin: 'dsh-brain-ui' })
+      return
+    }
+    bundleIdentities.set(ctx, identity)
+    try {
+      ctx.effect(() => () => {
+        bundleIdentities.delete(ctx)
+        broker.release(ctx, identity)
+      })
+    } catch {
+      /* 生命周期钩子不可用时仍保留身份 */
+    }
   }
 
   const connection = layer(ctx, 'connection')
