@@ -135,3 +135,12 @@
 - 全量 40 入口 `TOTAL=40 FAIL=0`（`docs/evidence/full-suite-v395.txt`）。
 - 仍未达标：P0-03 剩余低层直通/archives/snapshot/setCharacter/Host 身份边界；P1-02 主体；
   P1-03 剩余 persona/领域扩展覆盖、旧评估取舍、共享重交付历史、真实崩溃注入测试。
+
+## 11. v3.9.6 补丁（`806895a`，tag `v3.9.6`，package 3.9.6）
+
+- **P0-03（部分）**：`memory_archives` 增加 `character_id`（旧库补列，旧行 NULL）；`recordArchive`
+  从被归档轮次的 `character_id` 推导归属（无轮次才退回 session 边界）；`archives(limit, options)`
+  只返回当前作用域角色的记录，多角色无上下文返回空。`v390-ownership` 增加归档过滤断言。
+- 全量 40 入口 `TOTAL=40 FAIL=0`（`docs/evidence/full-suite-v396.txt`）。
+- 仍未达标：P0-03 剩余低层直通/snapshot/setCharacter/Host 身份边界；P1-02 主体；
+  P1-03 剩余 persona/领域扩展覆盖、旧评估取舍、共享重交付历史、真实崩溃注入测试。
