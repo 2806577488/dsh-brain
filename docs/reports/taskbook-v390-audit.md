@@ -320,6 +320,16 @@
 - 仍未达标：独立模型版本号/算法版本号（仅有路由模型名）、模型未给 sourceTurnId 时的多轮归因、
   采集 Pending 进程崩溃窗口、共享内容变更后不自动重新评估等。
 
+## 31. v3.9.26 补丁（`d27a970`，tag `v3.9.26`，package 3.9.26）
+
+- **P1-03（部分）**：`shared_knowledge_assessments` 增加 `assessed_content_hash`（旧库幂等补列）；
+  评估时记录共享正文 SHA-256；`getAssessment`/`listAssessments` 发现当前正文哈希变了就保留旧评估并
+  返回 `stale=true`；重新评估新正文会更新哈希并恢复 `stale=false`。
+- 新增 `test/v3926-assessment-staleness.test.mjs`（3 项）；全量 43 个入口 `TOTAL=43 FAIL=0`
+  （`docs/evidence/full-suite-v3926.txt`）。
+- 仍未达标：stale 后仍需显式重新评估（不自动调用模型重评）；独立模型版本号、模型未给
+  sourceTurnId 的多轮归因、采集 Pending 进程崩溃窗口等。
+
 ## 19. v3.9.14 补丁（`b72d396`，tag `v3.9.14`，package 3.9.14）
 
 - **P1-02（部分）**：`mood.history()` 返回的轨迹增加 `sourceSessionId` / `sourceSeq` 字段，可回溯到
