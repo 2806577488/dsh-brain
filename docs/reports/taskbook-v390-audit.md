@@ -126,3 +126,12 @@
   全量 40 入口 `TOTAL=40 FAIL=0`（`docs/evidence/full-suite-v394.txt`）。
 - 仍未达标：与 §8 相同（P0-03、P1-02 主体、P1-03 剩余 persona/领域扩展覆盖与旧评估取舍、
   共享重交付历史、真实崩溃注入测试）。
+
+## 10. v3.9.5 补丁（`d972131`，tag `v3.9.5`，package 3.9.5）
+
+- **P0-03（部分）**：`memory_events` 增加 `character_id`（旧库补列，旧行 NULL 不归属任何角色）；
+  `collect.js` 记录系统/工具事件时写入当前解析的角色；`events(limit, options)` 仅返回当前作用域角色的
+  事件，多角色无上下文返回空。`v390-ownership` 增加事件过滤断言。
+- 全量 40 入口 `TOTAL=40 FAIL=0`（`docs/evidence/full-suite-v395.txt`）。
+- 仍未达标：P0-03 剩余低层直通/archives/snapshot/setCharacter/Host 身份边界；P1-02 主体；
+  P1-03 剩余 persona/领域扩展覆盖、旧评估取舍、共享重交付历史、真实崩溃注入测试。
