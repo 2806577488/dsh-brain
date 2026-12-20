@@ -16,5 +16,6 @@
 | `AUDIT-NOTES-v382.md` | v3.8.2 旧断言反转说明 |
 | `phase3-spec.md` | 用户提供的 Phase 3 执行规范原文 |
 | `phase3-verify-v3.json` | Phase 3 独立 DB 探针结果（53 PASS） |
+| `taskbook-v390-audit.md` | 任务书 v3.9.0 第一阶段审计/整改报告（P0-01/P0-02/P1-01 等，绑定 `4f416b6`） |
 
 最新未完成项汇总见 `docs/REMAINING-WORK.md`。

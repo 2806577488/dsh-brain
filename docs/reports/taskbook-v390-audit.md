@@ -1,0 +1,86 @@
+# 任务书 v3.9.0 审计与整改报告（第一阶段）
+
+- **代码提交（验收基线）：** `4f416b6`（v3.9.0）
+- **Tag：** `v3.9.0`
+- **package.json：** `3.9.0`
+- **Schema 版本：** `SCHEMA_VERSION = 14`（未整体升级；本版用幂等 additive migration：
+  `collector_pending` / `wm_state` 重建，`meta` 写日志事件，不改历史快照；报告不声称 schema=15）
+- **测试证据：** `docs/evidence/full-suite-v390.txt` → 原 38 入口 + `v390-ownership`（9 项）+
+  `v390-consolidate`（3 项）：`TOTAL=40 FAIL=0`
+
+> 本报告描述 `4f416b6` 的代码；后续只新增本报告等文档，不改代码。不得把本报告当作
+> 「Phase 1–4 已完成」的结论——见第 4 节未达标项。
+
+## 1. 审计方式
+
+- 3 个独立只读子代理分别审计：① Pending/Consolidator（任务书 P0-01、P0-02）；
+  ② Boundary/工作记忆（P0-03、P1-01）；③ 长期记忆无损与证据追溯（P1-02、P1-03）。
+- 另对 v3.8.8（`64f9699`）做了独立代码审查与复核；S5/S9/S10/P2-12 的阻断问题修完后才提交。
+- 审计基于真实源码、SQLite 状态与可复现脚本，不以设计文档或自述代替。
+
+## 2. 本版已关闭 / 已落实
+
+| 任务 | 状态 | 证据要点 |
+|---|---|---|
+| **P0-01** Pending 首次接收固化角色 | **基本关闭** | `collector_pending` 主键 `(session_id, layer, character_id)`；内存 Pending 同键；首次接收时 `resolveCharacter` 固定 owner；助手回复只与当前角色 Pending 配对；无法确认归属落 `character_id=''` 未认领槽，原文保留不配对；重启按原角色恢复；`onTurn` 返回 `{ok:false}` / 清理失败不删 Pending、不推进水位；`rememberTurn` 固定 owner 写入，遇同 `(session,seq)` 异主返回冲突并隔离原文。测试：`v390-ownership` 1–4、6–8。 |
+| **P0-02** Consolidator 按角色隔离 | **基本关闭** | 新增 `unconsolidatedOwners` 与带 owner 作用域的 `unconsolidatedTurns`；按行内 `character_id` 拆成单角色批次；`internalOwnerScope`（模块私有 WeakMap）贯穿 `applyFacts/rememberEpisode/appendSummary/markConsolidated/entityIngest/cognitiveIngest`；LLM 返回后重新校验批次归属；`runFactExtraction`/`runSummary` 按角色分组；facts+episode+summary+mark 同事务，失败整批回滚。测试：`v390-consolidate` 1–3（混合角色不串写、处理中切换绑定仍归原 owner、失败回滚重试）。 |
+| **P1-01** wm_state / 焦点按角色隔离 | **部分关闭** | `wm_state` 主键 `(session_id, kind, character_id)`；旧行按焦点实体反推角色，推不出唯一角色的进隔离区；`rememberFocus/focusEntities` 按角色读写，A→B→A 可恢复；Context 的 assistant 归因只更新当前角色槽（不再按会话前缀广播污染）。测试：`v390-ownership` 5。**未覆盖**：`accessAuto.sessions` 仍仅按 session（见 §4）。 |
+| **P1-03** 长期记忆无损（第一阶段） | **部分关闭** | `maxTurns` 不再 DELETE 未归档/未消化原文；`maxFactsPerSide` 不再 DELETE 事实（仅记录超限，由注入配额约束）；事实合并不再覆盖旧正文（只更新 weight/hits/last_seen）；原文轮次裁剪移除。测试期望已更新（smoke `db.max-turns-retains-all`、fixes M1 保留全部 7 轮）。 |
+| **P0-03** 可信 Boundary（第一阶段） | **部分完成，未达标** | `turns/fetchTurn/fetchRange/findTurnBySeq/recentOriginal/unconsolidatedTurns/confidenceOf/confirmFact/removeFact/markArchived` 加角色过滤；`confirmFact` 不再信任裸 `characterId`；`fetchRange/findTurnBySeq/unconsolidatedTurns` 不把查询参数覆盖身份参数；测试 `v390-ownership` 9 覆盖裸 ID 读取、跨角色确认/删除/归档、跨角色未巩固轮次。 |
+| S5/S9/S10/P2-12 | **已关闭**（v3.8.8，`64f9699`） | 票据绑定正文 SHA-256；shared 唯一键含 recipient+source+type+resource，旧库合并并迁移 assessment/belief subject_id/evidence_refs；撤销代际 cutoff 防旧 grant 复活；未知域不接受附加状态；通用测试去医疗示例。 |
+
+## 3. 验证记录
+
+- 全量命令：以 Node v24.22.3 依次执行 38 个既有入口 + 2 个新入口；结果 40/40 PASS。
+- 本版新增回归文件：
+  - `test/v390-ownership.test.mjs`：9 项（Pending 归属/未认领/重启恢复/wm 焦点隔离/P0-03 裸 ID）。
+  - `test/v390-consolidate.test.mjs`：3 项（混合拆批/处理中切换/失败回滚重试）。
+- 既有测试改动说明：`smoke.mjs` / `fixes.test.mjs` 的「maxTurns 删除原文」断言改为「全部保留」；
+  `case.test.mjs` 手写 `wm_state` 表补 `character_id`；`isolation` / `phase1` / `confidence` 等
+  按新角色作用域传 sessionId（不再用裸 ID/裸 characterId）。
+- 本版未运行真实宿主的长期多进程/崩溃注入测试；仅有单进程 SQLite 与回归测试证据。
+
+## 4. 未达标 / 剩余风险（不得宣称完成）
+
+### P0-03（未达标）
+- `handle()` / `entities()` / `characters()` 仍返回可变底层对象；任意 Host 插件可绕过服务层直读直写。
+- `boundaryFor(sessionId)` 仍公开；`createAccessContext` 信任调用方自填角色；`setCharacter` 的 ownerId 不校验。
+- `events()` / `archives()` / `recordArchive()` / `snapshot()` 仍全角色；`memory_events` 无 character_id 列。
+- **系统级限制**：Cordis 同进程 Host 插件共享 ctx，插件无法认证调用者；真正的系统级隔离需 Host
+  签发不可伪造的请求主体/能力。当前 P0-03 不能宣称完全达标。
+
+### P1-02（未达标）
+- `memory_facts` 无 `source_turn_id` / 证据表；只能回到 session，不能定位具体轮次；LLM 事实补充/合并
+  未记录模型/算法版本；实体 LLM 字段 `turn_id/session_id` 常为空。
+- `memory_summaries` 无来源 turn 区间/版本（覆盖式 UPSERT + 截断）；`cognitive_profile_events` 只有 reason；
+  `mood_history` 只有规则码；`persona` 自动变化 refs=[]、baseline 覆盖无历史。
+- `memory_episodes.turn_ids` 无外键、API 不校验 turnIds 存在性（可悬空/伪造引用）。
+
+### P1-03（剩余）
+- 连发用户消息合并超 `maxTextChars`（20000）仍头截断（`collect.js`）。
+- `appendSummary` 超长头截断+覆盖；`mood_history` 超限 DELETE；`persona` baseline/特征覆盖无快照；
+  `continuity_extension_data` 更新/迁移就地覆盖 data_json（timeline 只有版本摘要）。
+- `reset()` 备份失败仍继续删除；`removeFact` 无持久审计；S9 旧库合并会删除重复行/较旧评估；
+  共享重交付原地改写 content/provenance 且保留旧评估。
+- Pending 在插入 turn 前只存在内存/DB 的 user_text（本身有持久化），但「onTurn 回调成功后、cleanPending 前」
+  的崩溃窗口依赖层内幂等；未做真实崩溃注入验证。
+
+### 其它
+- 审批密钥必须由部署方配置（config `approvalKey` / env `DSH_BRAIN_APPROVAL_KEY` /
+  `DSH_BRAIN_APPROVAL_KEY_FILE`）；未配置时跨角色授权/公共知识写入 fail-closed。
+- access 打分的 goal/mood 分量仍恒为 0（G 未实现；X/felt 已实现但未接 access 打分）。
+- 公共知识关键词检索仍 `LIKE '%kw%'` 线性扫描（FTS5 未实现）。
+- `characterNeedsRevision` / `characterRow` 仍按全库轮数/单全局定义，未按角色改造；
+  `accessAuto.sessions` 仍仅按 session。
+- commit 后的 entityIngest/cognitiveIngest 失败不会自动补偿（失败只写日志）。
+
+## 5. 建议的下一轮顺序
+
+1. **P0-03**：把低层直通（handle/entities/characters/boundaryFor/createAccessContext）收进
+   不可由普通 Host 伪造的内部能力，或明确声明 Host TCB 并加隔离测试；给 events/archives/snapshot 加角色过滤；
+   setCharacter 加 owner/权限校验。
+2. **P1-02**：给 `memory_facts` 加 `source_turn_id`/证据表与模型/算法版本；summary 加来源与版本；
+   mood/persona/character 变化保留来源；校验 episode turnIds。
+3. **P1-03**：移除待处理消息头截断（保留全句/溢出记录）、摘要/情绪/人格/领域扩展使用不可变历史或
+   revision 表；reset 备份失败中止；S9 合并前存快照；补崩溃/重放测试。
+4. 最后再宣称 Phase 1–4 收口，并更新本报告为绑定新 commit/tag 的版本。
