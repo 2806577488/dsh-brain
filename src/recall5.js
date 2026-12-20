@@ -528,8 +528,7 @@ export function createRecall5Store({ handle, log = () => {}, now = () => new Dat
     if (refKind === 'turn') {
       const result = recallTurnContext({ characterId, turnId: id ?? turnId, before, after })
       if (!result.ok) return result
-      const evidence = result.turns
-      return { ok: true, evidence: evidence.slice(0, Math.min(100, Math.max(1, Number(limit) || 20))), total: evidence.length, nextCursor: null, hasMore: false, anchor: result.anchor }
+      return { ...pageEvidence(result.turns, limit, cursor), anchor: result.anchor }
     }
     if (refKind === 'entity') return expandEntity({ characterId, entityId: id ?? entityId, limit, cursor })
     if (refKind === 'episode') return expandEpisode({ characterId, episodeId: id ?? episodeId, limit, cursor })

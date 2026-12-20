@@ -20,6 +20,10 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v3.12.5：Phase 5 turn 展开分页修复
+
+- `recallExpand(kind:'turn')` 支持 total/nextCursor/hasMore 分页；全量 53 入口通过。
+
 ## v3.12.4：Phase 5 统一多方式召回入口与锚点联动
 
 - `recallLookup` 统一分派 search/original/entity/episode/belief/turn/time；`context.recallEvidence`

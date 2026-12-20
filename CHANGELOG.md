@@ -1,5 +1,12 @@
 # 变更记录
 
+## v3.12.5 — Phase 5 修复：turn 展开分页
+
+- `recallExpand({kind:'turn'})` 由固定截断改为使用统一 `pageEvidence`：返回 `total/nextCursor/hasMore`，
+  允许继续分页取回窗口内未展示原文（不再有 limit 截断且无 cursor 的情况）。
+- `test/v3122-phase5-expand.test.mjs` 增加分页 cursor 使用场景（limit 2 逐页取完 episode 展开全部项）。
+- 全量 **53 个入口**通过（`docs/evidence/full-suite-v3125.txt`）。
+
 ## v3.12.4 — Phase 5：多方式统一召回入口 + 上下文召回自动记录锚点
 
 - memory 服务新增 `recallLookup(input)`：按 `mode` 或输入字段（`entityId`/`episodeId`/`beliefId`/

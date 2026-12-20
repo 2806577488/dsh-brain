@@ -112,6 +112,26 @@ try {
     assert.ok(result.evidence.some((item) => item.id === t1.id))
   })
 
+  check('recallExpand 分页 cursor：limit 2 首次只返回部分，nextCursor 可取下一页且不丢结果', () => {
+    const first = memory.recallExpand({ sessionId: 's-A', kind: 'episode', id: 'ep-1', limit: 2 })
+    assert.equal(first.ok, true)
+    assert.equal(first.evidence.length, 2)
+    assert.equal(first.hasMore, true)
+    assert.ok(typeof first.nextCursor === 'string')
+    const seen = new Set(first.evidence.map((item) => `${item.kind}:${item.id}`))
+    let cursor = first.nextCursor
+    let guard = 0
+    while (cursor !== null && guard < 10) {
+      const page = memory.recallExpand({ sessionId: 's-A', kind: 'episode', id: 'ep-1', limit: 2, cursor })
+      for (const item of page.evidence) seen.add(`${item.kind}:${item.id}`)
+      cursor = page.nextCursor
+      guard += 1
+    }
+    assert.equal(seen.size, first.total)
+    assert.ok(seen.has(`turn:${t1.id}`))
+    assert.ok(seen.has('episode:ep-1'))
+  })
+
   check('recallExpand 跨角色拒绝：B 不能展开 A 的实体/Episode/观点', () => {
     for (const input of [
       { kind: 'entity', id: 'ent-1' },
