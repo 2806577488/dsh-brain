@@ -331,13 +331,14 @@ export function createSharingStore({ db, log, now = () => new Date().toISOString
   )
   const upsertAssessment = db.prepare(
     `INSERT INTO shared_knowledge_assessments(
-       assessment_id, shared_knowledge_id, recipient_character_id, assessment, confidence, note, created_at, updated_at)
-     VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+       assessment_id, shared_knowledge_id, recipient_character_id, assessment, confidence, note, created_at, updated_at, assessed_content_hash)
+     VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(recipient_character_id, shared_knowledge_id) DO UPDATE SET
        assessment = excluded.assessment,
        confidence = excluded.confidence,
        note = excluded.note,
-       updated_at = excluded.updated_at`,
+       updated_at = excluded.updated_at,
+       assessed_content_hash = excluded.assessed_content_hash`,
   )
   const selectAssessments = db.prepare(
     'SELECT * FROM shared_knowledge_assessments WHERE recipient_character_id = ? ORDER BY updated_at DESC LIMIT ?',
@@ -903,7 +904,20 @@ export function createSharingStore({ db, log, now = () => new Date().toISOString
       note: row.note,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
+      assessedContentHash: typeof row.assessed_content_hash === 'string' ? row.assessed_content_hash : null,
     }
+  }
+
+  /** v3.9.26（P1-03）：评估时正文哈希与当前共享正文不一致 → stale=true（旧评估仍保留，不删）。 */
+  function decorateAssessment(row) {
+    const assessment = rowToAssessment(row)
+    if (assessment === null) return null
+    const shared = selectShared.get(assessment.sharedKnowledgeId)
+    const currentHash = shared ? publicKnowledgeContentHash(shared.content) : null
+    assessment.stale = Boolean(
+      assessment.assessedContentHash !== null && currentHash !== null && assessment.assessedContentHash !== currentHash,
+    )
+    return assessment
   }
 
   /**
@@ -944,23 +958,24 @@ export function createSharingStore({ db, log, now = () => new Date().toISOString
       nextNote,
       at,
       at,
+      publicKnowledgeContentHash(shared.content),
     )
     log?.('shared-knowledge-assessed', {
       id: shared.id,
       recipient: shared.recipientCharacterId,
       assessment,
     })
-    return rowToAssessment(selectAssessment.get(shared.recipientCharacterId, shared.id))
+    return decorateAssessment(selectAssessment.get(shared.recipientCharacterId, shared.id))
   }
 
   function getAssessment(sharedKnowledgeId, { recipientCharacterId } = {}) {
-    return rowToAssessment(selectAssessment.get(String(recipientCharacterId ?? ''), String(sharedKnowledgeId ?? '')))
+    return decorateAssessment(selectAssessment.get(String(recipientCharacterId ?? ''), String(sharedKnowledgeId ?? '')))
   }
 
   function listAssessments(recipientCharacterId, { limit = 50 } = {}) {
     const scope = String(recipientCharacterId ?? '').trim()
     if (scope.length === 0) return []
-    return selectAssessments.all(scope, Math.max(1, Number(limit) || 50)).map(rowToAssessment).filter(Boolean)
+    return selectAssessments.all(scope, Math.max(1, Number(limit) || 50)).map(decorateAssessment).filter(Boolean)
   }
 
   function sharedByGrant(grantId) {

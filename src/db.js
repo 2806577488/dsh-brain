@@ -1028,6 +1028,8 @@ function ensureSchema(db, meta) {
   ensureColumn(db, 'memory_facts', 'source_model', 'source_model TEXT')
   ensureColumn(db, 'memory_fact_evidence', 'model', 'model TEXT')
   ensureColumn(db, 'memory_summary_versions', 'source_model', 'source_model TEXT')
+  // v3.9.26（任务书 P1-03）：共享评估记录其评估时的正文哈希，内容变更后可识别陈旧评估。
+  ensureColumn(db, 'shared_knowledge_assessments', 'assessed_content_hash', 'assessed_content_hash TEXT')
   ensureColumn(db, 'memory_episodes', 'character_id', "character_id TEXT NOT NULL DEFAULT 'self'")
   ensureColumn(db, 'entities', 'character_id', "character_id TEXT NOT NULL DEFAULT 'self'")
   // v2.3.7（schema 12）：删除 v2.3.5 的中性 narrative 标记列（语义归 App 文游插件，brain 不再保留）。

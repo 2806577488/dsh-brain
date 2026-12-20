@@ -1,7 +1,7 @@
-# 未完成项与风险报告（v3.9.25）
+# 未完成项与风险报告（v3.9.26）
 
-**版本：** v3.9.25
-**测试基线：** 42 个入口全过（原 38 + 4 个任务书回归文件，`docs/evidence/full-suite-v3925.txt`）
+**版本：** v3.9.26
+**测试基线：** 43 个入口全过（原 38 + 5 个任务书回归文件，`docs/evidence/full-suite-v3926.txt`）
 **依据：** 用户《dsh-brain：Phase 1–4 跨阶段完整性修复与长期记忆架构升级任务书》及
 `docs/reports/taskbook-v390-audit.md`（独立审计摘要）。
 
@@ -56,11 +56,11 @@
 ### P1-03 长期记忆无损（剩余）
 - `appendSummary` 已不截断（v3.9.2）；摘要版本历史已入 `memory_summary_versions`（v3.9.3）。
 - `mood_history` 已不删除（v3.9.2）；`persona_baseline` 覆盖已记入 `persona_changes`（v3.9.13），
-  `persona_traits` 覆盖仍有历史（writeTraits）但自动/基线 evidence refs 为空；
+  `persona_traits` 覆盖仍有历史（writeTraits），自动变化带来源会话/事件序号（v3.9.20），基线/人工仍无来源；
   `continuity_extension_data` 更新/迁移均已保留旧快照到 `continuity_extension_history`（v3.9.8/v3.9.9）。
 - `removeFact` 已有隔离区审计副本（v3.9.4）；S9 旧库合并前已保存旧重复行副本（v3.9.4），
   被淘汰的旧评估也已留隔离区审计副本（v3.9.18）；共享快照重交付/撤销前已保留不可变历史（v3.9.7），
-  但仍保留旧评估（内容变更后不自动重新评估）。
+  共享评估带正文哈希，内容变更后旧评估保留但 `stale=true`（v3.9.26）；仍不自动重新评估（需显式重新评估）。
 - 采集 `pending` 原文未入库前的内存 Pending 状态（进程崩溃窗口）仍仅内存 Map；
   已补真实进程崩溃注入测试（v3.9.24，事务中途 exit(9) 后回滚验证）。
 
@@ -71,7 +71,7 @@
 
 ## 4. 验证与证据
 
-- 全量：`docs/evidence/full-suite-v3925.txt`（42 个入口全过）
+- 全量：`docs/evidence/full-suite-v3926.txt`（43 个入口全过）
 - 任务书回归：`test/v390-ownership.test.mjs`（12 项：Pending 归属、未认领、重启恢复、wm 焦点隔离、P0-03 裸 ID 拒绝、Pending 合并完整、reset 备份失败中止、摘要不截断、摘要版本历史）、
   `test/v390-consolidate.test.mjs`（3 项：混合角色拆批、处理中切换绑定仍归原角色、失败整批回滚重试）
 - 独立审计：`docs/reports/taskbook-v390-audit.md`

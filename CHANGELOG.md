@@ -1,5 +1,13 @@
 # 变更记录
 
+## v3.9.26 — 共享评估带正文哈希，内容变更后标 stale（P1-03）
+
+- `shared_knowledge_assessments` 增加 `assessed_content_hash`（旧库幂等补列）；评估时记录
+  当前共享正文 SHA-256；读取评估时若正文已变，保留旧评估并返回 `stale=true`。
+- 重新评估新正文会更新哈希并恢复 `stale=false`；旧评估不删除。
+- 新增 `test/v3926-assessment-staleness.test.mjs`（3 项）；全量 43 个入口通过
+  （`docs/evidence/full-suite-v3926.txt`）。
+
 ## v3.9.25 — 事实与摘要版本记录 LLM 模型名（P1-02）
 
 - `memory_facts` / `memory_fact_evidence` / `memory_summary_versions` 增加模型字段
