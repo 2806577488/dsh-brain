@@ -978,6 +978,9 @@ function ensureSchema(db, meta) {
   ensureColumn(db, 'memory_events', 'character_id', 'character_id TEXT')
   // v3.9.6（任务书 P0-03）：归档记录归属角色（从被归档轮次推导；无轮次时用 session 边界）。
   ensureColumn(db, 'memory_archives', 'character_id', 'character_id TEXT')
+  // v3.9.11（任务书 P1-02）：情绪轨迹记录来源会话/事件序号，可回溯到对应轮次。
+  ensureColumn(db, 'mood_history', 'source_session_id', 'source_session_id TEXT')
+  ensureColumn(db, 'mood_history', 'source_seq', 'source_seq INTEGER')
   ensureColumn(db, 'memory_episodes', 'character_id', "character_id TEXT NOT NULL DEFAULT 'self'")
   ensureColumn(db, 'entities', 'character_id', "character_id TEXT NOT NULL DEFAULT 'self'")
   // v2.3.7（schema 12）：删除 v2.3.5 的中性 narrative 标记列（语义归 App 文游插件，brain 不再保留）。

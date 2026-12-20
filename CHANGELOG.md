@@ -1,5 +1,12 @@
 # 变更记录
 
+## v3.9.11 — 情绪历史记录来源会话/事件序号（P1-02 部分）
+
+- `mood_history` 增加 `source_session_id` / `source_seq`（旧库幂等补列）；采集回调把
+  `turn.sessionId`/`turn.seq` 传入 `mood.update`，appendHistory 落库来源会话与事件序号；
+  时间衰减等非轮次触发保持 NULL（不伪造来源）。
+- 全量 40 入口通过（`docs/evidence/full-suite-v3110.txt`）。
+
 ## v3.9.10 — snapshot 按角色作用域返回（P0-03）
 
 - `memory.snapshot(options)` 改按当前作用域角色返回 summaries/facts/episodes/recentTurns/events；

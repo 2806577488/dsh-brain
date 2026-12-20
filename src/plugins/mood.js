@@ -79,7 +79,13 @@ export function apply(ctx, rawConfig) {
         log('mood-collect-denied', { sessionId: turn.sessionId })
         return { ok: false }
       }
-      service.update({ userText: turn.user, assistantText: turn.assistant, characterId })
+      service.update({
+        userText: turn.user,
+        assistantText: turn.assistant,
+        characterId,
+        sourceSessionId: turn.sessionId,
+        sourceSeq: turn.seq,
+      })
       return { ok: true }
     },
   })

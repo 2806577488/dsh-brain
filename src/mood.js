@@ -343,16 +343,16 @@ export function createMoodService({ config, log, dir }) {
    * 追加某角色的情绪轨迹（v3.9.2 / P1-03：不再按 historyLimit 删除历史行；
    * historyLimit 只作为读取时的返回条数上限，长期情绪经历必须可追溯）。
    */
-  function appendHistory(state, reason, characterId = 'self') {
+  function appendHistory(state, reason, characterId = 'self', sourceSessionId = null, sourceSeq = null) {
     const scope = String(characterId ?? 'self')
     handle
       .prepare(
-        'INSERT INTO mood_history(character_id, side, at, name, valence, affection, energy, reason) VALUES(?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO mood_history(character_id, side, at, name, valence, affection, energy, reason, source_session_id, source_seq) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       )
-      .run(scope, 'user', state.user.updatedAt, null, state.user.valence, null, state.user.energy, reason)
+      .run(scope, 'user', state.user.updatedAt, null, state.user.valence, null, state.user.energy, reason, sourceSessionId, sourceSeq)
     handle
       .prepare(
-        'INSERT INTO mood_history(character_id, side, at, name, valence, affection, energy, reason) VALUES(?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO mood_history(character_id, side, at, name, valence, affection, energy, reason, source_session_id, source_seq) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       )
       .run(
         scope,
@@ -363,6 +363,8 @@ export function createMoodService({ config, log, dir }) {
         state.self.affection,
         state.self.energy,
         reason,
+        sourceSessionId,
+        sourceSeq,
       )
   }
 
@@ -399,7 +401,7 @@ export function createMoodService({ config, log, dir }) {
     const reason = [...result.reasons.user, ...result.reasons.self].join('+') || 'resting'
     handle.transaction(() => {
       writeState(state, scope)
-      appendHistory(state, reason, scope)
+      appendHistory(state, reason, scope, input?.sourceSessionId ?? null, input?.sourceSeq ?? null)
     })
     if (previousStatus !== state.self.status) log('mood-status', { from: previousStatus, to: state.self.status })
     return { ...service.current(scope), reasons: result.reasons, signals: result.signals }
