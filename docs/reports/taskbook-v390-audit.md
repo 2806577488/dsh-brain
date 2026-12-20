@@ -1,9 +1,9 @@
 # 任务书 v3.9.0 审计与整改报告（第一阶段）
 
-> **最新版本绑定（v3.9.28）**：代码提交 `0574efb`、tag `v3.9.28`、package 3.9.28、
+> **最新版本绑定（v3.9.29）**：代码提交 `38f3a69`、tag `v3.9.29`、package 3.9.29、
 > `SCHEMA_VERSION = 14`、全量 43 入口 `TOTAL=43 FAIL=0`
-> （`docs/evidence/full-suite-v3928.txt`）。§1–§4 为最初审计基线；§6 起各节为逐版补丁记录，
-> 最新状态见 §33 与 `docs/REMAINING-WORK.md`。不得把历史节里的“未达标”当作当前状态。
+> （`docs/evidence/full-suite-v3929.txt`）。§1–§4 为最初审计基线；§6 起各节为逐版补丁记录，
+> 最新状态见 §34 与 `docs/REMAINING-WORK.md`。不得把历史节里的“未达标”当作当前状态。
 
 - **代码提交（验收基线）：** `4f416b6`（v3.9.0）
 - **Tag：** `v3.9.0`
@@ -352,6 +352,15 @@
 - 全量 43 个入口 `TOTAL=43 FAIL=0`（`docs/evidence/full-suite-v3928.txt`）。
 - 仍未达标：独立模型版本号；stale 后仍需显式重新评估；多轮批次 LLM 事实/实体事实无
   sourceTurnId 时仍 NULL；采集 Pending 进程崩溃窗口等。
+
+## 34. v3.9.29 补丁（`38f3a69`，tag `v3.9.29`，package 3.9.29）
+
+- **P1-03（部分）**：`collect.rememberPending` 改为先调用 `setPending` 写 DB（同步 SQLite），
+  只有写库成功后才把新 Pending 放入内存 Map；写库失败不置内存、collect 不推进水位（等待重放）。
+  清理了旧的“超长头截断”过时注释（v3.9.1 起已不截断）。
+- 全量 43 个入口 `TOTAL=43 FAIL=0`（`docs/evidence/full-suite-v3929.txt`）。
+- 仍未达标：SQLite COMMIT 与 DSH 事件重放之间极短的 Host 窗口（需 Host 支持）；独立模型版本号；
+  stale 后仍需显式重新评估；多轮批次无 sourceTurnId 时来源仍 NULL 等。
 
 ## 19. v3.9.14 补丁（`b72d396`，tag `v3.9.14`，package 3.9.14）
 
