@@ -3962,6 +3962,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
       handle.db.exec('DELETE FROM memory_access_grants')
       handle.db.exec('DELETE FROM shared_knowledge')
       handle.db.exec('DELETE FROM shared_knowledge_assessments')
+      handle.db.exec('DELETE FROM shared_knowledge_history')
       // v3.5.1（P4-02）：Phase 4 持续事项与公共知识也属于记忆域；表可能未建，逐个守卫。
       for (const table of [
         'continuity_artifacts',

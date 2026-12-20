@@ -1,5 +1,13 @@
 # 变更记录
 
+## v3.9.7 — 共享快照重交付/撤销前保留不可变历史（P1-03）
+
+- 新增 `shared_knowledge_history` 表：共享快照在重交付（redelivered）、撤销/换绑
+  （revoked-or-rebound / recipient-revoked）前把旧整行 JSON 写入历史，不再原地覆盖无迹可寻；
+  `reset` 一并清理。
+- 测试：`followup-v382` 校验重交付后旧快照历史仍可追溯；全量 40 入口通过
+  （`docs/evidence/full-suite-v397.txt`）。
+
 ## v3.9.6 — 归档记录按角色归属，archives() 不再全角色返回（P0-03）
 
 - `memory_archives` 增加 `character_id`（旧库幂等补列，旧行 NULL 不归属任何角色）；

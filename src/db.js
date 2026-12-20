@@ -571,6 +571,14 @@ const SCHEMA_SQL = [
      updated_at TEXT NOT NULL,
      UNIQUE(recipient_character_id, shared_knowledge_id)
    )`,
+  // v3.9.7（任务书 P1-03）：共享快照被重交付/撤销/换绑前的不可变历史副本。
+  `CREATE TABLE IF NOT EXISTS shared_knowledge_history (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     shared_knowledge_id TEXT NOT NULL,
+     payload TEXT NOT NULL,
+     reason TEXT NOT NULL DEFAULT 'superseded',
+     archived_at TEXT NOT NULL
+   )`,
   // v2.3.0：表意识槽位（"眼下在说谁"）。
   //
   // 会话是线性的，用户下一句常说「他今天怎么样」「那个患者呢」——没有名字。

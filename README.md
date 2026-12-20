@@ -20,6 +20,11 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v3.9.7：共享快照不可变历史
+
+- 重交付/撤销/换绑前把共享快照旧行写入 `shared_knowledge_history`；`reset` 一并清理。
+  全量 40 入口通过。
+
 ## v3.9.6：归档记录按角色过滤（P0-03 部分）
 
 - `memory_archives.character_id`（由被归档轮次推导）；`archives()` 只返回当前角色记录。

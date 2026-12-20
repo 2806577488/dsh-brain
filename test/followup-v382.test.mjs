@@ -215,6 +215,11 @@ try {
     assert.ok(second !== null)
     assert.equal(second.id, first.id, '重复授权应复用同一条共享快照')
     assert.equal(countRows(), 1, '重复授权产生了多条 shared_knowledge')
+    const history = handle
+      .prepare('SELECT payload, reason FROM shared_knowledge_history WHERE shared_knowledge_id = ? ORDER BY id ASC')
+      .all(first.id)
+    assert.ok(history.length >= 1, '重交付前没有保留共享快照历史')
+    assert.ok(history.some((item) => JSON.parse(item.payload).content.includes('同一事项可反复授权')))
     // 撤销旧授权：当前快照仍由新授权支撑。
     memory.accessGrantRevoke(g1.id, { sessionId: 's-A' })
     assert.ok(memory.sharedKnowledgeGet(second.id, { sessionId: 's-B' }) !== null)

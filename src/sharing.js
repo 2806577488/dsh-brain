@@ -279,6 +279,9 @@ export function createSharingStore({ db, log, now = () => new Date().toISOString
   )
 
   const selectShared = db.prepare('SELECT * FROM shared_knowledge WHERE shared_knowledge_id = ?')
+  const insertSharedHistory = db.prepare(
+    'INSERT INTO shared_knowledge_history(shared_knowledge_id, payload, reason, archived_at) VALUES(?, ?, ?, ?)',
+  )
   // v3.8.8（S9）：共享快照按「接收者 + 资源」唯一；grant 只记录当前授权凭据。
   const findSharedByMatter = db.prepare(
     `SELECT * FROM shared_knowledge
@@ -388,6 +391,16 @@ export function createSharingStore({ db, log, now = () => new Date().toISOString
 
   function getGrant(grantId) {
     return rowToGrant(selectGrant.get(String(grantId ?? '')))
+  }
+
+  /** v3.9.7（P1-03）：共享快照每次被重交付/撤销/换绑前，把旧整行写入不可变历史表。 */
+  function rememberSharedVersion(row, reason = 'superseded') {
+    if (!row || typeof row.shared_knowledge_id !== 'string') return
+    try {
+      insertSharedHistory.run(row.shared_knowledge_id, JSON.stringify(row), reason, now())
+    } catch (error) {
+      log?.('shared-knowledge-history-failed', { message: error?.message ?? String(error) })
+    }
   }
 
   /**
@@ -629,6 +642,7 @@ export function createSharingStore({ db, log, now = () => new Date().toISOString
       updateGrantStatus.run('revoked', at, grant.id)
       for (const row of selectActiveSharedByGrant.all(grant.id)) {
         const storedProvenance = parseJson(row.provenance, {})
+        rememberSharedVersion(row, 'revoked-or-rebound')
         // v3.8.8（S9）：同一资源还有其它有效授权时，共享快照只是换绑凭据，不撤销；
         // 没有任何有效授权时才撤销（保持「撤销即拒绝」的 fail-closed 语义）。
         const fallback =
@@ -792,6 +806,7 @@ export function createSharingStore({ db, log, now = () => new Date().toISOString
           }
         }
         try {
+          rememberSharedVersion(existingRow, 'redelivered')
           updateSharedDelivery.run(
             grant.ownerCharacterId,
             bound.id,
@@ -975,6 +990,7 @@ export function createSharingStore({ db, log, now = () => new Date().toISOString
                 ).max_rowid,
               ) || 0,
           })
+    rememberSharedVersion(raw, 'recipient-revoked')
     updateSharedStatus.run('revoked', now(), provenance, shared.id)
     log?.('shared-knowledge-revoked', { id: shared.id, reason: reason ?? null })
     return getSharedKnowledge(shared.id)
