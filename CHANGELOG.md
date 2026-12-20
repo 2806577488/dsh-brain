@@ -1,5 +1,13 @@
 # 变更记录
 
+## v3.9.30 — 认知档案事件记录来源 episode 与轮次（P1-02）
+
+- `cognitive_profile_events` 增加 `source_episode_id` / `source_turn_ids`（旧库幂等补列）；
+  `cognition.updateProfile` 接受并记录来源，`profileHistory()` 输出这两个字段。
+- `cognitiveIngest` 的 experience-integration 更新传入本批 episodeId 与 turn ids；
+  `cognitiveProfileUpdate`/`cognitiveProfileRebuild` 透传可选来源。
+- 旧行/未给来源时保持 NULL/`[]`，不伪造；全量 43 入口通过（`docs/evidence/full-suite-v3930.txt`）。
+
 ## v3.9.29 — Pending 先落库成功再进内存，消除“内存有待配对、DB 没有”的窗口（P1-03）
 
 - `collect.rememberPending` 改为先调用 `setPending`（同步 SQLite 写入）；只有写库成功

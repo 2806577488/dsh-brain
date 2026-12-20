@@ -1032,6 +1032,9 @@ function ensureSchema(db, meta) {
   ensureColumn(db, 'shared_knowledge_assessments', 'assessed_content_hash', 'assessed_content_hash TEXT')
   // v3.9.27（任务书 P1-02）：角色版本的 LLM 来源模型名。
   ensureColumn(db, 'character_versions', 'source_model', 'source_model TEXT')
+  // v3.9.30（任务书 P1-02）：认知档案版本事件记录来源 episode 与轮次 ids。
+  ensureColumn(db, 'cognitive_profile_events', 'source_episode_id', 'source_episode_id TEXT')
+  ensureColumn(db, 'cognitive_profile_events', 'source_turn_ids', "source_turn_ids TEXT NOT NULL DEFAULT '[]'")
   ensureColumn(db, 'memory_episodes', 'character_id', "character_id TEXT NOT NULL DEFAULT 'self'")
   ensureColumn(db, 'entities', 'character_id', "character_id TEXT NOT NULL DEFAULT 'self'")
   // v2.3.7（schema 12）：删除 v2.3.5 的中性 narrative 标记列（语义归 App 文游插件，brain 不再保留）。

@@ -97,8 +97,8 @@ export function createCognitionStore({ db, log, now = () => new Date().toISOStri
        updated_at = excluded.updated_at`,
   )
   const insertProfileEvent = db.prepare(
-    `INSERT INTO cognitive_profile_events(id, character_id, profile_version, cognitive_summary, reason, at)
-     VALUES(?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO cognitive_profile_events(id, character_id, profile_version, cognitive_summary, reason, at, source_episode_id, source_turn_ids)
+     VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
   )
   const selectProfileEvents = db.prepare(
     'SELECT * FROM cognitive_profile_events WHERE character_id = ? ORDER BY at ASC, id ASC LIMIT ?',
@@ -208,7 +208,7 @@ export function createCognitionStore({ db, log, now = () => new Date().toISOStri
   }
 
   /** 更新认知摘要并递增版本；每次更新写一条 profile event（事务）。 */
-  function updateProfile({ characterId, summary, reason = 'update' } = {}) {
+  function updateProfile({ characterId, summary, reason = 'update', sourceEpisodeId = null, sourceTurnIds = [] } = {}) {
     const scope = String(characterId ?? '').trim()
     const text = oneLine(summary, 1200)
     if (scope.length === 0 || text.length === 0) return null
@@ -217,7 +217,20 @@ export function createCognitionStore({ db, log, now = () => new Date().toISOStri
     try {
       upsertProfile.run(`profile-${scope}`, scope, text, at)
       const profile = rowToProfile(selectProfile.get(scope))
-      insertProfileEvent.run(shortId('cpe'), scope, profile.version, text, String(reason), at)
+      insertProfileEvent.run(
+        shortId('cpe'),
+        scope,
+        profile.version,
+        text,
+        String(reason),
+        at,
+        typeof sourceEpisodeId === 'string' && sourceEpisodeId.length > 0 ? sourceEpisodeId : null,
+        JSON.stringify(
+          Array.isArray(sourceTurnIds)
+            ? sourceTurnIds.filter((id) => typeof id === 'string' && id.length > 0).slice(0, 500)
+            : [],
+        ),
+      )
       db.exec('COMMIT')
       log?.('cognitive-profile-updated', { characterId: scope, version: profile.version })
       return profile
@@ -242,6 +255,15 @@ export function createCognitionStore({ db, log, now = () => new Date().toISOStri
       summary: row.cognitive_summary,
       reason: row.reason,
       at: row.at,
+      sourceEpisodeId: typeof row.source_episode_id === 'string' ? row.source_episode_id : null,
+      sourceTurnIds: (() => {
+        try {
+          const parsed = JSON.parse(row.source_turn_ids ?? '[]')
+          return Array.isArray(parsed) ? parsed : []
+        } catch {
+          return []
+        }
+      })(),
     }))
   }
 

@@ -1,9 +1,9 @@
-# 未完成项与风险报告（v3.9.29）
+# 未完成项与风险报告（v3.9.30）
 
-**版本：** v3.9.29
-**代码提交：** `38f3a69`（tag `v3.9.29`）
+**版本：** v3.9.30
+**代码提交：** 以 tag `v3.9.30` 为准（见文末证据）
 **Schema 版本：** `SCHEMA_VERSION = 14`（全部变更为幂等 additive migration，未整体升级）
-**测试基线：** 43 个入口全过（原 38 + 5 个任务书回归文件，`docs/evidence/full-suite-v3929.txt`）
+**测试基线：** 43 个入口全过（原 38 + 5 个任务书回归文件，`docs/evidence/full-suite-v3930.txt`）
 **依据：** 用户《dsh-brain：Phase 1–4 跨阶段完整性修复与长期记忆架构升级任务书》及
 `docs/reports/taskbook-v390-audit.md`（独立审计摘要）。
 
@@ -48,7 +48,7 @@
   含 turn/session/source_kind/algorithm/model）；v3.9.22 起单轮批次 LLM 事实精确指向该轮；
   v3.9.23 起提示要求模型输出 `sourceTurnId` 且只接受本批真实 id（模型不给/跨多轮时仍 NULL）。
   **仍缺**：独立模型版本号/算法版本号（仅记录路由模型名、rule/llm 字样）。
-- v3.9.3 起摘要不可变版本保存在 `memory_summary_versions`；v3.9.15 起版本带 `source_turn_ids`，v3.9.19 起带 `source_algorithm`，v3.9.25 起带 `source_model`（路由模型名，仍无独立模型版本号）；`cognitive_profile_events` 只有 reason；
+- v3.9.3 起摘要不可变版本保存在 `memory_summary_versions`；v3.9.15 起版本带 `source_turn_ids`，v3.9.19 起带 `source_algorithm`，v3.9.25 起带 `source_model`（路由模型名，仍无独立模型版本号）；`cognitive_profile_events` 已带 reason + `source_episode_id/source_turn_ids`（v3.9.30）；
   `mood_history` 已有规则码 + 来源会话/事件序号（v3.9.11）；`persona_changes` 自动变化已带来源会话/事件序号（v3.9.20），
   基线/人工变化仍无来源 refs。
 - `entity_facts` 的 LLM 结构化字段：单轮批次现在带 `turn_id/session_id`（v3.9.28），多轮仍为 NULL。
@@ -75,7 +75,7 @@
 
 ## 4. 验证与证据
 
-- 全量：`docs/evidence/full-suite-v3929.txt`（43 个入口全过）
+- 全量：`docs/evidence/full-suite-v3930.txt`（43 个入口全过）
 - 任务书回归：`test/v390-ownership.test.mjs`（12 项：Pending 归属、未认领、重启恢复、wm 焦点隔离、P0-03 裸 ID 拒绝、Pending 合并完整、reset 备份失败中止、摘要不截断、摘要版本历史）、
   `test/v390-consolidate.test.mjs`（3 项：混合角色拆批、处理中切换绑定仍归原角色、失败整批回滚重试）、
   `test/v3917-bundle-auth.test.mjs`（8 项：五插件身份/门面/隔离/真实插件与 UI）、

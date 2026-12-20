@@ -4773,7 +4773,15 @@ export function createMemoryService({ ctx, config, log, dir }) {
       const store = cognitionStore()
       if (!store) return null
       const characterId = entityCharacterOf(options)
-      return characterId === null ? null : store.updateProfile({ characterId, summary, reason: options.reason })
+      return characterId === null
+        ? null
+        : store.updateProfile({
+            characterId,
+            summary,
+            reason: options.reason,
+            sourceEpisodeId: options.sourceEpisodeId,
+            sourceTurnIds: options.sourceTurnIds,
+          })
     },
     cognitiveProfileRebuild(options = {}) {
       const store = cognitionStore()
@@ -4787,7 +4795,13 @@ export function createMemoryService({ ctx, config, log, dir }) {
         ...beliefs.slice(0, 4).map((item) => `观点：${oneLine(item.proposition, 80)}`),
       ].join('；')
       if (summary.length === 0) return store.getProfile(characterId)
-      return store.updateProfile({ characterId, summary, reason: options.reason ?? 'rebuild' })
+      return store.updateProfile({
+        characterId,
+        summary,
+        reason: options.reason ?? 'rebuild',
+        sourceEpisodeId: options.sourceEpisodeId,
+        sourceTurnIds: options.sourceTurnIds,
+      })
     },
     cognitiveProfileHistory(options = {}) {
       const store = cognitionStore()
@@ -5672,7 +5686,15 @@ export function createMemoryService({ ctx, config, log, dir }) {
           .map((item) => oneLine(item.content, 60))
           .filter((item) => item.length > 0)
           .join('；')
-        if (summary.length > 0) cognition.updateProfile({ characterId, summary, reason: 'experience-integration' })
+        if (summary.length > 0) {
+          cognition.updateProfile({
+            characterId,
+            summary,
+            reason: 'experience-integration',
+            sourceEpisodeId: batchEpisodeId,
+            sourceTurnIds: turns.map((turn) => turn?.id).filter((id) => typeof id === 'string' && id.length > 0),
+          })
+        }
       }
       return { observations, beliefs, relationships }
     },
