@@ -290,6 +290,15 @@
 - 仍未达标：P1-02 精确模型名/版本、多轮批次 LLM 事实精确来源；P1-03 剩余共享内容变更后不自动重新评估、
   真实崩溃注入测试等。
 
+## 28. v3.9.23 补丁（`33702d6`，tag `v3.9.23`，package 3.9.23）
+
+- **P1-02（部分）**：事实抽取提示为每段对话加 `[turn:<id>]` 标记，要求模型输出 `sourceTurnId`；
+  `parseDualFactList` 保留该字段；`applyFacts` 只接受本批真实存在 turnId，否则退回单轮批次自动归因，
+  多轮无标记仍 NULL（不伪造）。
+- 全量 41 个入口 `TOTAL=41 FAIL=0`（`docs/evidence/full-suite-v3923.txt`）。
+- 仍未达标：P1-02 精确模型名/版本、模型未给 sourceTurnId 时的多轮归因未能精确；
+  P1-03 剩余共享内容变更后不自动重新评估、真实崩溃注入测试等。
+
 ## 19. v3.9.14 补丁（`b72d396`，tag `v3.9.14`，package 3.9.14）
 
 - **P1-02（部分）**：`mood.history()` 返回的轨迹增加 `sourceSessionId` / `sourceSeq` 字段，可回溯到
