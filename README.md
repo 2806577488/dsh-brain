@@ -20,6 +20,11 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v3.9.5：系统事件按角色过滤（P0-03 部分）
+
+- `memory_events.character_id` + 采集器写入事件角色；`events()` 只返回当前作用域角色的事件。
+  全量 40 入口通过。
+
 ## v3.9.4：删除/合并的不可变审计副本
 
 - `removeFact` 前写入 `memory_quarantine`（fact-removed），审计失败则不删；

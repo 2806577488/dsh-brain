@@ -2237,8 +2237,8 @@ export function createMemoryService({ ctx, config, log, dir }) {
     try {
       const result = handle
         .prepare(
-          `INSERT OR IGNORE INTO memory_events(id, session_id, seq, at, kind, text, meta)
-           VALUES(?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT OR IGNORE INTO memory_events(id, session_id, seq, at, kind, text, meta, character_id)
+           VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -2248,6 +2248,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
           typeof event?.kind === 'string' && event.kind.length > 0 ? event.kind : 'system',
           text,
           event?.meta === undefined ? null : JSON.stringify(event.meta),
+          typeof event?.characterId === 'string' && event.characterId.length > 0 ? event.characterId : null,
         )
       const inserted = Number(result.changes) || 0
       if (inserted > 0) log('memory-event', { kind: event?.kind ?? 'system', sessionId: event?.sessionId ?? null, seq: event?.seq ?? null })
@@ -2258,12 +2259,16 @@ export function createMemoryService({ ctx, config, log, dir }) {
     }
   }
 
-  /** 最近的系统/工具事件（新→旧；只读观测用）。 */
-  function events(limit = 10) {
+  /** 最近的系统/工具事件（新→旧；v3.9.5 只返回当前作用域角色的事件）。 */
+  function events(limit = 10, options = {}) {
     if (limit <= 0) return []
+    const characterId = scopeFromOptions(options)
+    if (characterId === null) return []
     return handle
-      .prepare('SELECT * FROM memory_events ORDER BY at DESC, rowid DESC LIMIT ?')
-      .all(limit)
+      .prepare(
+        `SELECT * FROM memory_events ${characterId === undefined ? '' : 'WHERE character_id = ?'} ORDER BY at DESC, rowid DESC LIMIT ?`,
+      )
+      .all(...(characterId === undefined ? [limit] : [characterId, limit]))
       .map((row) => ({
         id: row.id,
         sessionId: row.session_id,

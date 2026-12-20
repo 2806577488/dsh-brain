@@ -250,6 +250,19 @@ try {
       0,
       'B 的上下文能取到 A 的未巩固轮次',
     )
+    // v3.9.5（P0-03）：系统/工具事件同样按角色过滤，无上下文不再全角色返回。
+    memory2.rememberEvent({
+      id: 'evt-ownerA',
+      sessionId: 's-ownerA',
+      seq: 999,
+      at: new Date().toISOString(),
+      kind: 'tool',
+      text: 'A 的工具事件',
+      characterId: 'c-A',
+    })
+    assert.equal(memory2.events(10).some((item) => item.id === 'evt-ownerA'), false)
+    assert.equal(memory2.events(10, { sessionId: 's-ownerB' }).some((item) => item.id === 'evt-ownerA'), false)
+    assert.ok(memory2.events(10, { sessionId: 's-ownerA' }).some((item) => item.id === 'evt-ownerA'))
   })
 
   // ── 6. P1-03：连发用户消息合并不得头截断；reset 备份失败必须中止 ───────────

@@ -435,6 +435,7 @@ export function createCollector({ ctx, config, log, onTurn, onSystemEvent, resol
     try {
       onSystemEvent?.({
         sessionId,
+        characterId: ownerOf(sessionId) ?? undefined,
         seq: event.seq,
         at: new Date(Number.isFinite(event.time) ? event.time : Date.now()).toISOString(),
         kind,

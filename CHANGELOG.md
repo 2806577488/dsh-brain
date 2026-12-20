@@ -1,5 +1,12 @@
 # 变更记录
 
+## v3.9.5 — 系统/工具事件按角色归属，events 不再全角色返回（P0-03）
+
+- `memory_events` 增加 `character_id`（旧库幂等补列；旧行 NULL 视为不可归属，不归入任何角色）；
+  采集器记录系统/工具事件时写入首次解析的角色；`events(limit, options)` 只返回当前作用域角色的事件，
+  无上下文多角色部署返回空。
+- 测试：`v390-ownership` 增加事件过滤断言；全量 40 入口通过（`docs/evidence/full-suite-v395.txt`）。
+
 ## v3.9.4 — 事实删除与共享合并的不可变审计副本（P1-03）
 
 - `removeFact` 删除事实前先把整行写入 `memory_quarantine`（reason=`fact-removed`，payload=完整行）；
