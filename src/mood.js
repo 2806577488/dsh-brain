@@ -339,7 +339,10 @@ export function createMoodService({ config, log, dir }) {
       .run(scope, state.self.status, state.self.valence, state.self.affection, state.self.energy, state.self.updatedAt)
   }
 
-  /** 追加某角色的轨迹并裁剪。 */
+  /**
+   * 追加某角色的情绪轨迹（v3.9.2 / P1-03：不再按 historyLimit 删除历史行；
+   * historyLimit 只作为读取时的返回条数上限，长期情绪经历必须可追溯）。
+   */
   function appendHistory(state, reason, characterId = 'self') {
     const scope = String(characterId ?? 'self')
     handle
@@ -361,20 +364,6 @@ export function createMoodService({ config, log, dir }) {
         state.self.energy,
         reason,
       )
-    for (const side of MOOD_SIDES) {
-      const count =
-        Number(handle.prepare('SELECT COUNT(*) AS c FROM mood_history WHERE character_id = ? AND side = ?').get(scope, side)?.c) ||
-        0
-      if (count > config.historyLimit) {
-        handle
-          .prepare(
-            `DELETE FROM mood_history WHERE id IN (
-               SELECT id FROM mood_history WHERE character_id = ? AND side = ? ORDER BY id ASC LIMIT ?
-             )`,
-          )
-          .run(scope, side, count - config.historyLimit)
-      }
-    }
   }
 
   /** 时间衰减（会落盘并记轨迹；v2.5.0 按角色）。 */

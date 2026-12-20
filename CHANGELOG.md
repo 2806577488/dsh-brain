@@ -1,5 +1,14 @@
 # 变更记录
 
+## v3.9.2 — 情绪历史与滚动摘要不截断（P1-03）
+
+- `mood.appendHistory` 不再按 `historyLimit` 删除历史行（该配置只限制读取条数）；
+  长期情绪经历保持可追溯。
+- `appendSummary` 只追加、不再按 `maxChars/summaryAppendMaxChars` 头截断或丢弃早期摘要；
+  注入预算裁剪仍由上下文层负责。
+- 测试：`v390-ownership` 增至 12 项（新增摘要超限不截断）。全量 40 入口通过
+  （`docs/evidence/full-suite-v392.txt`）。
+
 ## v3.9.1 — 任务书第一阶段补丁（P1-02 / P1-03）
 
 - P1-03：连发用户消息合并超过 `maxTextChars` 时不再截掉旧前缀（Pending 保留全部原文）；

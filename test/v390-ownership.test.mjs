@@ -283,6 +283,13 @@ try {
     assert.equal(result?.reason, 'backup-failed')
     assert.equal(memory2.turns({ sessionId: 's-shared' }).length, before, '备份失败后仍删除了长期记忆')
   })
+  check('P1-03：appendSummary 超过 maxChars 只追加、不截掉早期摘要', () => {
+    const long = `早期摘要开头-${'摘'.repeat(800)}-结尾`
+    const result = memory2.appendSummary('user', long, { sessionId: 's-ownerA', maxChars: 200 })
+    assert.ok(result.includes(long), 'appendSummary 把长摘要截断了')
+    const again = memory2.appendSummary('user', '后来的摘要', { sessionId: 's-ownerA', maxChars: 200 })
+    assert.ok(again.includes('早期摘要开头') && again.includes('后来的摘要'))
+  })
 
   ctx2.disposeAll()
   console.log(`\n全部通过：${passed} 项`)

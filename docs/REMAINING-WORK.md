@@ -1,7 +1,7 @@
-# 未完成项与风险报告（v3.9.1 任务书第一阶段补丁后）
+# 未完成项与风险报告（v3.9.2）
 
-**版本：** v3.9.1
-**测试基线：** 40 个入口全过（原 38 + 2 个任务书回归文件，`docs/evidence/full-suite-v391.txt`）
+**版本：** v3.9.2
+**测试基线：** 40 个入口全过（原 38 + 2 个任务书回归文件，`docs/evidence/full-suite-v392.txt`）
 **依据：** 用户《dsh-brain：Phase 1–4 跨阶段完整性修复与长期记忆架构升级任务书》及
 `docs/reports/taskbook-v390-audit.md`（独立审计摘要）。
 
@@ -42,8 +42,8 @@
 - `memory_episodes.turn_ids` 无外键且 API 不校验 turnIds 存在性（可悬空/伪造引用）。
 
 ### P1-03 长期记忆无损（剩余）
-- `appendSummary` 超长时头截断 + 覆盖式 UPSERT，无历史/版本；`memory_summaries` 可回退。
-- `mood_history` 超限按行删除；`persona_baseline` / `persona_traits` 覆盖无快照；
+- `appendSummary` 已不截断（v3.9.2）；仍无 summary 版本历史（覆盖式 UPSERT）。
+- `mood_history` 已不删除（v3.9.2）；`persona_baseline` / `persona_traits` 覆盖无快照；
   `continuity_extension_data` 更新/迁移就地覆盖 `data_json`（timeline 只记版本摘要）。
 - `removeFact` 无持久审计（`reset` 备份失败已中止：v3.9.1）。
 - S9 旧库合并会删除重复行与较旧评估（非无损历史）；共享重交付原地改写 content/provenance 且保留旧评估。
@@ -56,8 +56,8 @@
 
 ## 4. 验证与证据
 
-- 全量：`docs/evidence/full-suite-v391.txt`（40 个入口全过）
-- 任务书回归：`test/v390-ownership.test.mjs`（11 项：Pending 归属、未认领、重启恢复、wm 焦点隔离、P0-03 裸 ID 拒绝、Pending 合并完整、reset 备份失败中止）、
+- 全量：`docs/evidence/full-suite-v392.txt`（40 个入口全过）
+- 任务书回归：`test/v390-ownership.test.mjs`（12 项：Pending 归属、未认领、重启恢复、wm 焦点隔离、P0-03 裸 ID 拒绝、Pending 合并完整、reset 备份失败中止、摘要不截断）、
   `test/v390-consolidate.test.mjs`（3 项：混合角色拆批、处理中切换绑定仍归原角色、失败整批回滚重试）
 - 独立审计：`docs/reports/taskbook-v390-audit.md`
 

@@ -3351,9 +3351,9 @@ export function createMemoryService({ ctx, config, log, dir }) {
     if (value.length === 0) return summariesForCharacter(characterId)[target].text
     const previous = summariesForCharacter(characterId)[target].text
     if (previous.includes(value)) return previous
-    const piece = value.length <= Math.max(24, limit / 3) ? value : `${value.slice(0, Math.max(23, Math.floor(limit / 3) - 1))}…`
-    let next = previous.length > 0 ? `${previous}；${piece}` : piece
-    if (next.length > limit) next = `…${next.slice(next.length - limit + 1)}`
+    // v3.9.2（P1-03）：滚动摘要只追加，不因 limit 截掉早期摘要内容；
+    // 注入侧预算裁剪属于上下文构建，不应反向丢失摘要历史。
+    const next = previous.length > 0 ? `${previous}；${value}` : value
     setSummaryForCharacter(target, next, characterId)
     return next
   }
