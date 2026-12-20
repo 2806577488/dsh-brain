@@ -188,3 +188,12 @@
   时间衰减等非轮次触发保持 NULL（不伪造来源）。
 - 全量 40 入口 `TOTAL=40 FAIL=0`（`docs/evidence/full-suite-v3110.txt`）。
 - 仍未达标：P0-03 剩余低层直通与 Host 身份边界；P1-02 主体（证据表/模型版本/summary 来源区间/persona/character 来源、episode turnIds 校验）；P1-03 剩余 persona 覆盖无快照、旧评估取舍、真实崩溃注入测试。
+
+## 17. v3.9.12 补丁（`94e8607`，tag `v3.9.12`，package 3.9.12）
+
+- **P1-02（部分）**：`rememberEpisode` 只保留真实存在且属于同一角色的 `turnIds`；
+  不存在/跨角色引用过滤并写 `episode-turnids-filtered` 日志；校验异常时 turnIds 置空。
+  `v390-ownership` 断言悬空 turnId 被过滤、真实 turnId 保留。
+- 全量 40 入口 `TOTAL=40 FAIL=0`（`docs/evidence/full-suite-v3120.txt`）。
+- 仍未达标：P0-03 剩余低层直通与 Host 身份边界；P1-02 主体（证据表/模型版本/summary 来源区间/persona/character 来源）；
+  P1-03 剩余 persona 覆盖无快照、旧评估取舍、真实崩溃注入测试。
