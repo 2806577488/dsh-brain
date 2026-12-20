@@ -1,5 +1,12 @@
 # 变更记录
 
+## v3.9.22 — 单轮 LLM 事实精确来源轮次（P1-02）
+
+- 批次只有一个来源轮次时，LLM 抽取的 user/self 事实 `source_turn_id` 指向该轮
+  （多轮批次仍为 NULL，避免错误归因）；`source_algorithm='llm'` 不变。
+- `smoke` 新增 `facts.llm-single-turn-source` 断言（150 项通过）；全量 41 入口通过
+  （`docs/evidence/full-suite-v3922.txt`）。
+
 ## v3.9.21 — 角色版本记录来源轮次与生成算法（P1-02）
 
 - `character_versions` 增加 `evidence_turn_ids` / `source_algorithm`（旧库幂等补列）；

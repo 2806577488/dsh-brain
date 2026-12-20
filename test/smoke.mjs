@@ -898,6 +898,16 @@ check(
   'facts.llm-supplement',
   llmCtx.get('brainMemory').facts('user').some((fact) => fact.text.includes('咖啡')),
 )
+{
+  const llmMemory = llmCtx.get('brainMemory')
+  const llmFact = llmMemory.facts('user').find((fact) => fact.text.includes('咖啡'))
+  const llmTurn = llmMemory.turns()[0]
+  check(
+    'facts.llm-single-turn-source',
+    llmFact !== undefined && llmTurn !== undefined && llmFact.sourceTurnId === llmTurn.id && llmFact.sourceAlgorithm === 'llm',
+    { fact: llmFact, turnId: llmTurn?.id },
+  )
+}
 llmCtx.disposeAll()
 await wait(30)
 

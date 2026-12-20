@@ -3749,6 +3749,12 @@ export function createMemoryService({ ctx, config, log, dir }) {
           ? { scopeKind: 'session', scopeId: llmSession }
           : { scopeKind: 'character', scopeId: llmCharacter }
       const llmSourceSession = llmSession.length > 0 ? llmSession : null
+      // v3.9.22（P1-02）：本批只有一个来源轮次时，LLM 事实可以精确指向该轮；
+      // 多轮批次仍保持 NULL（不把“整批”错误归因到某一轮）。
+      const llmSourceTurnId =
+        Array.isArray(list) && list.length === 1 && typeof list[0]?.id === 'string' && list[0].id.length > 0
+          ? list[0].id
+          : null
       // v2.3.4（P0a）：LLM 低频补充 = 模型推出来的 → `inferred`（注入时标「（推测）」）。
       for (const fact of llmCharacter === null ? [] : llmFacts?.user ?? []) {
         userIncoming.push({
@@ -3756,7 +3762,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
           ...llmScope(fact, 'user'),
           sourceSession: llmSourceSession,
           sourceKind: 'inferred',
-          sourceTurnId: null,
+          sourceTurnId: llmSourceTurnId,
           sourceAlgorithm: 'llm',
           characterId: llmCharacter,
         })
@@ -3767,7 +3773,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
           ...llmScope(fact, 'self'),
           sourceSession: llmSourceSession,
           sourceKind: 'inferred',
-          sourceTurnId: null,
+          sourceTurnId: llmSourceTurnId,
           sourceAlgorithm: 'llm',
           characterId: llmCharacter,
         })
