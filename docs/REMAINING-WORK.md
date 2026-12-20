@@ -1,6 +1,8 @@
 # 未完成项与风险报告（v3.9.28）
 
 **版本：** v3.9.28
+**代码提交：** `0574efb`（tag `v3.9.28`）
+**Schema 版本：** `SCHEMA_VERSION = 14`（全部变更为幂等 additive migration，未整体升级）
 **测试基线：** 43 个入口全过（原 38 + 5 个任务书回归文件，`docs/evidence/full-suite-v3928.txt`）
 **依据：** 用户《dsh-brain：Phase 1–4 跨阶段完整性修复与长期记忆架构升级任务书》及
 `docs/reports/taskbook-v390-audit.md`（独立审计摘要）。
@@ -74,7 +76,10 @@
 
 - 全量：`docs/evidence/full-suite-v3928.txt`（43 个入口全过）
 - 任务书回归：`test/v390-ownership.test.mjs`（12 项：Pending 归属、未认领、重启恢复、wm 焦点隔离、P0-03 裸 ID 拒绝、Pending 合并完整、reset 备份失败中止、摘要不截断、摘要版本历史）、
-  `test/v390-consolidate.test.mjs`（3 项：混合角色拆批、处理中切换绑定仍归原角色、失败整批回滚重试）
+  `test/v390-consolidate.test.mjs`（3 项：混合角色拆批、处理中切换绑定仍归原角色、失败整批回滚重试）、
+  `test/v3917-bundle-auth.test.mjs`（8 项：五插件身份/门面/隔离/真实插件与 UI）、
+  `test/v3924-crash-recovery.test.mjs`（2 项：进程 exit(9) 后事务回滚/恢复）、
+  `test/v3926-assessment-staleness.test.mjs`（3 项：共享评估哈希/stale/重评恢复）
 - 独立审计：`docs/reports/taskbook-v390-audit.md`
 
 ## 5. 结论
