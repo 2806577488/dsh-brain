@@ -162,3 +162,12 @@
 - 全量 40 入口 `TOTAL=40 FAIL=0`（`docs/evidence/full-suite-v398.txt`）。
 - 仍未达标：P0-03 剩余低层直通/snapshot/setCharacter/Host 身份边界；P1-02 主体；
   P1-03 剩余 persona 覆盖无快照、`migrateExtensions` 迁移更新未保留旧快照、旧评估取舍、真实崩溃注入测试。
+
+## 14. v3.9.9 补丁（`fe362b9`，tag `v3.9.9`，package 3.9.9）
+
+- **P1-03（部分）**：`migrateExtensions` 对成功迁移的领域扩展在更新前写入
+  `continuity_extension_history`（reason=`migrated`）；迁移失败不写历史/不改数据。
+  `followup-v382` 校验迁移后旧 v1 `data_json` 可追溯、失败迁移历史不变。
+- 全量 40 入口 `TOTAL=40 FAIL=0`（`docs/evidence/full-suite-v399.txt`）。
+- 仍未达标：P0-03 剩余低层直通/snapshot/setCharacter/Host 身份边界；P1-02 主体；
+  P1-03 剩余 persona 覆盖无快照、旧评估取舍、共享内容变更后不自动重评估、真实崩溃注入测试。
