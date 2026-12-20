@@ -20,6 +20,11 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v3.11.2：setCharacter 所有权与安全拒绝
+
+- 新增 `setCharacterChecked`；绑定登记 ownerId 后只有同一 owner 可改绑；多角色无绑定/空角色安全拒绝，
+  单角色 self fallback 记录降级日志；`characterOf` 多角色未绑定返回 null。全量 46 入口通过。
+
 ## v3.11.1：派生任务缺失识别与回填
 
 - 新增 `findMissingDerivedJobs()` 与 `backfillDerivedJobs()`：扫描已 consolidated 却无 job 记录的历史轮次，

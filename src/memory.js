@@ -949,10 +949,26 @@ export function createMemoryService({ ctx, config, log, dir }) {
     }
   }
 
-  /** 这个会话在和哪个角色说话（默认单角色 `'self'`）。 */
+  /** 单角色 self-fallback 日志去重（每个 session 只记一次降级）。 */
+  const selfFallbackLogged = new Set()
+
+  /**
+   * 这个会话在和哪个角色说话。
+   * v3.11.2（任务书 P1）：只有**单角色 self-fallback 策略**才允许无绑定回落 self；
+   * 多角色未绑定 → null（调用方安全拒绝）。绝不按“最近活动角色”推断。
+   */
   function characterOf(sessionId) {
     const row = sessionCharacterRow(sessionId)
-    return typeof row?.character_id === 'string' && row.character_id.length > 0 ? row.character_id : DEFAULT_CHARACTER_ID
+    if (typeof row?.character_id === 'string' && row.character_id.length > 0) return row.character_id
+    if (identityPolicyNow() === 'self-fallback') {
+      const key = String(sessionId ?? '')
+      if (!selfFallbackLogged.has(key)) {
+        selfFallbackLogged.add(key)
+        log('session-character-self-fallback', { sessionId: key })
+      }
+      return DEFAULT_CHARACTER_ID
+    }
+    return null
   }
 
   /**
@@ -962,25 +978,39 @@ export function createMemoryService({ ctx, config, log, dir }) {
    * @param {string} sessionId 会话 id。
    * @param {string} characterId 角色 id（空串回落 `'self'`）。
    * @param {{ownerId?: string}} [options]
-   * @returns {{sessionId: string, characterId: string, ownerId: string|null}|null}
+   * @returns {{ok: boolean, reason?: string, sessionId?: string, characterId?: string, ownerId?: string|null}}
    */
-  function setCharacter(sessionId, characterId, options = {}) {
+  function setCharacterChecked(sessionId, characterId, options = {}) {
     const key = String(sessionId ?? '').trim()
-    if (key.length === 0) return null
+    if (key.length === 0) return { ok: false, reason: 'invalid-session' }
     const existing = sessionCharacterRow(key)
-    const next =
-      typeof characterId === 'string' && characterId.trim().length > 0 ? characterId.trim() : DEFAULT_CHARACTER_ID
+    let next = typeof characterId === 'string' && characterId.trim().length > 0 ? characterId.trim() : ''
+    if (next.length === 0) {
+      // P1：只有单角色 self-fallback 策略才允许空角色回落 self；多角色必须显式指定。
+      if (identityPolicyNow() === 'self-fallback') {
+        next = DEFAULT_CHARACTER_ID
+        log('session-character-self-fallback', { sessionId: key })
+      } else {
+        return { ok: false, reason: 'character-required' }
+      }
+    }
     // v3.8.1（R-R1）：不存在于 `characters` 表的角色 id 一律拒绝（fail-closed）。
     if (!characterExists(next)) {
-      log('session-character-rejected', { sessionId: key, characterId: next, reason: 'unknown-character' })
-      return null
+      return { ok: false, reason: 'unknown-character' }
     }
-    const ownerId =
-      typeof options?.ownerId === 'string' && options.ownerId.length > 0
-        ? options.ownerId
-        : typeof existing?.owner_id === 'string' && existing.owner_id.length > 0
-          ? existing.owner_id
-          : null
+    // v3.11.2（P1）：绑定所有权。若既有绑定已登记 ownerId，只有同一 owner 才能改绑/解绑；
+    // 仅凭 sessionId 或别的 ownerId 一律拒绝。
+    const existingOwner =
+      typeof existing?.owner_id === 'string' && existing.owner_id.length > 0 ? existing.owner_id : null
+    const callerOwner =
+      typeof options?.ownerId === 'string' && options.ownerId.trim().length > 0 ? options.ownerId.trim() : null
+    if (existingOwner !== null && callerOwner !== existingOwner) {
+      return { ok: false, reason: 'owner-mismatch' }
+    }
+    const ownerId = callerOwner ?? existingOwner ?? null
+    if (existingOwner === null && callerOwner !== null) {
+      log('session-character-owner-bound', { sessionId: key, ownerId: callerOwner })
+    }
     const at = new Date().toISOString()
     handle
       .prepare(
@@ -990,7 +1020,21 @@ export function createMemoryService({ ctx, config, log, dir }) {
       )
       .run(key, next, ownerId, at)
     log('session-character', { sessionId: key, characterId: next })
-    return { sessionId: key, characterId: next, ownerId }
+    return { ok: true, sessionId: key, characterId: next, ownerId }
+  }
+
+  /** 兼容旧 API：成功返回 {sessionId, characterId, ownerId}，失败返回 null（详情见 setCharacterChecked / 日志）。 */
+  function setCharacter(sessionId, characterId, options = {}) {
+    const result = setCharacterChecked(sessionId, characterId, options)
+    if (!result.ok) {
+      log('session-character-rejected', {
+        sessionId: String(sessionId ?? '').trim(),
+        characterId: typeof characterId === 'string' ? characterId : null,
+        reason: result.reason,
+      })
+      return null
+    }
+    return { sessionId: result.sessionId, characterId: result.characterId, ownerId: result.ownerId }
   }
 
   // -------------------------------------------------------------------------
@@ -4417,6 +4461,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
     // v2.3.5（P0.5）：会话 → 角色绑定。
     characterOf,
     setCharacter,
+    setCharacterChecked,
     // v2.5.0（Phase 1）：访问边界（唯一入口；与 access.js 的检索打分分离）。
     boundaryFor,
     characterForSession,

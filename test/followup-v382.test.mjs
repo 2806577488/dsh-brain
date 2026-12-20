@@ -112,11 +112,11 @@ try {
   check('setCharacter：不存在角色被拒绝，存在角色可绑定', () => {
     seedCharacters(memory, ['self', 'c-A', 'c-B', 'c-C'])
     assert.equal(memory.setCharacter('s-ghost', 'c-ghost'), null)
-    assert.equal(memory.characterOf('s-ghost'), 'self', '被拒后不应留下绑定')
+    assert.equal(memory.characterOf('s-ghost'), null, '多角色被拒后不应留下绑定，也不得回退 self')
     const bound = memory.setCharacter('s-A', 'c-A')
     assert.equal(bound.characterId, 'c-A')
     assert.equal(memory.setCharacter('s-B', 'c-B').characterId, 'c-B')
-    assert.equal(memory.setCharacter('s-def', undefined).characterId, 'self')
+    assert.equal(memory.setCharacter('s-def', undefined), null, '多角色部署必须显式指定角色')
     assert.equal(memory.setCharacter('s-A2', 'c-B').characterId, 'c-B')
   })
 

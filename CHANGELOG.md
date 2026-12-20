@@ -1,5 +1,19 @@
 # 变更记录
 
+## v3.11.2 — 阶段 B（P1）：setCharacter 所有权与安全拒绝
+
+- `setCharacterChecked(sessionId, characterId, {ownerId})` 返回 `{ok, reason, …}`：
+  `invalid-session` / `character-required` / `unknown-character` / `owner-mismatch`；
+  `setCharacter()` 保持旧返回形状，失败 null。
+- 既有绑定登记过 `owner_id` 后，只有同一 ownerId 才能改绑；仅凭 sessionId 或别的 owner 拒绝，原绑定保持不变。
+- 多角色下空 characterId 不再回落 `self`（`character-required`）；单角色 self-fallback 仍允许并记
+  `session-character-self-fallback`。
+- `characterOf(sessionId)` 多角色未绑定返回 null（不再静默 self）；单角色自增降级日志一次。
+- `/brain character set` 使用 `setCharacterChecked`，从 `invocation.ownerId`/`userId`/`agent.ownerId` 取
+  owner 并显示明确失败原因。
+- 新增 `test/v3112-set-character-ownership.test.mjs`（5 项）；全量 **46 个入口**通过
+  （`docs/evidence/full-suite-v3112.txt`）。
+
 ## v3.11.1 — 派生任务缺失识别与历史回填（P1）
 
 - `consolidator.findMissingDerivedJobs({characterId?,sessionId?,limit?})`：根据已存在任务的

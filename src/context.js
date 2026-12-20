@@ -2594,7 +2594,15 @@ export function buildCommandDefinition({ ctx, config, log }) {
       }
       // v2.3.5（P0.5）：角色隔离相关命令。
       if (command === 'character' || command === 'card' || command === '角色卡') {
-        return characterView({ memory, sessionId, args, rawArgs })
+        const ownerId =
+          typeof invocation?.ownerId === 'string'
+            ? invocation.ownerId
+            : typeof invocation?.userId === 'string'
+              ? invocation.userId
+              : typeof invocation?.agent?.ownerId === 'string'
+                ? invocation.agent.ownerId
+                : undefined
+        return characterView({ memory, sessionId, args, rawArgs, ownerId })
       }
       if (command === 'user' || command === '用户档案') {
         return userProfileView({ memory, args, rawArgs })
@@ -3129,7 +3137,7 @@ async function whoView({ ctx, memory, config, log, args, sessionId = '' }) {
  *
  * 切角色必须显式（= 换一个人）；旧角色的记忆留在旧 character_id 下，新角色读不到。
  */
-function characterView({ memory, sessionId, args, rawArgs }) {
+function characterView({ memory, sessionId, args, rawArgs, ownerId }) {
   if (!memory || typeof memory.characterOf !== 'function') return { kind: 'error', text: missing('记忆') }
   const hasSession = typeof sessionId === 'string' && sessionId.length > 0
   const sub = args?.[1] ?? ''
@@ -3138,11 +3146,24 @@ function characterView({ memory, sessionId, args, rawArgs }) {
     // 角色 id 用原始大小写（args 被小写化过）。
     const next = String(rawArgs?.[2] ?? '').trim()
     if (next.length === 0) return { kind: 'error', text: '用法：/brain character set <角色 id>' }
-    const result = memory.setCharacter(sessionId, next)
-    if (!result) return { kind: 'error', text: '绑定失败：拿不到会话 id。' }
+    const checked =
+      typeof memory.setCharacterChecked === 'function'
+        ? memory.setCharacterChecked(sessionId, next, { ownerId })
+        : memory.setCharacter(sessionId, next, { ownerId }) !== null
+          ? { ok: true, characterId: next }
+          : { ok: false, reason: 'unknown' }
+    if (!checked?.ok) {
+      const reasonText = {
+        'invalid-session': '拿不到当前会话 id',
+        'unknown-character': `角色 ${next} 不存在`,
+        'owner-mismatch': '无权修改该会话的角色绑定（owner 不匹配）',
+        'character-required': '需要显式指定角色',
+      }[checked?.reason]
+      return { kind: 'error', text: `绑定失败：${reasonText ?? checked?.reason ?? '未知原因'}` }
+    }
     return {
       kind: 'success',
-      text: [`已切换角色：${result.characterId}（显式切换，旧角色的记忆不会带过来）`].join('\n'),
+      text: [`已切换角色：${checked.characterId}（显式切换，旧角色的记忆不会带过来）`].join('\n'),
     }
   }
   if (!hasSession) return { kind: 'error', text: '拿不到当前会话 id，看不到绑定的角色。' }
