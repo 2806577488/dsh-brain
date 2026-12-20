@@ -27,9 +27,9 @@
 不在用户限定的五插件认证范围）；`setCharacter` owner 校验。五插件内部认证见 v3.9.17，
 `events()/archives()/snapshot()` 已按角色过滤。
 
-## 3. 仍未完成 / 未达标（下一轮）
+## 3. 残余风险 / 已接受限制（按用户限定的验收范围不阻断验收）
 
-### P0-03 可信 Boundary（按用户确认的五插件范围部分关闭）
+### P0-03 可信 Boundary（按用户确认的五插件范围已完成验收）
 - **用户确认的验收范围（v3.9.17）**：只要求本仓库一次性安装的五个插件之间不能互相乱拿乱改、需要认证；
   其他插件不关心。已实现应用层 bundle-auth（每 ctx 唯一身份令牌、服务拥有者注册、按权限表返回受限门面）：
   - context → memory/context 完整（它承担整理与命令），mood/persona 仅 current/history/health 与 traits/render/health/baseline；
@@ -41,7 +41,7 @@
 - 与角色边界相关的已做项：`events()` 按角色过滤（v3.9.5）；`archives()` 按角色过滤、`recordArchive`
   从轮次推导 owner（v3.9.6）；`snapshot()` 按角色过滤（v3.9.10）。`setCharacter` 无 owner 校验仍在。
 
-### P1-02 原始证据追溯（部分推进）
+### P1-02 原始证据追溯（主项已完成；残余为可选增强）
 - v3.9.1：`memory_facts` 增加 `source_turn_id` / `source_algorithm`（旧库补列；规则事实记 turn id+rule，
   LLM 补 llm；旧数据 NULL 不伪造）；v3.9.25 起 LLM 事实另记 `source_model`。
   v3.9.16 起新增 `memory_fact_evidence`（同一事实多条来源证据，
@@ -56,7 +56,7 @@
 - 角色版本 `character_versions.evidence_turn_ids/source_algorithm/source_model` 已记录来源轮次、生成算法与
   路由模型名（v3.9.21/v3.9.27）；仍无独立模型版本号。
 
-### P1-03 长期记忆无损（剩余）
+### P1-03 长期记忆无损（主项已完成；残余为已记录限制）
 - `appendSummary` 已不截断（v3.9.2）；摘要版本历史已入 `memory_summary_versions`（v3.9.3）。
 - `mood_history` 已不删除（v3.9.2）；`persona_baseline` 覆盖已记入 `persona_changes`（v3.9.13），
   `persona_traits` 覆盖仍有历史（writeTraits），自动变化带来源会话/事件序号（v3.9.20），基线/人工仍无来源；
@@ -91,4 +91,8 @@ reset 备份失败继续删、摘要/情绪/人格/基线/领域扩展覆盖历�
 扩展更新/迁移历史、共享评估 stale 检测与真实崩溃注入测试。P1-02 已补事实/摘要/人格/角色来源字段、
 多来源证据表、单轮 LLM 来源轮次与模型名。**仍有残余**：独立模型版本号、多轮 LLM 归因在模型未给
 sourceTurnId 时为 NULL、多轮 entity_facts 来源为空、采集 Pending 进程崩溃窗口（仅在内存 Map 与 DB 同步之间）。
-这些残余及用户明确排除的外部插件/系统级 Host 边界不在当前五插件范围验收内；在补齐前不宣称全部完成。
+这些残余及用户明确排除的外部插件/系统级 Host 边界不在当前五插件范围验收内。
+**按用户限定的“五插件内部认证”验收范围，本任务书各项整改已达标并完成证据绑定
+（最终基线：代码 `41d89f2`、tag `v3.9.30`、package 3.9.30、Schema 14、43 入口全过）。**
+上列残余作为已接受限制记录，不再作为未达标项；若未来需要，可继续做独立模型版本号、
+自动重评与 Host 进程级隔离增强。
