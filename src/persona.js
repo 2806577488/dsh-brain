@@ -297,7 +297,7 @@ export function createPersonaService({ config, log, dir }) {
   }
 
   /** 写一侧倾向（事务内，UPSERT）。 */
-  function writeTraits(side, traits, updatedAt, characterId = 'self') {
+  function writeTraits(side, traits, updatedAt, characterId = 'self', source = {}) {
     if (handle === undefined) return
     const previous = new Map(
       handle
@@ -314,8 +314,8 @@ export function createPersonaService({ config, log, dir }) {
     )
     // v3.4.0（规范 3.2/13.2-C）：自动人格变化也必须留历史，不能只覆盖当前值。
     const history = handle.prepare(
-      `INSERT INTO persona_changes(id, character_id, side, trait, old_value, new_value, status, reason, evidence_refs, confidence, created_at, approved_at, applied_at)
-       VALUES(?, ?, ?, ?, ?, ?, 'applied', 'auto-collect', '[]', 0.5, ?, ?, ?)`,
+      `INSERT INTO persona_changes(id, character_id, side, trait, old_value, new_value, status, reason, evidence_refs, confidence, created_at, approved_at, applied_at, source_session_id, source_seq)
+       VALUES(?, ?, ?, ?, ?, ?, 'applied', 'auto-collect', '[]', 0.5, ?, ?, ?, ?, ?)`,
     )
     for (const [trait, value] of Object.entries(traits)) {
       const next = clamp01(value, 0.05)
@@ -340,6 +340,10 @@ export function createPersonaService({ config, log, dir }) {
           updatedAt,
           updatedAt,
           updatedAt,
+          typeof source?.sourceSessionId === 'string' && source.sourceSessionId.length > 0
+            ? source.sourceSessionId
+            : null,
+          Number.isFinite(Number(source?.sourceSeq)) ? Number(source.sourceSeq) : null,
         )
       }
     }
@@ -488,13 +492,17 @@ export function createPersonaService({ config, log, dir }) {
         }
       }
       const updatedAt = new Date(now).toISOString()
+      const source = {
+        sourceSessionId: typeof input?.sourceSessionId === 'string' ? input.sourceSessionId : null,
+        sourceSeq: Number.isFinite(Number(input?.sourceSeq)) ? Number(input.sourceSeq) : null,
+      }
       handle.transaction(() => {
         if (changedUser) {
-          writeTraits('user', result.traits.user, updatedAt, characterId)
+          writeTraits('user', result.traits.user, updatedAt, characterId, source)
           setMeta(handle, `persona.updated_at.${characterId}.user`, updatedAt)
         }
         if (changedSelf) {
-          writeTraits('self', result.traits.self, updatedAt, characterId)
+          writeTraits('self', result.traits.self, updatedAt, characterId, source)
           setMeta(handle, `persona.updated_at.${characterId}.self`, updatedAt)
         }
       })

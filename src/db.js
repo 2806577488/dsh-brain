@@ -1016,6 +1016,9 @@ function ensureSchema(db, meta) {
   ensureColumn(db, 'mood_history', 'source_seq', 'source_seq INTEGER')
   ensureColumn(db, 'memory_summary_versions', 'source_turn_ids', "source_turn_ids TEXT NOT NULL DEFAULT '[]'")
   ensureColumn(db, 'memory_summary_versions', 'source_algorithm', 'source_algorithm TEXT')
+  // v3.9.20（任务书 P1-02）：人格自动变化记录来源会话/事件序号。
+  ensureColumn(db, 'persona_changes', 'source_session_id', 'source_session_id TEXT')
+  ensureColumn(db, 'persona_changes', 'source_seq', 'source_seq INTEGER')
   ensureColumn(db, 'memory_episodes', 'character_id', "character_id TEXT NOT NULL DEFAULT 'self'")
   ensureColumn(db, 'entities', 'character_id', "character_id TEXT NOT NULL DEFAULT 'self'")
   // v2.3.7（schema 12）：删除 v2.3.5 的中性 narrative 标记列（语义归 App 文游插件，brain 不再保留）。

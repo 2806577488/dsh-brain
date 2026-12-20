@@ -99,7 +99,13 @@ export function apply(ctx, rawConfig) {
         log('persona-collect-denied', { sessionId: turn.sessionId })
         return { ok: false }
       }
-      service.collect({ userText: turn.user, assistantText: turn.assistant, characterId })
+      service.collect({
+        userText: turn.user,
+        assistantText: turn.assistant,
+        characterId,
+        sourceSessionId: turn.sessionId,
+        sourceSeq: turn.seq,
+      })
       return { ok: true }
     },
   })

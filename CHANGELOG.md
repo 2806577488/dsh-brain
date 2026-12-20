@@ -1,5 +1,12 @@
 # 变更记录
 
+## v3.9.20 — 人格自动变化记录来源会话/事件序号（P1-02）
+
+- `persona_changes` 增加 `source_session_id` / `source_seq`（旧库幂等补列）；
+  `writeTraits` 接收来源并随自动人格历史落库；`collect` 从采集回调传入来源；
+  persona 插件 onTurn 传递 `turn.sessionId` / `turn.seq`；人工/基线变化保持 NULL。
+- 全量 41 个入口通过（`docs/evidence/full-suite-v3920.txt`）。
+
 ## v3.9.19 — 摘要版本记录生成算法（P1-02）
 
 - `memory_summary_versions` 增加 `source_algorithm`（旧库幂等补列）；`setSummaryForCharacter`
