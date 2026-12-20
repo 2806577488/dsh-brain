@@ -592,18 +592,42 @@ export function createPersonaService({ config, log, dir }) {
     },
     setBaseline(next, characterId = 'self') {
       handle.transaction(() => {
+        const readOne = handle.prepare(
+          'SELECT value FROM persona_baseline WHERE character_id = ? AND side = ? AND trait = ?',
+        )
+        const writeHistory = handle.prepare(
+          `INSERT INTO persona_changes(id, character_id, side, trait, old_value, new_value, status, reason, evidence_refs, confidence, created_at, approved_at, applied_at)
+           VALUES(?, ?, ?, ?, ?, ?, 'applied', 'baseline', '[]', 1, ?, ?, ?)`,
+        )
+        const at = new Date().toISOString()
         for (const side of ['user', 'self']) {
           const keys = side === 'self' ? SELF_TRAIT_KEYS : USER_TRAIT_KEYS
           const values = next?.[side]
           if (values === null || typeof values !== 'object') continue
           for (const key of keys) {
             if (!Number.isFinite(Number(values[key]))) continue
+            const before = readOne.get(characterId, side, key)?.value ?? null
+            const after = clamp01(values[key], 0)
             handle
               .prepare(
                 `INSERT INTO persona_baseline(character_id, side, trait, value) VALUES(?, ?, ?, ?)
                  ON CONFLICT(character_id, side, trait) DO UPDATE SET value = excluded.value`,
               )
-              .run(characterId, side, key, clamp01(values[key], 0))
+              .run(characterId, side, key, after)
+            // v3.9.13（P1-02/P1-03）：基线覆盖前记录历史（旧值→新值），不再无迹覆盖。
+            if (before === null || Math.abs(Number(before) - after) > 1e-9) {
+              writeHistory.run(
+                `pchg-baseline-${characterId}-${side}-${key}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+                characterId,
+                side,
+                key,
+                before === null ? null : Number(before),
+                after,
+                at,
+                at,
+                at,
+              )
+            }
           }
         }
       })

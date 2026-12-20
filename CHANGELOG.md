@@ -1,5 +1,12 @@
 # 变更记录
 
+## v3.9.13 — 人格基线覆盖前记录历史（P1-02/P1-03）
+
+- `persona.setBaseline` 在改写 `persona_baseline` 前读取旧值；值有变化时把
+  `old_value → new_value` 以 `reason='baseline'` 写入 `persona_changes`（status=applied），
+  不再无迹覆盖人格基线。
+- 全量 40 入口通过（`docs/evidence/full-suite-v3130.txt`）。
+
 ## v3.9.12 — Episode turnIds 校验（P1-02）
 
 - `rememberEpisode` 只保留「真实存在且属于同一角色」的 `turnIds`；不存在/跨角色的 turnIds
