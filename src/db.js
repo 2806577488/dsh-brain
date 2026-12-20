@@ -160,6 +160,24 @@ const SCHEMA_SQL = [
      source_algorithm TEXT,
      source_model TEXT
    )`,
+  // v3.11.0（任务书阶段 B / P1）：原始轮次已入库后，对派生处理（entity/cognitive）的持久任务。
+  // 与原始轮次解耦：失败可重试，completed 之后不改原始表、不丢原始内容。
+  `CREATE TABLE IF NOT EXISTS memory_derived_jobs (
+     job_id TEXT PRIMARY KEY,
+     job_type TEXT NOT NULL,
+     character_id TEXT NOT NULL,
+     session_id TEXT,
+     batch_key TEXT NOT NULL,
+     turn_ids TEXT NOT NULL DEFAULT '[]',
+     episode_id TEXT,
+     status TEXT NOT NULL DEFAULT 'pending',
+     attempts INTEGER NOT NULL DEFAULT 0,
+     last_error TEXT,
+     created_at TEXT NOT NULL,
+     updated_at TEXT NOT NULL,
+     completed_at TEXT,
+     UNIQUE(job_type, character_id, batch_key)
+   )`,
   // v14（Phase 1）：情绪与人格也必须归属到角色——它们直接构成"角色独立人格"，
   // 不能跨角色共享。新库的 `character_id` **没有默认值**：写入必须显式给出角色（由 boundary 解析）。
   `CREATE TABLE IF NOT EXISTS mood_state (

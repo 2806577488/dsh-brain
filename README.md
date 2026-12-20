@@ -20,6 +20,12 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v3.11.0：阶段 B（P1）派生任务恢复
+
+- 新增持久 `memory_derived_jobs`（entity_ingest / cognitive_ingest）与 `src/derived-jobs.js`；
+  主事务成功后派生任务独立执行/重试，失败不回滚原文，`processing` 崩溃可恢复，重复执行幂等。
+  新增 `v3110-derived-jobs.test.mjs`（6 项）；全量 45 入口通过。
+
 ## v3.10.0：阶段 A（P0）人格自动演化角色隔离
 
 - 人格自动演化链路 `Consolidator Batch → maybeUpdateCharacter → characterNeedsRevision → characterRow

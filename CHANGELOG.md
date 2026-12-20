@@ -1,5 +1,19 @@
 # 变更记录
 
+## v3.11.0 — 阶段 B（P1）：Consolidator 派生任务恢复
+
+- 新增 `src/derived-jobs.js` 与 `memory_derived_jobs` 表（job_id/job_type/character_id/session_id/
+  batch_key/turn_ids/episode_id/status/attempts/last_error/created_at/updated_at/completed_at；
+  唯一键 `(job_type, character_id, batch_key)` 保证幂等）。
+- Consolidator 主事务提交时（facts/episode/summary/markConsolidated）在同一事务内入队
+  `entity_ingest` / `cognitive_ingest` 派生任务；后续执行从原始轮次只读加载并固定 characterId，
+  失败仅标 job `failed` + `last_error`，不回滚/删除原始轮次。
+- `drainDerivedJobs`：启动/恢复时将遗留 `processing` → `pending` 并重试；成功 `completed`，
+  `attempts` 累计，保留原错误，幂等重跑不重复 observations/relationships。
+- `consolidateNow` 在无新轮次时也会恢复本 session 派生任务；插件 `subscribe()` 异步恢复全部遗留任务。
+- 新增 `test/v3110-derived-jobs.test.mjs`（6 项：entity 失败、cognitive 失败、重试成功、幂等重跑、
+  processing 崩溃恢复、原始轮次/角色不变）；全量 **45 个入口**通过（`docs/evidence/full-suite-v3110.txt`）。
+
 ## v3.10.0 — 阶段 A（P0）：人格自动演化完整角色隔离
 
 - `src/character.js`：Character Store 的 `get/ensure/save/setMeta/versions/needsRevision` 全部接受显式

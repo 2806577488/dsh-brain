@@ -4046,6 +4046,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
     }
     handle.transaction(() => {
       handle.db.exec('DELETE FROM memory_turns')
+      handle.db.exec('DELETE FROM memory_derived_jobs')
       handle.db.exec('DELETE FROM memory_facts')
       handle.db.exec('DELETE FROM memory_fact_evidence')
       handle.db.exec('DELETE FROM memory_summaries')

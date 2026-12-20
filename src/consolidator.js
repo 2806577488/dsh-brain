@@ -19,6 +19,7 @@
 
 import { completeText } from './llm.js'
 import { runCharacterStep } from './character.js'
+import { createDerivedJobStore } from './derived-jobs.js'
 import { buildEntityExtractMessages, parseEntityExtraction } from './entities.js'
 import { internalOwnerScope, isNoiseTurn, detectFactFeedback } from './memory.js'
 import { feltForTurn, feltSnapshot, normalizeFeltThresholds } from './felt.js'
@@ -244,6 +245,24 @@ export function createConsolidator({ ctx, config, log }) {
   const characterBusy = new Set()
   /** 实体结构化抽取同一时刻只跑一个。 */
   let entityExtractBusy = false
+
+  let derivedJobsStore = null
+  let derivedJobsMemory = null
+
+  /** v3.11.0（P1）：派生任务持久存储（按 memory service 缓存；无 handle 的测试替身则不可用）。 */
+  function getDerivedJobStore(memory) {
+    if (memory === undefined || memory === null) return null
+    if (derivedJobsStore !== null && derivedJobsMemory === memory) return derivedJobsStore
+    try {
+      const handle = typeof memory.handle === 'function' ? memory.handle() : undefined
+      if (!handle || typeof handle.db?.prepare !== 'function') return null
+      derivedJobsMemory = memory
+      derivedJobsStore = createDerivedJobStore({ db: handle.db, log })
+      return derivedJobsStore
+    } catch {
+      return null
+    }
+  }
 
   /** 取记忆层服务（动态，允许单独停用记忆层）。 */
   function getMemory() {
@@ -486,6 +505,71 @@ export function createConsolidator({ ctx, config, log }) {
   }
 
   /**
+   * v3.11.0（任务书阶段 B / P1）：执行/重试持久派生任务。
+   *
+   * - 只读取原轮次（fetchTurn），绝不重新写入或删除原始轮次；
+   * - 每个任务固定 characterId，所有下游调用使用 internalOwnerScope；
+   * - 失败只标 failed 并保留 last_error，不改主事务、不清任务；
+   * - 成功标 completed，由 (job_type, character_id, batch_key) 唯一键保证幂等；
+   * - 每次执行前将遗留 processing 任务恢复为 pending（进程崩溃后的恢复）。
+   */
+  async function drainDerivedJobs(memory, { characterId = null, sessionId = null, recoverProcessing = true } = {}) {
+    const store = getDerivedJobStore(memory)
+    if (store === null) return { ok: false, reason: 'no-derivation-store', completed: 0, failed: 0, remaining: 0 }
+    if (recoverProcessing) store.recover({ characterId, sessionId })
+    const jobs = store.listPending({ characterId, sessionId })
+    let completed = 0
+    let failed = 0
+    for (const job of jobs) {
+      const marked = store.markProcessing(job.jobId)
+      if (!marked) continue
+      try {
+        const scope = internalOwnerScope(job.characterId, job.sessionId ? { sessionId: job.sessionId } : {})
+        const turns = []
+        for (const turnId of job.turnIds) {
+          const turn = typeof memory.fetchTurn === 'function' ? memory.fetchTurn(turnId, scope) : undefined
+          if (!turn || turn.characterId !== job.characterId) {
+            throw new Error(`derived-source-turn-missing:${turnId}`)
+          }
+          turns.push(turn)
+        }
+        if (turns.length === 0) throw new Error('derived-source-turns-empty')
+        if (job.jobType === 'entity_ingest') {
+          if (typeof memory.entityIngest !== 'function') throw new Error('entity-ingest-unavailable')
+          memory.entityIngest(turns, scope)
+        } else if (job.jobType === 'cognitive_ingest') {
+          if (typeof memory.cognitiveIngest !== 'function') throw new Error('cognitive-ingest-unavailable')
+          memory.cognitiveIngest({ turns, episodeId: job.episodeId }, scope)
+        } else {
+          throw new Error(`unknown-derived-job-type:${job.jobType}`)
+        }
+        store.markCompleted(job.jobId)
+        completed += 1
+        log('derived-job-completed', {
+          jobId: job.jobId,
+          type: job.jobType,
+          characterId: job.characterId,
+          sessionId: job.sessionId,
+          attempts: job.attempts + 1,
+        })
+      } catch (error) {
+        failed += 1
+        store.markFailed(job.jobId, error)
+        log('derived-job-failed', {
+          jobId: job.jobId,
+          type: job.jobType,
+          characterId: job.characterId,
+          sessionId: job.sessionId,
+          attempts: job.attempts + 1,
+          message: error?.message ?? String(error),
+        })
+      }
+    }
+    const remaining = store.listPending({ characterId, sessionId }).length
+    return { ok: failed === 0, completed, failed, remaining, jobs: jobs.map((job) => job.jobId) }
+  }
+
+  /**
    * v3.9.0（任务书 P0-02）：消化一个角色在一个会话里的未处理轮次。
    * 批次创建时固定 characterId，LLM 返回后再次验证归属；下游全部显式传固定 owner 作用域，
    * 不再在 await 之后按当前 session 绑定重推角色。
@@ -628,6 +712,15 @@ export function createConsolidator({ ctx, config, log }) {
       changed = typeof memory.markConsolidated === 'function'
         ? memory.markConsolidated(turnIds, internalOwnerScope(characterId, { at: startedAt }))
         : 0
+      // v3.11.0（P1）：派生任务与主提交同一事务入队，之后独立执行/重试；
+      // 若这里抛错主事务整体回滚，轮次仍未 consolidated，下次可重新整理。
+      const jobTypes = []
+      if (entityLayerEnabled() && typeof memory.entityIngest === 'function') jobTypes.push('entity_ingest')
+      if (typeof memory.cognitiveIngest === 'function') jobTypes.push('cognitive_ingest')
+      const derivedStore = jobTypes.length > 0 ? getDerivedJobStore(memory) : null
+      if (derivedStore !== null) {
+        derivedStore.enqueue({ characterId, sessionId, turnIds, episodeId, jobTypes })
+      }
     }
     let handle
     try {
@@ -659,22 +752,12 @@ export function createConsolidator({ ctx, config, log }) {
       facts: { user: facts?.user?.added ?? 0, self: facts?.self?.added ?? 0 },
       marked: changed,
     })
-    // v2.3.0：实体层——把这批轮次挂到对象档案上（规则抽取、宁缺毋滥、纯 DB，快）。
+    // v3.11.0（P1）：派生处理失败不回滚主记忆；任务状态持久化，可重试/崩溃恢复。
+    let derived = { ok: false, reason: 'no-derivation-store', completed: 0, failed: 0, remaining: 0 }
     try {
-      if (entityLayerEnabled() && typeof memory.entityIngest === 'function') {
-        memory.entityIngest(turns, scope)
-      }
+      derived = await drainDerivedJobs(memory, { characterId, sessionId, recoverProcessing: true })
     } catch (error) {
-      log('entity-ingest-failed', { sessionId, characterId, message: error?.message ?? String(error) })
-    }
-    // v3.4.0（规范第七节/3.6）：睡眠期把本轮转成观察/观点/关系，再更新认知档案。
-    try {
-      if (typeof memory.cognitiveIngest === 'function') {
-        // v3.8.1（R-E1）：把本批整理出的 Episode 一并传给认知整合，观察自动挂到 Episode 上。
-        memory.cognitiveIngest({ turns, episodeId }, scope)
-      }
-    } catch (error) {
-      log('cognitive-ingest-failed', { sessionId, characterId, message: error?.message ?? String(error) })
+      log('derived-drain-failed', { sessionId, characterId, message: error?.message ?? String(error) })
     }
 
     // v2.2.0：睡眠期顺带维护「我是谁」（不 await：模型慢，不能拖住整理）。
@@ -690,6 +773,7 @@ export function createConsolidator({ ctx, config, log }) {
       episodeId,
       summaryChars,
       salience,
+      derived,
     }
   }
 
@@ -719,6 +803,12 @@ export function createConsolidator({ ctx, config, log }) {
     clearTimer(sessionId)
     const startedAt = new Date().toISOString()
     try {
+      // v3.11.0（P1）：即使没有新的未整理轮次，也要恢复这个 session 遗留的派生任务。
+      try {
+        await drainDerivedJobs(memory, { sessionId, recoverProcessing: true })
+      } catch (error) {
+        log('derived-recover-failed', { sessionId, message: error?.message ?? String(error) })
+      }
       const owners =
         typeof memory.unconsolidatedOwners === 'function' ? memory.unconsolidatedOwners(sessionId) : []
       if (owners.length === 0) {
@@ -803,6 +893,8 @@ export function createConsolidator({ ctx, config, log }) {
   /** 订阅 `session/event`；返回注销函数。 */
   function subscribe() {
     const dispose = ctx.on('session/event', (session, event) => handleEvent(session, event))
+    // v3.11.0（P1）：插件启动/重载后异步恢复上次进程遗留的派生任务（不改原始轮次）。
+    void recoverDerivedJobs().catch((error) => log('derived-startup-recover-failed', { message: error?.message ?? String(error) }))
     log('consolidator-subscribed', {
       everyTurns: settings.consolidateEveryTurns,
       idleMs: settings.idleConsolidateMs,
@@ -817,12 +909,38 @@ export function createConsolidator({ ctx, config, log }) {
     }
   }
 
+  /** v3.11.0（P1）：恢复 processing → pending 后重试所有/指定范围未完成派生任务。 */
+  async function recoverDerivedJobs(options = {}) {
+    const memory = getMemory()
+    if (memory === undefined) return { ok: false, reason: 'memory-unavailable', completed: 0, failed: 0, remaining: 0 }
+    try {
+      return await drainDerivedJobs(memory, {
+        characterId: options.characterId ?? null,
+        sessionId: options.sessionId ?? null,
+        recoverProcessing: true,
+      })
+    } catch (error) {
+      log('derived-recover-failed', { message: error?.message ?? String(error) })
+      return { ok: false, reason: 'error', error: error?.message ?? String(error), completed: 0, failed: 0, remaining: -1 }
+    }
+  }
+
+  /** v3.11.0（P1）：派生任务按状态计数（诊断/测试用）。 */
+  function derivedJobsStatus() {
+    const memory = getMemory()
+    const store = getDerivedJobStore(memory)
+    if (store === null) return { pending: 0, processing: 0, completed: 0, failed: 0, retryable: 0, total: 0 }
+    return store.counts()
+  }
+
   return {
     subscribe,
     /** 测试用：直接喂一条事件。 */
     handleEvent,
     /** 测试 / 命令用：立即整理一次（仍受互斥与开关约束）。 */
     consolidateNow: (sessionId, options = {}) => run(sessionId, options.reason ?? 'manual'),
+    recoverDerivedJobs,
+    derivedJobsStatus,
     /** 测试用：某个会话的待整理计数。 */
     pendingOf(sessionId) {
       return sessions.get(sessionId)?.pending ?? 0
