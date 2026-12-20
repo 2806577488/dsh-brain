@@ -309,6 +309,17 @@
   仍存在（未在本版解决）；P1-02 精确模型名/版本、模型未给 sourceTurnId 的多轮归因；
   P1-03 共享内容变更后不自动重新评估等仍未达标。
 
+## 30. v3.9.25 补丁（`a578bee`，tag `v3.9.25`，package 3.9.25）
+
+- **P1-02（部分）**：`memory_facts.source_model`、`memory_fact_evidence.model`、
+  `memory_summary_versions.source_model` 记录 LLM 实际路由模型名（旧库幂等补列；规则/旧数据 NULL）。
+  LLM 事实抽取把 `resolveRoute(ctx,{}).model` 传入 `applyFacts`；合并时 `COALESCE` 补齐模型；
+  `runSummary` 写摘要版本时记录 `source_algorithm='llm'` 与当前路由模型。
+  `smoke` 断言 LLM 事实 `sourceModel='deepseek-flash'`。
+- 全量 42 个入口 `TOTAL=42 FAIL=0`（`docs/evidence/full-suite-v3925.txt`）。
+- 仍未达标：独立模型版本号/算法版本号（仅有路由模型名）、模型未给 sourceTurnId 时的多轮归因、
+  采集 Pending 进程崩溃窗口、共享内容变更后不自动重新评估等。
+
 ## 19. v3.9.14 补丁（`b72d396`，tag `v3.9.14`，package 3.9.14）
 
 - **P1-02（部分）**：`mood.history()` 返回的轨迹增加 `sourceSessionId` / `sourceSeq` 字段，可回溯到
