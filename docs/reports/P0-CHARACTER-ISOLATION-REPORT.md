@@ -106,3 +106,14 @@ node test/v3100-character-isolation.test.mjs   # 6 项通过
   default-self 行为仍存在并将在阶段 B 一并审查。
 - 本报告只覆盖阶段 A P0；P1 派生任务恢复、工作记忆/自适应状态隔离与 Phase 5 召回体系尚未完成，
   不能据此宣称整个任务书完成。
+
+## 7. 后续版本附注（最终验收基线）
+
+- 本报告正文绑定的是 P0 完成时的代码基线 `a4c5db1` / `v3.10.0`；后续 P1 已补齐正文 §6 列出的风险：
+  `v3.11.2` 增加 `setCharacterChecked()` owner 校验，`characterOf()` 在**多角色未绑定**时返回 `null`
+  不再回落 `self`（单角色 self-fallback 记录降级日志）；`/brain character set` 改用 checked API。
+- 最终代码基线：Commit `ba4b9827dd823f3a6a75fa98df76679cc0b10de3` / Tag `v3.12.6` / package `3.12.6` /
+  Schema `14`；最终全量证据 `docs/evidence/full-suite-v3126.txt` — `TOTAL=53 FAIL=0`。
+  旧测试证据仅代表对应版本；最终验收以 `FINAL-ACCEPTANCE.md` 引用的 v3.12.6 证据为准。
+- 报告正文修改前/修改后链路与测试断言仍按 v3.10.0 原始实现描述；后续 owner/fallback 变更见
+  `v3112-set-character-ownership.test.mjs`（5 项）与 `docs/SECURITY-BOUNDARY.md`。

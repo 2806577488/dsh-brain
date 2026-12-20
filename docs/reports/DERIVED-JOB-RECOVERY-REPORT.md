@@ -112,3 +112,12 @@ runOwner()
   remainingMissing=0`，两项任务 completed，原轮次文本与 `character_id='c-B'` 不变。
 - 此补丁对应代码提交见 tag `v3.11.1`；全量 45 入口通过（`docs/evidence/full-suite-v3111.txt`）。
 - 仍未解决：定时退避/最大重试次数、entityExtractMode:llm 旁路字段抽取的 job 化。
+
+## 8. 后续版本附注（最终验收基线）
+
+- 本报告正文绑定 v3.11.0（含 §7 v3.11.1 补丁）；派生任务状态/重试/崩溃恢复/历史缺失回填的测试一直保留在
+  最终全量入口 `test/v3110-derived-jobs.test.mjs` 中（7 项）。
+- 最终代码基线：Commit `ba4b9827dd823f3a6a75fa98df76679cc0b10de3` / Tag `v3.12.6` / package `3.12.6` /
+  Schema `14`；最终全量证据 `docs/evidence/full-suite-v3126.txt` — `TOTAL=53 FAIL=0`。
+- §7 末尾“仍未解决”的定时退避、最大重试次数、entityExtractMode:llm 旁路 job 化仍是已知残余，
+  见 `FINAL-ACCEPTANCE.md` §4；本报告不把它们写成已实现。
