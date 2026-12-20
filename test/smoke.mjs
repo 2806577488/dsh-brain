@@ -730,7 +730,7 @@ reloadCtx.disposeAll()
 await wait(30)
 
 // =====================================================================
-// D. maxTurns 裁剪
+// D. maxTurns 不再删除原文（v3.9.0：长期记忆绝对无损）
 // =====================================================================
 const pruneCtx = boot({ dir: path.join(ROOT, 'prune'), memory: { maxTurns: 3, factExtractMode: 'off' } })
 let pruneSeq = 20000
@@ -742,9 +742,9 @@ pruneSeq = emitTurn(pruneCtx, { seq: pruneSeq, user: '第四轮消息', assistan
 pruneSeq = emitTurn(pruneCtx, { seq: pruneSeq, user: '第五轮消息', assistant: '回复五' })
 await wait(30)
 check(
-  'db.max-turns-prune',
-  pruneCtx.get('brainMemory').turns().length === 3 &&
-    !pruneCtx.get('brainMemory').turns().some((turn) => turn.user.includes('第一轮旧消息')),
+  'db.max-turns-retains-all',
+  pruneCtx.get('brainMemory').turns().length === 5 &&
+    pruneCtx.get('brainMemory').turns().some((turn) => turn.user.includes('第一轮旧消息')),
   pruneCtx.get('brainMemory').turns().map((turn) => turn.user),
 )
 pruneCtx.disposeAll()

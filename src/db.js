@@ -205,10 +205,11 @@ const SCHEMA_SQL = [
   `CREATE TABLE IF NOT EXISTS collector_pending (
      session_id TEXT NOT NULL,
      layer TEXT NOT NULL,
+     character_id TEXT NOT NULL DEFAULT '',
      user_text TEXT NOT NULL,
      seq INTEGER NOT NULL,
      at TEXT,
-     PRIMARY KEY(session_id, layer)
+     PRIMARY KEY(session_id, layer, character_id)
    )`,
   // 情节记忆：后台消化把一段对话压成「第三人称小摘要 + 原文指针 + 当时情绪 + 重要度」，
   // 用于工作记忆检索。原文仍完整保留在 memory_turns（本表只存指针，不删任何原文）。
@@ -567,10 +568,12 @@ const SCHEMA_SQL = [
   // 这里给每个会话存一小份"当前焦点"（实体 id + 时间），下一轮解析不到名字时用它兜底。
   // 有 TTL：隔太久再提"他"，不该还接回上一个患者。
   `CREATE TABLE IF NOT EXISTS wm_state (
-     session_id TEXT PRIMARY KEY,
+     session_id TEXT NOT NULL,
      kind TEXT NOT NULL DEFAULT 'entity',
+     character_id TEXT NOT NULL DEFAULT 'self',
      data TEXT NOT NULL DEFAULT '{}',
-     updated_at TEXT NOT NULL
+     updated_at TEXT NOT NULL,
+     PRIMARY KEY(session_id, kind, character_id)
    )`,
   // v2.3.5（心智回路 P0.5）：会话 → 角色卡绑定。
   // 记忆挂卡不挂会话：一个会话只决定"和哪张卡说话"，卡上的记忆跨会话累积。
@@ -968,6 +971,9 @@ function ensureSchema(db, meta) {
   } catch {
     /* 旧库缺表时忽略（SCHEMA 会创建） */
   }
+  // v3.9.0（任务书 P0-01 / P1-01）：Pending 与工作记忆按角色隔离（旧表重建 + 归属不明数据隔离）。
+  migrateCollectorPendingV39(db, meta.log)
+  migrateWmStateV39(db, meta.log)
   // 迁移失败时的兜底：保证下面的索引引用的列一定存在（旧代码仍按默认 self 工作）。
   ensureColumn(db, 'mood_history', 'character_id', "character_id TEXT NOT NULL DEFAULT 'self'")
   // 索引在补列之后创建：v2.3.5 的角色索引引用了上面才补出来的 `character_id`。
@@ -1685,6 +1691,131 @@ function ensureColumn(db, table, column, ddl) {
 }
 
 /** 设置连接级 PRAGMA。 */
+/**
+ * v3.9.0（任务书 P0-01）：collector_pending 的主键加入 character_id。
+ *
+ * 旧表只有 (session_id, layer) 一个槽位，切换角色会互相覆盖。重建为
+ * (session_id, layer, character_id)；旧行归属在首次接收时没有记录，不能拿当前绑定去猜，
+ * 因此统一落 character_id=''（未认领，不会被任何角色配对）——原文保留不删。
+ */
+function migrateCollectorPendingV39(db, log) {
+  try {
+    const columns = db.prepare('PRAGMA table_info(collector_pending)').all().map((row) => row.name)
+    if (columns.includes('character_id')) return false
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      db.exec('DROP TABLE IF EXISTS collector_pending_v38')
+      db.exec('ALTER TABLE collector_pending RENAME TO collector_pending_v38')
+      db.exec(`CREATE TABLE collector_pending (
+         session_id TEXT NOT NULL,
+         layer TEXT NOT NULL,
+         character_id TEXT NOT NULL DEFAULT '',
+         user_text TEXT NOT NULL,
+         seq INTEGER NOT NULL,
+         at TEXT,
+         PRIMARY KEY(session_id, layer, character_id)
+       )`)
+      const legacy = db
+        .prepare('SELECT session_id, layer, user_text, seq, at FROM collector_pending_v38')
+        .all()
+      const insert = db.prepare(
+        "INSERT INTO collector_pending(session_id, layer, character_id, user_text, seq, at) VALUES(?, ?, '', ?, ?, ?)",
+      )
+      for (const row of legacy) insert.run(row.session_id, row.layer, row.user_text, row.seq, row.at ?? null)
+      db.exec('DROP TABLE collector_pending_v38')
+      db.exec('COMMIT')
+      log?.('collector-pending-owner-migrated', { unownedPreserved: legacy.length })
+      return true
+    } catch (error) {
+      try {
+        db.exec('ROLLBACK')
+      } catch {
+        /* 回滚失败保留原错误 */
+      }
+      throw error
+    }
+  } catch (error) {
+    log?.('collector-pending-owner-migrate-failed', { message: error?.message ?? String(error) })
+    return false
+  }
+}
+
+/**
+ * v3.9.0（任务书 P1-01）：wm_state 主键从 session_id 改为
+ * (session_id, kind, character_id)。旧行按焦点里的实体归属反推角色；推不出唯一角色
+ * 的整行进隔离区（不删除、不猜角色），可回退重新构建焦点。
+ */
+function migrateWmStateV39(db, log) {
+  try {
+    const columns = db.prepare('PRAGMA table_info(wm_state)').all().map((row) => row.name)
+    if (columns.includes('character_id')) return false
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      const legacy = db.prepare('SELECT rowid AS row_id, * FROM wm_state').all()
+      db.exec('ALTER TABLE wm_state RENAME TO wm_state_v38')
+      db.exec(`CREATE TABLE wm_state (
+         session_id TEXT NOT NULL,
+         kind TEXT NOT NULL DEFAULT 'entity',
+         character_id TEXT NOT NULL DEFAULT 'self',
+         data TEXT NOT NULL DEFAULT '{}',
+         updated_at TEXT NOT NULL,
+         PRIMARY KEY(session_id, kind, character_id)
+       )`)
+      const insertFocus = db.prepare(
+        'INSERT INTO wm_state(session_id, kind, character_id, data, updated_at) VALUES(?, ?, ?, ?, ?)',
+      )
+      const insertQuarantine = db.prepare(
+        `INSERT OR IGNORE INTO memory_quarantine(id, source_table, source_id, payload, reason, schema_from, created_at)
+         VALUES(?, 'wm_state', ?, ?, 'wm-state-unknown-owner', ?, ?)`,
+      )
+      const selectEntityCharacter = db.prepare('SELECT character_id FROM entities WHERE id = ?')
+      let quarantined = 0
+      for (const row of legacy) {
+        let parsed = null
+        try {
+          parsed = JSON.parse(row.data ?? '{}')
+        } catch {
+          parsed = null
+        }
+        const ids = Array.isArray(parsed?.ids) ? parsed.ids : []
+        const owners = new Set()
+        for (const id of ids) {
+          const found = selectEntityCharacter.get(id)
+          if (found && typeof found.character_id === 'string' && found.character_id.length > 0) {
+            owners.add(found.character_id)
+          }
+        }
+        if (owners.size === 1) {
+          insertFocus.run(row.session_id, row.kind ?? 'entity', [...owners][0], row.data ?? '{}', row.updated_at)
+        } else {
+          insertQuarantine.run(
+            `q-wmstate-v39-${row.row_id}`,
+            `${row.session_id}:${row.kind ?? 'entity'}`,
+            JSON.stringify(row),
+            SCHEMA_VERSION,
+            new Date().toISOString(),
+          )
+          quarantined += 1
+        }
+      }
+      db.exec('DROP TABLE wm_state_v38')
+      db.exec('COMMIT')
+      log?.('wm-state-owner-migrated', { migrated: legacy.length - quarantined, quarantined })
+      return true
+    } catch (error) {
+      try {
+        db.exec('ROLLBACK')
+      } catch {
+        /* 回滚失败保留原错误 */
+      }
+      throw error
+    }
+  } catch (error) {
+    log?.('wm-state-owner-migrate-failed', { message: error?.message ?? String(error) })
+    return false
+  }
+}
+
 function applyPragmas(db) {
   db.exec('PRAGMA journal_mode = WAL')
   db.exec('PRAGMA synchronous = NORMAL')

@@ -402,7 +402,7 @@ try {
       assert.equal(columns(table).includes('narrative'), false, `${table}.narrative 没删掉`)
     }
     assert.equal(columns('session_character').includes('narrative_level'), false)
-    const turn = v11Memory.fetchTurn('t-old')
+    const turn = v11Memory.fetchTurn('t-old', { sessionId: 's-old' })
     assert.equal(turn.user, '旧轮次原文')
     assert.equal(turn.characterId, 'c-old')
     const fact = v11Memory.facts('user', { sessionId: 's-old' })[0]

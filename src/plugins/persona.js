@@ -62,19 +62,24 @@ export function apply(ctx, rawConfig) {
     ctx,
     config,
     log,
+    resolveCharacter: (sessionId) => collectorCharacter(ctx, sessionId, log),
     getLastSeq: (sessionId) => service.getLastSeq(sessionId),
     setLastSeq: (sessionId, seq) => service.setLastSeq(sessionId, seq),
-    getPending: (sessionId) => service.getPending(sessionId),
+    getPending: (sessionId, characterId) => service.getPending(sessionId, characterId),
     setPending: (sessionId, pending) => service.setPending(sessionId, pending),
-    clearPending: (sessionId) => service.clearPending(sessionId),
+    clearPending: (sessionId, characterId) => service.clearPending(sessionId, characterId),
     onTurn: (turn) => {
-      // v2.5.0（Phase 1）：人格倾向同样按角色隔离。
-      const characterId = collectorCharacter(ctx, turn.sessionId, log)
+      // v2.5.0（Phase 1）/ v3.9.0（P0-01）：人格倾向归属 Pending 首次接收时固定的角色。
+      const characterId =
+        typeof turn.characterId === 'string' && turn.characterId.length > 0
+          ? turn.characterId
+          : collectorCharacter(ctx, turn.sessionId, log)
       if (characterId === null) {
         log('persona-collect-denied', { sessionId: turn.sessionId })
-        return
+        return { ok: false }
       }
       service.collect({ userText: turn.user, assistantText: turn.assistant, characterId })
+      return { ok: true }
     },
   })
   collector.subscribe()

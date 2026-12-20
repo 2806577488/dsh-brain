@@ -1,5 +1,33 @@
 # 变更记录
 
+## v3.9.0 — 任务书 P0-01/P0-02/P1-01 归属修复 + 长期记忆无损（第一阶段）
+
+- **P0-01 Pending 首次接收固化角色**：`collector_pending` 主键改为
+  `(session_id, layer, character_id)`（旧库自动重建，旧行保留在未认领槽位 `character_id=''`）；
+  内存 Pending 同样按角色分槽。用户消息首次接收时解析角色，助手回复只与该角色的 Pending 配对；
+  角色切换 / 重启不改变所有权，未认领消息不归入后来绑定的角色。
+  `onTurn` 返回 `{ok:false}` 或清理 Pending 失败时不推进水位；`rememberTurn` 以固定 owner 写入，
+  同 `(session,seq)` 已有别的角色时拒绝并把原文留在隔离区。
+- **P0-02 Consolidator 按行内 character_id 拆成单角色批次**：新增
+  `unconsolidatedOwners/unconsolidatedTurns(...,{charId})`；批次固定 owner（模块私有 WeakMap 作用域）
+  贯穿 applyFacts / rememberEpisode / appendSummary / markConsolidated / entityIngest / cognitiveIngest；
+  LLM 返回后二次校验批次归属。`applyFacts + episode + summary + markConsolidated` 合并进同一事务，
+  任一步失败整批回滚，重试不重复。`runFactExtraction` / `runSummary` 也按角色分组，不再全角色读、
+  写死 `self`。
+- **P1-01 工作记忆 / 采集缓存按角色隔离**：`wm_state` 主键改为
+  `(session_id, kind, character_id)`（旧焦点按实体归属反推角色，推不出唯一角色的进隔离区）；
+  焦点读写全部带角色；Context 的 assistant 归因只更新当前角色槽位。
+- **P1-03 长期记忆无损（第一阶段）**：`maxTurns` 不再 DELETE 未归档/未消化原文；
+  `maxFactsPerSide` 不再 DELETE 事实（仅记录超限，由上下文配额裁剪注入）；
+  事实合并不再覆盖已有正文；`rememberTurn` 的原文轮次裁剪移除。
+- **P0-03 可信 Boundary（第一阶段）**：`turns/fetchTurn/fetchRange/findTurnBySeq/recentOriginal/
+  unconsolidatedTurns/confidenceOf/confirmFact/removeFact/markArchived` 增加角色作用域过滤；
+  `confirmFact` 不再接受裸 `characterId` 作为身份；只有 ID、或给别人的 sessionId 的读写被拒绝。
+  **仍开放**：`handle()/entities()/characters()/boundaryFor()` 等低层直通、`events()/archives()/snapshot()`
+  的全角色观测、Host 调用者身份（插件内无法认证）——见 `docs/REMAINING-WORK.md`。
+- 测试：原 38 个入口 + `test/v390-ownership.test.mjs`（9 项）+ `test/v390-consolidate.test.mjs`（3 项）
+  全过，共 40 个入口（`docs/evidence/full-suite-v390.txt`）。
+
 ## v3.8.8 — 残余语义边界收口（S5/S9/S10、P2-12）
 
 - S5：公共知识写入票据绑定正文 SHA-256；`issuePublicKnowledgeTicket` 必须带 `content`，

@@ -66,14 +66,16 @@ export function apply(ctx, rawConfig) {
     ctx,
     config,
     log,
+    resolveCharacter: (sessionId) => service.characterForSession(sessionId),
     getLastSeq: (sessionId) => service.getLastSeq(sessionId),
     setLastSeq: (sessionId, seq) => service.setLastSeq(sessionId, seq),
-    getPending: (sessionId) => service.getPending(sessionId),
+    getPending: (sessionId, characterId) => service.getPending(sessionId, characterId),
     setPending: (sessionId, pending) => service.setPending(sessionId, pending),
-    clearPending: (sessionId) => service.clearPending(sessionId),
+    clearPending: (sessionId, characterId) => service.clearPending(sessionId, characterId),
     onSystemEvent: (event) => service.rememberEvent(event),
     onTurn: (turn) => {
-      service.rememberTurn(turn)
+      const result = service.rememberTurn(turn)
+      if (result?.ok !== true) return result
       if (service.dueForFacts()) {
         service.runFactExtraction().catch((error) => {
           try {
@@ -92,6 +94,7 @@ export function apply(ctx, rawConfig) {
           }
         })
       }
+      return result
     },
   })
   service.setCollectorStats(() => collector.stats())

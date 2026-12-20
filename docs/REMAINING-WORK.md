@@ -1,53 +1,70 @@
-# 未完成项与风险报告（v3.8.8 收口后）
+# 未完成项与风险报告（v3.9.0 任务书第一阶段后）
 
-**版本：** v3.8.8
-**测试基线：** 全量 38 个入口 `TOTAL=38 FAIL=0`（`docs/evidence/full-suite-v388.txt`）
-**依据：** `docs/reports/phase3-phase4-audit-v4.md`、`phase2-audit-v3.md`、`phase4-audit-v3.md`、`v382-change-report.md`
+**版本：** v3.9.0
+**测试基线：** 40 个入口全过（原 38 + 2 个任务书回归文件，`docs/evidence/full-suite-v390.txt`）
+**依据：** 用户《dsh-brain：Phase 1–4 跨阶段完整性修复与长期记忆架构升级任务书》及
+`docs/reports/taskbook-v390-audit.md`（独立审计摘要）。
 
 ---
 
-## 1. 已关闭（v3.8.2–v3.8.6）
+## 1. 已关闭（v3.8.2–v3.8.8）
 
-- 审批密钥三路注入（config / env / 文件）；无密钥时 fail-closed。
-- `setCharacter` 角色存在性校验（characters 非空时拒绝未注册角色）。
-- 观察 Entity/Episode 归属校验；`cognitiveIngest` 把 consolidator 的 summary episode
-  幂等映射为结构化 Episode（S1 真正生效）。
-- 人格证据门槛接入 `persona.collect`（首次放行，后续 ≥2 条证据且跨度 ≥1 天）。
-- `shared_knowledge` 唯一约束；公共知识写入票据。
-- 领域附加状态、extension 校验/迁移、Composer 扩展、shared continuity。
-- 实体层默认 `domains.medical=false`；reset 去医疗硬编码；Episode 注册表实例级。
-- 扩展迁移器无 registry 时 fail-closed（S8）；旧库去重注释修正（S7）。
+- S5 公共知识票据绑定正文 SHA-256；S9 同一接收者+来源角色+资源只保留一条共享快照
+  （旧库合并、撤销代际、grant 回落）；S10 未知域不接受附加状态；P2-12 通用测试去医疗示例。
+- 审批密钥三路注入（config / env / 文件）；`setCharacter` 存在性校验；人格证据门槛；
+  `cognitiveIngest` summary episode 映射；领域扩展迁移/校验；实体层默认 `domains.medical=false`。
 
-## 2. 本轮关闭（v3.8.8）
+## 2. v3.9.0 本轮已做（任务书第一阶段）
 
-| ID | 原未完成项 | 处置 |
+| 任务 | 状态 | 说明 |
 |---|---|---|
-| S5 | 公共知识票据只绑定 domain+title，不绑定正文 | 票据签名加入正文 SHA-256（`contentHash`）；`issuePublicKnowledgeTicket` 必须带 `content`，换正文不能再复用旧票据。 |
-| S9 | 同一事项多次授权产生多条 shared_knowledge | 唯一键改为（接收者, 来源角色, 资源类型, 资源 id）；重复授权复用同一条快照。多张有效授权按最晚有效期绑定、撤销时回落其它有效授权；已撤销快照只允许撤销后新签发的 grant 重新交付；旧库升级合并重复行并迁移评估/观点引用（含 subject_id）。 |
-| S10 | 未知域的附加状态按 fallback 域判定 | 未知领域只接受核心 5 态；`validateStatus` 对未知域的附加状态返回 `unknown-domain-status`，`updateStatus` 按 `rawDomainKey` 校验。 |
-| P2-12 | 少量通用测试仍有医疗示例 | `entity.test` 改为客户/项目/人物语境；`isolation`、`fixes`、`phase3-1`、`e2e`、`role` 的残留示例/措辞清理；医疗示例保留在显式开域的医疗套件。 |
+| P0-01 Pending 首次接收确定角色 | **基本关闭** | `collector_pending` 主键含 `character_id`；内存 Pending 按 (session, character) 分槽；助手回复只与当前角色 Pending 配对；旧库旧行保留在未认领槽 `character_id=''`，不自动归属；角色切换/重启不改变原 Pending 所有权；`onTurn` 明确失败/清理失败不推进水位；同 `(session,seq)` 异主写入进隔离区。**剩余**：连发多条用户消息合并超过 `maxTextChars` 仍会头截断（见 §3）。 |
+| P0-02 Consolidator 按角色隔离批次 | **基本关闭** | `unconsolidatedOwners` / 带固定 owner 的 `unconsolidatedTurns`；批次 owner 用模块私有 WeakMap 作用域贯穿 `applyFacts/rememberEpisode/appendSummary/markConsolidated/entityIngest/cognitiveIngest`；LLM 返回后二次校验批次仍属于该 owner；`runFactExtraction`/`runSummary` 也按角色分组；facts+episode+summary+mark 同一事务，失败整批回滚。**剩余**：commit 后的 entity/cognitive 步骤失败不会自动补偿；`characterNeedsRevision` 仍按全库轮数。
 
-## 3. 仍存在的非阻塞项
+**仍开放**：`handle()/entities()/characters()/boundaryFor()` 等低层直通、`events()/archives()/snapshot()`
+的全角色观测、Host 调用者身份（插件内无法认证）——见 `docs/REMAINING-WORK.md`。
 
-| 项 | 说明 | 建议 |
-|---|---|---|
-| 部署：审批密钥 | 宿主未配置 `approvalKey` / `DSH_BRAIN_APPROVAL_KEY` / `DSH_BRAIN_APPROVAL_KEY_FILE` 时，跨角色授权与公共知识写入 fail-closed（一直 pending / 不可写）。 | 部署时必须配置三者之一；`/brain health` 可看 `approvalKey` 状态。 |
-| 设计占位：access 的 goal/mood | access 打分的 goal、mood 分量目前恒为 0（G 未实现；X/felt 已实现但未接 access 打分），不影响现有召回但这两项权重不生效。 | 后续阶段接数据源时一起接入。 |
-| 设计占位：公共知识检索 | 关键词搜索仍是 `LIKE '%kw%'` 线性扫描，FTS5 / 标题前缀降级未实现；单域 1000 条规模下实测亚毫秒。 | 单域到数万条量级时再改。 |
+## 3. 仍未完成 / 未达标（下一轮）
 
-以上三项不在审计遗留清单内、不阻塞重启/使用。
+### P0-03 可信 Boundary（剩余）
+- `handle()` / `entities()` / `characters()` 仍返回可变底层对象（任意插件可直读直写全库）。
+- `boundaryFor(sessionId)` 可被任意 Host 调用者取得；`createAccessContext` 信任调用方自填角色。
+- `events()` / `archives()` / `snapshot()` 仍全角色返回；`recordArchive`/`setCharacter` 无 owner 校验。
+- **系统级限制**：Cordis 同进程 Host 插件共享 ctx，插件内无法认证调用者；真正的系统级隔离需 Host
+  签发不可伪造的请求主体/能力。当前 P0-03 不能宣称完全达标。
+
+### P1-02 原始证据追溯
+- `memory_facts` 无 `source_turn_id` / 证据表：事实只能回到 session，不能定位具体轮次；LLM 事实合并/补充
+  来源、模型/算法版本未落库。
+- `memory_summaries` 只有文本和 updated_at，无来源 turn 区间/版本；`cognitive_profile_events` 只有 reason；
+  `mood_history` 只有规则码；`persona_changes` 自动/基线变化 refs 缺失或无历史。
+- `entity_facts` 的 LLM 结构化字段 `turn_id/session_id` 常为空。
+- `memory_episodes.turn_ids` 无外键且 API 不校验 turnIds 存在性（可悬空/伪造引用）。
+
+### P1-03 长期记忆无损（剩余）
+- 连发用户消息超 `maxTextChars`（20000）时 `collect.js` 头截断，未入库原话丢失。
+- `appendSummary` 超长时头截断 + 覆盖式 UPSERT，无历史/版本；`memory_summaries` 可回退。
+- `mood_history` 超限按行删除；`persona_baseline` / `persona_traits` 覆盖无快照；
+  `continuity_extension_data` 更新/迁移就地覆盖 `data_json`（timeline 只记版本摘要）。
+- `reset()` 默认先备份，但 `VACUUM INTO` 失败仍继续全删（无强制中止）；`removeFact` 无持久审计。
+- S9 旧库合并会删除重复行与较旧评估（非无损历史）；共享重交付原地改写 content/provenance 且保留旧评估。
+- 采集 `pending` 原文未入库前的内存 Pending 不持久（仅内存 Map）；进程崩溃窗口仍存在。
+
+### 部署 / 设计占位
+- 必须配置审批密钥（`approvalKey` / `DSH_BRAIN_APPROVAL_KEY` / `DSH_BRAIN_APPROVAL_KEY_FILE`），
+  否则跨角色授权与公共知识写入 fail-closed。
+- access 打分的 goal/mood 分量仍恒为 0；公共知识关键词检索仍 `LIKE` 线性扫描（FTS5 未实现）。
 
 ## 4. 验证与证据
 
-- 全量：`docs/evidence/full-suite-v388.txt`（38 个入口，`TOTAL=38 FAIL=0`）
-- `test/followup-v382.test.mjs` 增补 S5（换正文拒绝）、S9（重复授权去重、撤销回落、旧库合并迁移）、
-  S10（未知域附加状态拒绝）回归
-- 独立复核：`docs/reports/phase3-verify-v3.json`（PASS=53 / FAIL=0）
-- 审查报告：`docs/reports/` 下全部报告
-- 最近 tag：`v3.8.8`
+- 全量：`docs/evidence/full-suite-v390.txt`（40 个入口全过）
+- 任务书回归：`test/v390-ownership.test.mjs`（9 项：Pending 归属、未认领、重启恢复、wm 焦点隔离、P0-03 裸 ID 拒绝）、
+  `test/v390-consolidate.test.mjs`（3 项：混合角色拆批、处理中切换绑定仍归原角色、失败整批回滚重试）
+- 独立审计：`docs/reports/taskbook-v390-audit.md`
 
 ## 5. 结论
 
-Phase 1–4 的主链路、角色隔离、授权审批、事项连续性、医疗解耦已通过当前回归与独立复核。
-v3.8.6 报告中的 S5、S9、S10、P2-12 已全部关闭；剩余只有部署必须配置的审批密钥，
-以及两项不影响放行的后续设计占位。
+P0-01 / P0-02 / P1-01 已完成第一阶段（主链路与关键回归通过）；P1-03 关闭了最危险的原文轮次/事实删除与覆盖，
+但待处理消息截断、摘要/人格/领域扩展覆盖历史等仍待下一轮；**P0-03 与 P1-02 未达标**，
+不能宣称 Phase 1–4 全部完成。下一步按任务书继续：先补 P0-03 低层直通与观测面过滤（或明确 Host TCB 边界），
+再补 P1-02 证据链、P1-03 历史快照/防截断。

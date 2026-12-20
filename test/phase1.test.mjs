@@ -532,7 +532,7 @@ try {
     const second = replayMemory.rememberTurn({ user: '重放内容', assistant: '好', sessionId: 'sess-R', seq: 7 })
     assert.equal(first.inserted, 1)
     assert.equal(second.inserted, 0)
-    assert.equal(replayMemory.turns().filter((turn) => turn.sessionId === 'sess-R').length, 1)
+    assert.equal(replayMemory.turns({ sessionId: 'sess-R' }).filter((turn) => turn.sessionId === 'sess-R').length, 1)
     replayCtx.disposeAll()
   })
 
@@ -606,12 +606,12 @@ try {
     acceptMemory.markFactsInjected([factA.id, factB.id], { sessionId: 'sess-p', characterId: 'c-P' })
     acceptMemory.markFactsInjected([factB.id], { sessionId: 'sess-q', characterId: 'c-Q' })
     acceptMemory.observeFactFeedback('对', { sessionId: 'sess-p', characterId: 'c-P' })
-    assert.equal(acceptMemory.confidenceOf(factA.id).nPlus, 1)
-    assert.equal(acceptMemory.confidenceOf(factB.id).nPlus, 0, 'A 的确认改到了 B 的事实')
+    assert.equal(acceptMemory.confidenceOf(factA.id, { sessionId: 'sess-p' }).nPlus, 1)
+    assert.equal(acceptMemory.confidenceOf(factB.id, { sessionId: 'sess-q' }).nPlus, 0, 'A 的确认改到了 B 的事实')
     // 即使把 B 的事实 id 塞进 A 的待反馈列表，确认时也必须按 character_id 拒绝。
     acceptMemory.markFactsInjected([factB.id], { sessionId: 'sess-p', characterId: 'c-P' })
     acceptMemory.observeFactFeedback('对', { sessionId: 'sess-p', characterId: 'c-P' })
-    assert.equal(acceptMemory.confidenceOf(factB.id).nPlus, 0, '跨角色确认没有被拒绝')
+    assert.equal(acceptMemory.confidenceOf(factB.id, { sessionId: 'sess-q' }).nPlus, 0, '跨角色确认没有被拒绝')
   })
 
   check('P1/P2-4：同一会话切角色不继承临时用户文本', () => {

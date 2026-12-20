@@ -566,7 +566,7 @@ export function createArchiver({ ctx, config, log }) {
         turnIds: records.map((record) => record.id),
         status: 'done',
       })
-      memory.markArchived(records.map((record) => record.id), archive.archiveId)
+      memory.markArchived(records.map((record) => record.id), archive.archiveId, { sessionId })
       const after = pressurePercent(ctx, session)
       stats.archived += 1
       stats.lastAt = startedAt

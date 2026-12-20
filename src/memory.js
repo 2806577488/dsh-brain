@@ -108,6 +108,17 @@ function internalScope(characterId) {
   return options
 }
 
+/**
+ * v3.9.0（任务书 P0-02）：供 internal 模块（consolidator 等）把**已由数据行固定的角色**
+ * 传给下游写路径。返回的对象在模块私有 WeakMap 中登记，外部 Payload 不能伪造。
+ * `extra` 合并进 options（如 {sessionId, at, maxChars}），但身份只认 WeakMap 里的角色。
+ */
+export function internalOwnerScope(characterId, extra = {}) {
+  const options = { ...(extra !== null && typeof extra === 'object' ? extra : {}) }
+  INTERNAL_SCOPES.set(options, String(characterId))
+  return options
+}
+
 /** v3.3.9（复核 L3）：无 id/seq 的轮次用内容指纹做幂等键。 */
 function fingerprintOf(value) {
   const text = String(value ?? '')
@@ -1036,6 +1047,11 @@ export function createMemoryService({ ctx, config, log, dir }) {
    * 单角色部署才允许回退默认角色，多角色无法确定时返回 null（拒绝）。
    */
   function entityCharacterOf(options = {}) {
+    // v3.9.0（P0-02）：internal 模块用 WeakMap 登记的固定角色（不信任裸 characterId）。
+    if (options !== null && typeof options === 'object' && INTERNAL_SCOPES.has(options)) {
+      const scoped = INTERNAL_SCOPES.get(options)
+      return typeof scoped === 'string' && scoped.length > 0 ? scoped : null
+    }
     if (options.boundary !== undefined && options.boundary !== null) {
       // v3.3.1（H1）：只接受由 createAccessContext() 生成、不可伪造的上下文。
       // 手工构造 { mode:'bound', characterId:'...' } 不能成为身份来源。
@@ -2040,7 +2056,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
   function rememberTurn(turn) {
     if (handle === undefined || !loaded) {
       log('memory-write-unavailable', { sessionId: turn?.sessionId ?? null })
-      return { entry: undefined, evicted: 0, turns: 0, inserted: 0, unavailable: true }
+      return { ok: false, entry: undefined, evicted: 0, turns: 0, inserted: 0, unavailable: true }
     }
     const sessionId = typeof turn.sessionId === 'string' && turn.sessionId.length > 0 ? turn.sessionId : null
     const seq = Number.isFinite(turn.seq) ? turn.seq : null
@@ -2062,20 +2078,32 @@ export function createMemoryService({ ctx, config, log, dir }) {
       turn: Number.isFinite(turn.turn) ? Math.round(turn.turn) : null,
       origin: turn.origin === 'system' ? 'system' : turn.origin === 'assistant' ? 'assistant' : 'user',
     }
-    // v2.3.5（P0.5）：写入时从会话绑定取角色。
-    // v2.5.0（Phase 1）：走统一边界；无法确认归属的写入进隔离区，绝不回退到别的角色。
-    const boundary = boundaryFor(entry.sessionId)
-    const writeScope = boundaryResult(boundary)
-    if (!writeScope.allowed) {
-      quarantineRow('memory_turns', entry.id, entry, boundary.reason)
+    // v3.9.0（任务书 P0-01）：采集器已把首次接收时固定的角色放进 turn.characterId。
+    // 有固定归属时不得被写入那一刻的会话绑定改判；没有固定归属才走当前 Boundary。
+    // 无法确认归属的写入进隔离区，绝不回退到别的角色。
+    const fixedOwner =
+      typeof turn.characterId === 'string' && turn.characterId.trim().length > 0 ? turn.characterId.trim() : null
+    let characterId = null
+    let denialReason = null
+    if (fixedOwner !== null) {
+      if (characterExists(fixedOwner)) characterId = fixedOwner
+      else denialReason = 'unknown-character'
+    } else {
+      const boundary = boundaryFor(entry.sessionId)
+      const writeScope = boundaryResult(boundary)
+      if (writeScope.allowed) characterId = writeScope.characterId
+      else denialReason = boundary.reason
+    }
+    if (characterId === null) {
+      quarantineRow('memory_turns', entry.id, entry, denialReason ?? 'denied')
       log('memory-write-denied', {
         table: 'memory_turns',
         sessionId: entry.sessionId,
-        ...describeBoundary(boundary),
+        reason: denialReason,
+        characterId: fixedOwner,
       })
-      return { entry: undefined, evicted: 0, turns: counts().turns, inserted: 0, quarantined: true }
+      return { ok: false, entry: undefined, evicted: 0, turns: counts().turns, inserted: 0, quarantined: true }
     }
-    const characterId = writeScope.characterId
     let inserted = 0
     let evicted = 0
     handle.transaction(() => {
@@ -2151,30 +2179,34 @@ export function createMemoryService({ ctx, config, log, dir }) {
           .run(Math.min(0.95, 0.3 + totalTurns * 0.01), entry.at, relation.id)
       }
 
-      // 原文轮次裁剪（v2.3.1：**按会话**，只裁「未归档且未消化」的原文）。
-      // 已归档 / 已后台消化的行永不因上限被删（宁可留，也不丢原文；episode/archive 的
-      // turn_ids 指针因此不会悬空）。sessionId 为空时跳过裁剪。
-      if (entry.sessionId !== null) {
-        const pending = Number(
-          handle
-            .prepare(
-              'SELECT COUNT(*) AS c FROM memory_turns WHERE session_id = ? AND consolidated = 0 AND archived = 0',
-            )
-            .get(entry.sessionId)?.c,
-        ) || 0
-        const overflow = pending - config.maxTurns
-        if (overflow > 0) {
-          const result = handle
-            .prepare(
-              `DELETE FROM memory_turns WHERE id IN (
-                 SELECT id FROM memory_turns WHERE session_id = ? AND consolidated = 0 AND archived = 0
-                 ORDER BY rowid ASC LIMIT ?)`,
-            )
-            .run(entry.sessionId, overflow)
-          evicted = Number(result.changes) || 0
+      // v3.9.0（任务书 P1-03 / 长期记忆绝对无损）：**不再因 maxTurns 删除任何原文轮次**。
+      // 旧实现按会话 DELETE「未归档且未消化」的最早轮次（且不带 character_id 条件）；
+      // 容量只能约束当前上下文/索引，不能删除长期记忆。原文保留，consolidated 才是
+      // 是否已整理的唯一标记；maxTurns 不再产生删除。
+      evicted = 0
+    })
+    // v3.9.0（P0-01）：同一 (session, seq) 已有别的角色的轮次 → 不能把重放当成功吞掉。
+    if (inserted === 0 && entry.seq !== null && entry.sessionId !== null) {
+      const existingOwner = handle
+        .prepare('SELECT character_id FROM memory_turns WHERE session_id = ? AND seq = ?')
+        .get(entry.sessionId, entry.seq)
+      if (existingOwner !== undefined && existingOwner.character_id !== characterId) {
+        log('memory-turn-owner-conflict', {
+          sessionId: entry.sessionId,
+          seq: entry.seq,
+          owner: characterId,
+          existingOwner: existingOwner.character_id,
+        })
+        return {
+          ok: false,
+          entry: undefined,
+          evicted,
+          turns: counts().turns,
+          inserted: 0,
+          conflict: true,
         }
       }
-    })
+    }
     if (inserted > 0) {
       writeMarkdown()
       log('memory-turn', {
@@ -2185,7 +2217,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
         characterId,
       })
     }
-    return { entry: inserted > 0 ? entry : undefined, evicted, turns: counts().turns, inserted }
+    return { ok: true, entry: inserted > 0 ? entry : undefined, evicted, turns: counts().turns, inserted }
   }
 
   /**
@@ -2408,11 +2440,11 @@ export function createMemoryService({ ctx, config, log, dir }) {
       if (match !== undefined) {
         const nextWeight = Math.min(1, (Number(match.weight) || 0.5) + 0.04)
         const nextHits = (Number(match.hits) || 1) + 1
-        const nextText = text.length > match.text.length && factSimilarity(match.text, text) >= 0.8 ? text : match.text
+        // v3.9.0（P1-03）：合并只更新频次/权重/最近时间，不覆盖已有事实正文（原文快照不可变）。
         handle
-          .prepare('UPDATE memory_facts SET text = ?, norm = ?, weight = ?, hits = ?, last_seen_at = ? WHERE id = ?')
-          .run(nextText, normalizeFactText(nextText), nextWeight, nextHits, now, match.id)
-        Object.assign(match, { text: nextText, weight: nextWeight, hits: nextHits })
+          .prepare('UPDATE memory_facts SET weight = ?, hits = ?, last_seen_at = ? WHERE id = ?')
+          .run(nextWeight, nextHits, now, match.id)
+        Object.assign(match, { weight: nextWeight, hits: nextHits })
         merged += 1
         continue
       }
@@ -2461,26 +2493,14 @@ export function createMemoryService({ ctx, config, log, dir }) {
       rows.push(fact)
       added += 1
     }
-    // 每角色上限：按保留分数淘汰（绝不跨角色；P1-1）。
+    // v3.9.0（任务书 P1-03）：不再因 maxFactsPerSide 删除事实。上限只影响注入/召回配额，
+    // 不是长期记忆的删除依据（旧实现按保留分数 DELETE 最早事实）。
+    let overCap = 0
     for (const characterId of touched) {
       const rows = rowsFor(characterId)
-      while (rows.length > config.maxFactsPerSide) {
-        let worst = 0
-        let worstScore = Number.POSITIVE_INFINITY
-        rows.forEach((row, index) => {
-          const score = factKeepScore(row, Date.now())
-          if (score < worstScore) {
-            worstScore = score
-            worst = index
-          }
-        })
-        const [removed] = rows.splice(worst, 1)
-        handle
-          .prepare('DELETE FROM memory_facts WHERE id = ? AND character_id = ?')
-          .run(removed.id, characterId)
-        evicted += 1
-      }
+      if (rows.length > config.maxFactsPerSide) overCap += rows.length - config.maxFactsPerSide
     }
+    if (overCap > 0) log('fact-cap-retained', { side, overCap, cap: config.maxFactsPerSide })
     return { added, merged, evicted }
   }
 
@@ -2530,9 +2550,14 @@ export function createMemoryService({ ctx, config, log, dir }) {
    * @param {string} id 事实 id。
    * @returns {{id: string, conf: number, sourceKind: string, nPlus: number, nMinus: number, weight: number}|null}
    */
-  function confidenceOf(id) {
+  function confidenceOf(id, options = {}) {
     if (typeof id !== 'string' || id.length === 0) return null
-    const row = handle.prepare('SELECT * FROM memory_facts WHERE id = ?').get(id)
+    const characterId = scopeFromOptions(options)
+    if (characterId === null) return null
+    const row =
+      characterId === undefined
+        ? handle.prepare('SELECT * FROM memory_facts WHERE id = ?').get(id)
+        : handle.prepare('SELECT * FROM memory_facts WHERE id = ? AND character_id = ?').get(id, characterId)
     if (row === undefined) return null
     const fact = rowToFact(row)
     return {
@@ -2558,11 +2583,12 @@ export function createMemoryService({ ctx, config, log, dir }) {
    */
   function confirmFact(id, options = {}) {
     if (typeof id !== 'string' || id.length === 0) return null
-    // v2.5.1（P1-3）：带角色确认时再次校验事实归属，防止跨角色误确认。
-    const expectedCharacter =
-      typeof options?.characterId === 'string' && options.characterId.length > 0 ? options.characterId : ''
+    // v3.9.0（P0-03）：身份只从 boundary / sessionId（或模块内部固定作用域）来；
+    // 旧实现信任调用方裸传的 options.characterId，任意 Host 可跨角色确认事实。
+    const expectedCharacter = scopeFromOptions(options)
+    if (expectedCharacter === null) return null
     const row =
-      expectedCharacter.length > 0
+      typeof expectedCharacter === 'string' && expectedCharacter.length > 0
         ? handle.prepare('SELECT id, weight FROM memory_facts WHERE id = ? AND character_id = ?').get(id, expectedCharacter)
         : handle.prepare('SELECT id, weight FROM memory_facts WHERE id = ?').get(id)
     if (row === undefined) return null
@@ -2578,9 +2604,9 @@ export function createMemoryService({ ctx, config, log, dir }) {
         .prepare('UPDATE memory_facts SET n_plus = n_plus + 1, last_seen_at = ? WHERE id = ?')
         .run(new Date().toISOString(), id)
     } else {
-      return confidenceOf(id)
+      return confidenceOf(id, typeof expectedCharacter === 'string' ? internalScope(expectedCharacter) : {})
     }
-    const info = confidenceOf(id)
+    const info = confidenceOf(id, typeof expectedCharacter === 'string' ? internalScope(expectedCharacter) : {})
     // v2.3.6（P0.6）：用户确认/否定也是能力档案的既有证据信号（只接已有信号）。
     try {
       noteCompetenceSignal(delta < 0 ? 'reject' : 'confirm')
@@ -2643,11 +2669,13 @@ export function createMemoryService({ ctx, config, log, dir }) {
     const signal = detectFactFeedback(userText)
     if (signal === null || ids.length === 0) return { signal, applied: 0, ids: [] }
     const delta = signal === 'confirm' ? 1 : -1
-    const characterId = typeof options.characterId === 'string' ? options.characterId : ''
+    const characterId = scopeFromOptions(options)
+    if (characterId === null) return { signal, applied: 0, ids: [] }
+    const confirmOptions = typeof characterId === 'string' ? internalOwnerScope(characterId, { delta }) : { delta }
     let applied = 0
     for (const id of ids) {
       try {
-        if (confirmFact(id, { delta, characterId }) !== null) applied += 1
+        if (confirmFact(id, confirmOptions) !== null) applied += 1
       } catch (error) {
         log('fact-feedback-failed', { id, message: error?.message ?? String(error) })
       }
@@ -2656,9 +2684,14 @@ export function createMemoryService({ ctx, config, log, dir }) {
   }
 
   /** 删除一条事实（两侧都找）。 */
-  function removeFact(id) {
+  function removeFact(id, options = {}) {
+    const characterId = scopeFromOptions(options)
+    if (characterId === null) return false
     for (const side of FACT_SIDES) {
-      const result = handle.prepare('DELETE FROM memory_facts WHERE id = ? AND side = ?').run(id, side)
+      const result =
+        characterId === undefined
+          ? handle.prepare('DELETE FROM memory_facts WHERE id = ? AND side = ?').run(id, side)
+          : handle.prepare('DELETE FROM memory_facts WHERE id = ? AND side = ? AND character_id = ?').run(id, side, characterId)
       if ((Number(result.changes) || 0) > 0) {
         writeMarkdown(true)
         log('fact-remove', { side, id })
@@ -2698,9 +2731,25 @@ export function createMemoryService({ ctx, config, log, dir }) {
       .reverse()
   }
 
-  /** 全部轮次（旧接口，按插入顺序）。 */
-  function turns() {
-    return handle.prepare('SELECT * FROM memory_turns ORDER BY rowid ASC').all().map(rowToTurn)
+  /** 轮次列表（按插入顺序；v3.9.0 只返回当前作用域角色的轮次，internal all 除外）。 */
+  function turns(options = {}) {
+    if (handle === undefined) return []
+    const characterId = scopeFromOptions(options)
+    if (characterId === null) return []
+    const where = []
+    const params = []
+    if (characterId !== undefined) {
+      where.push('character_id = ?')
+      params.push(characterId)
+    }
+    if (typeof options.sessionId === 'string' && options.sessionId.length > 0) {
+      where.push('session_id = ?')
+      params.push(options.sessionId)
+    }
+    return handle
+      .prepare(`SELECT * FROM memory_turns ${where.length > 0 ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY rowid ASC`)
+      .all(...params)
+      .map(rowToTurn)
   }
 
   /**
@@ -2709,9 +2758,14 @@ export function createMemoryService({ ctx, config, log, dir }) {
    * @param {string} id 轮次 id。
    * @returns {object|undefined}
    */
-  function fetchTurn(id) {
+  function fetchTurn(id, options = {}) {
     if (typeof id !== 'string' || id.length === 0) return undefined
-    const row = handle.prepare('SELECT * FROM memory_turns WHERE id = ?').get(id)
+    const characterId = scopeFromOptions(options)
+    if (characterId === null) return undefined
+    const row =
+      characterId === undefined
+        ? handle.prepare('SELECT * FROM memory_turns WHERE id = ?').get(id)
+        : handle.prepare('SELECT * FROM memory_turns WHERE id = ? AND character_id = ?').get(id, characterId)
     return row === undefined ? undefined : rowToTurn(row)
   }
 
@@ -2722,16 +2776,29 @@ export function createMemoryService({ ctx, config, log, dir }) {
    * @param {number} toSeq 结束 seq。
    * @returns {object[]}
    */
-  function fetchRange(sessionId, fromSeq, toSeq) {
+  function fetchRange(sessionId, fromSeq, toSeq, options = {}) {
     if (typeof sessionId !== 'string' || sessionId.length === 0) return []
     const from = Number(fromSeq)
     const to = Number(toSeq)
     if (!Number.isFinite(from) || !Number.isFinite(to)) return []
     const low = Math.min(from, to)
     const high = Math.max(from, to)
+    // 身份来源：调用方给了 boundary / 自己的 sessionId（或内部固定作用域）就用它；
+    // 否则用位置参数 sessionId。不能把查询用的 sessionId 覆盖掉身份用的 sessionId。
+    const scopeOptions =
+      options !== null &&
+      typeof options === 'object' &&
+      (INTERNAL_SCOPES.has(options) || options.boundary !== undefined || typeof options.sessionId === 'string')
+        ? options
+        : { sessionId }
+    const characterId = scopeFromOptions(scopeOptions)
+    if (characterId === null) return []
     return handle
-      .prepare('SELECT * FROM memory_turns WHERE session_id = ? AND seq IS NOT NULL AND seq BETWEEN ? AND ? ORDER BY seq ASC, rowid ASC')
-      .all(sessionId, low, high)
+      .prepare(
+        `SELECT * FROM memory_turns WHERE session_id = ? AND seq IS NOT NULL AND seq BETWEEN ? AND ?
+           ${characterId === undefined ? '' : 'AND character_id = ?'} ORDER BY seq ASC, rowid ASC`,
+      )
+      .all(...(characterId === undefined ? [sessionId, low, high] : [sessionId, low, high, characterId]))
       .map(rowToTurn)
   }
 
@@ -2788,15 +2855,28 @@ export function createMemoryService({ ctx, config, log, dir }) {
   }
 
   /** 按会话 + seq 找一轮（归档器幂等校验用）。 */
-  function findTurnBySeq(sessionId, seq) {
+  function findTurnBySeq(sessionId, seq, options = {}) {
     if (typeof sessionId !== 'string' || !Number.isFinite(Number(seq))) return undefined
-    const row = handle.prepare('SELECT * FROM memory_turns WHERE session_id = ? AND seq = ?').get(sessionId, Number(seq))
+    const scopeOptions =
+      options !== null &&
+      typeof options === 'object' &&
+      (INTERNAL_SCOPES.has(options) || options.boundary !== undefined || typeof options.sessionId === 'string')
+        ? options
+        : { sessionId }
+    const characterId = scopeFromOptions(scopeOptions)
+    if (characterId === null) return undefined
+    const row =
+      characterId === undefined
+        ? handle.prepare('SELECT * FROM memory_turns WHERE session_id = ? AND seq = ?').get(sessionId, Number(seq))
+        : handle
+            .prepare('SELECT * FROM memory_turns WHERE session_id = ? AND seq = ? AND character_id = ?')
+            .get(sessionId, Number(seq), characterId)
     return row === undefined ? undefined : rowToTurn(row)
   }
 
   /** 最近 N 轮原文（人工核查 / 调试用；不截断）。 */
-  function recentOriginal(limit = 10) {
-    return recentTurns(limit, internalScopeAll())
+  function recentOriginal(limit = 10, options = {}) {
+    return recentTurns(limit, options)
   }
 
   /**
@@ -2843,13 +2923,22 @@ export function createMemoryService({ ctx, config, log, dir }) {
   }
 
   /** 把一批轮次标记为「已归档到记忆库（当前会话里已换成标记）」。 */
-  function markArchived(ids, archiveId) {
+  function markArchived(ids, archiveId, options = {}) {
     const unique = [...new Set((Array.isArray(ids) ? ids : []).filter((id) => typeof id === 'string' && id.length > 0))]
     if (unique.length === 0) return 0
+    const characterId = scopeFromOptions(options)
+    if (characterId === null) return 0
     const placeholders = unique.map(() => '?').join(',')
     const result = handle
-      .prepare(`UPDATE memory_turns SET archived = 1, archive_id = ? WHERE id IN (${placeholders})`)
-      .run(typeof archiveId === 'string' ? archiveId : null, ...unique)
+      .prepare(
+        `UPDATE memory_turns SET archived = 1, archive_id = ? WHERE id IN (${placeholders})
+           ${characterId === undefined ? '' : 'AND character_id = ?'}`,
+      )
+      .run(
+        typeof archiveId === 'string' ? archiveId : null,
+        ...unique,
+        ...(characterId === undefined ? [] : [characterId]),
+      )
     return Number(result.changes) || 0
   }
 
@@ -3020,23 +3109,65 @@ export function createMemoryService({ ctx, config, log, dir }) {
   /**
    * 某个会话里还没被后台消化过的轮次（按写入顺序取最早的 N 轮）。
    * 消化只读这些原文，然后把它们标记为 consolidated；原文永不删除。
+   *
+   * v3.9.0（P0-02）：必须给出角色（可信 boundary/session 或 internal 固定作用域），
+   * 只返回该角色自己的轮次——绝不把一个会话的 A/B 混合数据交给同一批处理。
    */
-  function unconsolidatedTurns(sessionId, limit = 12) {
+  function unconsolidatedTurns(sessionId, limit = 12, options = {}) {
     if (typeof sessionId !== 'string' || sessionId.length === 0 || limit <= 0) return []
+    const scopeOptions =
+      options !== null &&
+      typeof options === 'object' &&
+      (INTERNAL_SCOPES.has(options) || options.boundary !== undefined || typeof options.sessionId === 'string')
+        ? options
+        : { sessionId }
+    const characterId =
+      options !== null && typeof options === 'object' && INTERNAL_SCOPES.has(options)
+        ? INTERNAL_SCOPES.get(options)
+        : scopeFromOptions(scopeOptions)
+    if (characterId === null || characterId === undefined) return []
+    if (typeof characterId !== 'string' || characterId.length === 0) return []
     return handle
-      .prepare('SELECT * FROM memory_turns WHERE session_id = ? AND consolidated = 0 ORDER BY rowid ASC LIMIT ?')
-      .all(sessionId, limit)
+      .prepare(
+        'SELECT * FROM memory_turns WHERE session_id = ? AND character_id = ? AND consolidated = 0 ORDER BY rowid ASC LIMIT ?',
+      )
+      .all(sessionId, characterId, limit)
       .map(rowToTurn)
+  }
+
+  /**
+   * v3.9.0（P0-02）：某会话还有哪些角色存在未巩固轮次（只返回角色 id 列表）。
+   * 只供后台 consolidator 拆分角色批次；不返回任何原文。
+   */
+  function unconsolidatedOwners(sessionId) {
+    if (typeof sessionId !== 'string' || sessionId.length === 0) return []
+    try {
+      return handle
+        .prepare(
+          'SELECT character_id, COUNT(*) AS count FROM memory_turns WHERE session_id = ? AND consolidated = 0 GROUP BY character_id ORDER BY MIN(rowid) ASC',
+        )
+        .all(sessionId)
+        .map((row) => ({
+          characterId: typeof row.character_id === 'string' && row.character_id.length > 0 ? row.character_id : DEFAULT_CHARACTER_ID,
+          count: Number(row.count) || 0,
+        }))
+        .filter((row) => row.characterId.length > 0)
+    } catch {
+      return []
+    }
   }
 
   /** 把一批轮次标记为「已后台消化」。返回实际更新行数。 */
   function markConsolidated(ids, options = {}) {
     const unique = [...new Set((Array.isArray(ids) ? ids : []).filter((id) => typeof id === 'string' && id.length > 0))]
     if (unique.length === 0) return 0
+    // v3.9.0（P0-02）：只标记属于固定角色的轮次（不能只凭 id 标记、更不能标到别的角色）。
+    const characterId = scopeFromOptions(options)
+    if (typeof characterId !== 'string' || characterId.length === 0) return 0
     const placeholders = unique.map(() => '?').join(',')
     const result = handle
-      .prepare(`UPDATE memory_turns SET consolidated = 1 WHERE id IN (${placeholders})`)
-      .run(...unique)
+      .prepare(`UPDATE memory_turns SET consolidated = 1 WHERE id IN (${placeholders}) AND character_id = ?`)
+      .run(...unique, characterId)
     const changed = Number(result.changes) || 0
     const at = typeof options.at === 'string' ? options.at : new Date().toISOString()
     setMeta(handle, 'memory.last_consolidate_at', at)
@@ -3383,6 +3514,12 @@ export function createMemoryService({ ctx, config, log, dir }) {
       options = oldOptions
     }
     const list = Array.isArray(turns) ? turns : []
+    // v3.9.0（P0-02）：consolidator 传入的 WeakMap 固定作用域——本批全部写入归这个角色，
+    // 不再在 await 之后用当前 session 绑定重猜（角色切换不影响正在处理的批次）。
+    const fixedCharacterId =
+      options !== null && typeof options === 'object' && INTERNAL_SCOPES.has(options)
+        ? INTERNAL_SCOPES.get(options)
+        : undefined
     let userResult = { added: 0, merged: 0, evicted: 0 }
     let selfResult = { added: 0, merged: 0, evicted: 0 }
     handle.transaction(() => {
@@ -3408,12 +3545,24 @@ export function createMemoryService({ ctx, config, log, dir }) {
         const sessionId = typeof turn?.sessionId === 'string' && turn.sessionId.length > 0 ? turn.sessionId : ''
         if (sessionId.length > 0) sessions.add(sessionId)
         // v2.5.0（Phase 1）：写路径同样走边界；多角色部署下未绑定会话的事实进隔离区。
-        const characterId =
-          sessionId.length > 0
-            ? characterForSession(sessionId)
-            : identityPolicyNow() === 'self-fallback'
-              ? DEFAULT_CHARACTER_ID
-              : null
+        const rowOwner =
+          typeof turn?.characterId === 'string' && turn.characterId.length > 0 ? turn.characterId : null
+        let characterId = null
+        if (typeof fixedCharacterId === 'string' && fixedCharacterId.length > 0) {
+          // 数据行/批次已固定的角色优先；行内角色与批角色不一致 → 隔离，绝不串写。
+          if (rowOwner !== null && rowOwner !== fixedCharacterId) {
+            quarantineRow('memory_facts', null, { sessionId, rowOwner, fixedCharacterId, user: turn?.user }, 'owner-mismatch')
+            continue
+          }
+          characterId = fixedCharacterId
+        } else {
+          characterId =
+            sessionId.length > 0
+              ? characterForSession(sessionId)
+              : identityPolicyNow() === 'self-fallback'
+                ? DEFAULT_CHARACTER_ID
+                : null
+        }
         if (characterId === null) {
           quarantineRow(
             'memory_facts',
@@ -3446,11 +3595,13 @@ export function createMemoryService({ ctx, config, log, dir }) {
         }
       }
       const llmCharacter =
-        characters.size === 1
-          ? [...characters][0]
-          : sessions.size === 0 && identityPolicyNow() === 'self-fallback'
-            ? DEFAULT_CHARACTER_ID
-            : null
+        typeof fixedCharacterId === 'string' && fixedCharacterId.length > 0
+          ? fixedCharacterId
+          : characters.size === 1
+            ? [...characters][0]
+            : sessions.size === 0 && identityPolicyNow() === 'self-fallback'
+              ? DEFAULT_CHARACTER_ID
+              : null
       const llmSession = sessions.size === 1 ? [...sessions][0] : ''
       const llmScope = (fact, side) =>
         side !== 'self' && !GLOBAL_FACT_KINDS.includes(fact.kind) && llmSession.length > 0
@@ -3500,7 +3651,11 @@ export function createMemoryService({ ctx, config, log, dir }) {
     log('fact-extract', {
       mode: config.factExtractMode,
       sessions: [...new Set(list.map((turn) => turn?.sessionId).filter(Boolean))].length,
-      characters: [...new Set(list.map((turn) => characterOf(turn?.sessionId)))].length,
+      characters: [
+        ...new Set(
+          list.map((turn) => turn?.characterId ?? fixedCharacterId ?? characterOf(turn?.sessionId)),
+        ),
+      ].length,
       user: { added: userResult.added, merged: userResult.merged, total: facts('user', internalScopeAll()).length },
       self: { added: selfResult.added, merged: selfResult.merged, total: facts('self', internalScopeAll()).length },
     })
@@ -3518,35 +3673,41 @@ export function createMemoryService({ ctx, config, log, dir }) {
       if (recent.length === 0) return
       // v2.3.1：水位在 await 之前取——LLM 调用期间新到的轮次留到下一轮处理。
       const watermark = maxTurnRowid()
-      let llmFacts
-      if (config.factExtractMode === 'llm' && ctx !== undefined) {
-        try {
-          const route = resolveRoute(ctx, {})
-          const output = await completeText(ctx, {
-            route,
-            system: FACT_SYSTEM_PROMPT,
-            messages: [
-              {
-                role: 'user',
-                content: [
-                  {
-                    type: 'text',
-                    text: recent.map((turn) => `用户：${turn.user}\n助手：${turn.assistant}`).join('\n\n'),
-                  },
-                ],
-              },
-            ],
-            temperature: 0.2,
-            maxTokens: 400,
-            signal: AbortSignal.timeout(30000),
-          })
-          llmFacts = parseDualFactList(output)
-        } catch (error) {
-          log('fact-llm-failed', { message: error?.message ?? String(error) })
+      // v3.9.0（P0-02）：按轮次行内的 character_id 分组，逐角色抽取；LLM 只看到本角色
+      // 的轮次，写入用固定角色作用域——不再全角色读、写死 self。
+      const owners = [...new Set(recent.map((turn) => turn.characterId).filter((id) => typeof id === 'string' && id.length > 0))]
+      for (const owner of owners) {
+        const ownerTurns = recent.filter((turn) => turn.characterId === owner)
+        if (ownerTurns.length === 0) continue
+        let llmFacts
+        if (config.factExtractMode === 'llm' && ctx !== undefined) {
+          try {
+            const route = resolveRoute(ctx, {})
+            const output = await completeText(ctx, {
+              route,
+              system: FACT_SYSTEM_PROMPT,
+              messages: [
+                {
+                  role: 'user',
+                  content: [
+                    {
+                      type: 'text',
+                      text: ownerTurns.map((turn) => `用户：${turn.user}\n助手：${turn.assistant}`).join('\n\n'),
+                    },
+                  ],
+                },
+              ],
+              temperature: 0.2,
+              maxTokens: 400,
+              signal: AbortSignal.timeout(30000),
+            })
+            llmFacts = parseDualFactList(output)
+          } catch (error) {
+            log('fact-llm-failed', { characterId: owner, message: error?.message ?? String(error) })
+          }
         }
+        applyFacts(ownerTurns, llmFacts, internalOwnerScope(owner, { watermark }))
       }
-      // v2.3.2：把带 sessionId 的轮次整批交给 applyFacts，由它按来源会话/长期画像分配作用域。
-      applyFacts(recent, llmFacts, { watermark })
     } finally {
       extracting = false
     }
@@ -3561,42 +3722,49 @@ export function createMemoryService({ ctx, config, log, dir }) {
       const turns = recentTurns(Math.min(config.summaryThreshold, 60), internalScopeAll()).filter(
         (turn) => !isNoiseTurn(turn) && turn.origin !== 'system',
       )
+      if (turns.length === 0) return
       // v2.3.1：水位在 await 之前取（原因同 runFactExtraction）。
       const watermark = maxTurnRowid()
-      const previous = summariesForCharacter(DEFAULT_CHARACTER_ID)
-      const route = resolveRoute(ctx, {})
-      const output = await completeText(ctx, {
-        route,
-        system: SUMMARY_SYSTEM_PROMPT,
-        messages: [
-          {
-            role: 'user',
-            content: [
-              {
-                type: 'text',
-                text: [
-                  `已有 user 侧摘要：${previous.user.text.length > 0 ? previous.user.text : '（还没有）'}`,
-                  `已有 self 侧摘要：${previous.self.text.length > 0 ? previous.self.text : '（还没有）'}`,
-                  '',
-                  '需要并入摘要的最近对话：',
-                  turns.map((turn) => `用户：${turn.user}\n助手：${turn.assistant}`).join('\n\n'),
-                  '',
-                  '请输出合并后的双侧摘要 JSON。',
-                ].join('\n'),
-              },
-            ],
-          },
-        ],
-        temperature: 0.2,
-        maxTokens: 600,
-        signal: AbortSignal.timeout(30000),
-      })
-      const parsed = parseDualSummary(output)
-      if (!parsed) return
-      if (parsed.user.length > 0) setSummaryForCharacter('user', parsed.user, DEFAULT_CHARACTER_ID)
-      if (parsed.self.length > 0) setSummaryForCharacter('self', parsed.self, DEFAULT_CHARACTER_ID)
+      // v3.9.0（P0-02）：每个角色独立摘要，不再把所有角色轮次混在一起写死给 self。
+      const owners = [...new Set(turns.map((turn) => turn.characterId).filter((id) => typeof id === 'string' && id.length > 0))]
+      for (const owner of owners) {
+        const ownerTurns = turns.filter((turn) => turn.characterId === owner)
+        if (ownerTurns.length === 0) continue
+        const previous = summariesForCharacter(owner)
+        const route = resolveRoute(ctx, {})
+        const output = await completeText(ctx, {
+          route,
+          system: SUMMARY_SYSTEM_PROMPT,
+          messages: [
+            {
+              role: 'user',
+              content: [
+                {
+                  type: 'text',
+                  text: [
+                    `已有 user 侧摘要：${previous.user.text.length > 0 ? previous.user.text : '（还没有）'}`,
+                    `已有 self 侧摘要：${previous.self.text.length > 0 ? previous.self.text : '（还没有）'}`,
+                    '',
+                    '需要并入摘要的最近对话：',
+                    ownerTurns.map((turn) => `用户：${turn.user}\n助手：${turn.assistant}`).join('\n\n'),
+                    '',
+                    '请输出合并后的双侧摘要 JSON。',
+                  ].join('\n'),
+                },
+              ],
+            },
+          ],
+          temperature: 0.2,
+          maxTokens: 600,
+          signal: AbortSignal.timeout(30000),
+        })
+        const parsed = parseDualSummary(output)
+        if (!parsed) continue
+        if (parsed.user.length > 0) setSummaryForCharacter('user', parsed.user, owner)
+        if (parsed.self.length > 0) setSummaryForCharacter('self', parsed.self, owner)
+        log('summary-updated', { characterId: owner, user: parsed.user.length, self: parsed.self.length })
+      }
       setMeta(handle, 'memory.last_summary_rowid', watermark)
-      log('summary-updated', { user: parsed.user.length, self: parsed.self.length })
     } catch (error) {
       log('summary-failed', { message: error?.message ?? String(error) })
     } finally {
@@ -3613,27 +3781,31 @@ export function createMemoryService({ ctx, config, log, dir }) {
   }
 
 
-    /** 读取待配对的用户消息（重载后可继续配对）。 */
-  function getPending(sessionId) {
+  /** 读取该角色待配对的用户消息（重载后可继续配对；v3.9.0 按首次接收角色分槽）。 */
+  function getPending(sessionId, characterId = DEFAULT_CHARACTER_ID) {
     const row = handle
-      .prepare("SELECT user_text, seq FROM collector_pending WHERE session_id = ? AND layer = 'memory'")
-      .get(sessionId)
+      .prepare("SELECT user_text, seq FROM collector_pending WHERE session_id = ? AND layer = 'memory' AND character_id = ?")
+      .get(sessionId, String(characterId ?? DEFAULT_CHARACTER_ID))
     return row === undefined ? undefined : { text: row.user_text, seq: Number(row.seq) }
   }
 
   /** 持久化待配对的用户消息。 */
   function setPending(sessionId, pending) {
+    const owner =
+      typeof pending?.characterId === 'string' && pending.characterId.length < 200 ? pending.characterId : DEFAULT_CHARACTER_ID
     handle
       .prepare(
-        "INSERT INTO collector_pending(session_id, layer, user_text, seq, at) VALUES(?, 'memory', ?, ?, ?) " +
-          "ON CONFLICT(session_id, layer) DO UPDATE SET user_text = excluded.user_text, seq = excluded.seq, at = excluded.at",
+        "INSERT INTO collector_pending(session_id, layer, character_id, user_text, seq, at) VALUES(?, 'memory', ?, ?, ?, ?) " +
+          "ON CONFLICT(session_id, layer, character_id) DO UPDATE SET user_text = excluded.user_text, seq = excluded.seq, at = excluded.at",
       )
-      .run(sessionId, pending.text, pending.seq, pending.at ?? new Date().toISOString())
+      .run(sessionId, owner, pending.text, pending.seq, pending.at ?? new Date().toISOString())
   }
 
   /** 清除待配对的用户消息。 */
-  function clearPending(sessionId) {
-    handle.prepare("DELETE FROM collector_pending WHERE session_id = ? AND layer = 'memory'").run(sessionId)
+  function clearPending(sessionId, characterId = DEFAULT_CHARACTER_ID) {
+    handle
+      .prepare("DELETE FROM collector_pending WHERE session_id = ? AND layer = 'memory' AND character_id = ?")
+      .run(sessionId, String(characterId ?? DEFAULT_CHARACTER_ID))
   }
 
   /** 采集器序号持久化写。 */
@@ -3908,6 +4080,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
     markArchived,
     archives,
     unconsolidatedTurns,
+    unconsolidatedOwners,
     markConsolidated,
     rememberEpisode,
     episodes,
@@ -4057,10 +4230,16 @@ export function createMemoryService({ ctx, config, log, dir }) {
         }
         let entities = 0
         let links = 0
+        const fixedOwner = entityCharacterOf(options)
         for (const [sessionId, batch] of groups) {
-          const characterId = entityCharacterOf({ sessionId })
+          const characterId = typeof fixedOwner === 'string' && fixedOwner.length > 0 ? fixedOwner : entityCharacterOf({ sessionId })
           if (characterId === null) continue
-          const result = store.ingestTurns(batch, { characterId })
+          // v3.9.0（P0-02）：批次若带行级角色，必须与固定 owner 一致（不一致的整行不写）。
+          const eligible = batch.filter(
+            (turn) => typeof turn?.characterId !== 'string' || turn.characterId.length === 0 || turn.characterId === characterId,
+          )
+          if (eligible.length === 0) continue
+          const result = store.ingestTurns(eligible, { characterId })
           entities += Number(result?.entities) || 0
           links += Number(result?.links) || 0
         }

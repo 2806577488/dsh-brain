@@ -152,7 +152,7 @@ try {
   memory.markConsolidated([consolidatedTurn.entry.id])
   const archivedId = archivedTurn.entry.id
   const consolidId = consolidatedTurn.entry.id
-  // 再灌 5 轮未归档未消化的：maxTurns=2，它们自己会被裁，但上面两条不许动
+  // 再灌 5 轮未归档未消化的：v3.9.0 起 maxTurns 只约束当前上下文，不再删除原文。
   for (let seq = 3; seq <= 7; seq += 1) {
     memory.rememberTurn({ user: `新轮${seq}`, assistant: '好', sessionId: 's1', seq })
   }
@@ -163,9 +163,10 @@ try {
     assert.ok(kept.includes('归档轮一'), kept.join(','))
     assert.ok(kept.includes('消化轮二'), kept.join(','))
   })
-  check('M1 未归档未消化的轮次仍按上限裁剪', () => {
+  check('M1 maxTurns 不再删除未归档未消化轮次（长期记忆无损）', () => {
     const pending = memory.turns().filter((turn) => turn.user.startsWith('新轮'))
-    assert.ok(pending.length <= 2, `未消化轮次 ${pending.length} 条，超过 maxTurns=2`)
+    assert.equal(pending.length, 5, `未消化轮次应全部保留，实际 ${pending.length} 条`)
+    assert.equal(memory.turns().length, 7, '所有原文轮次都必须保留')
   })
 
   check('M2 reset 忘掉实体档案 / 归档记录 / 角色定义', () => {

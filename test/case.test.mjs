@@ -91,10 +91,12 @@ function createDb() {
      character_id TEXT NOT NULL DEFAULT 'self'
    )`)
   db.exec(`CREATE TABLE wm_state(
-     session_id TEXT PRIMARY KEY,
+     session_id TEXT NOT NULL,
      kind TEXT NOT NULL DEFAULT 'entity',
+     character_id TEXT NOT NULL DEFAULT 'self',
      data TEXT NOT NULL DEFAULT '{}',
-     updated_at TEXT NOT NULL
+     updated_at TEXT NOT NULL,
+     PRIMARY KEY(session_id, kind, character_id)
    )`)
   return db
 }

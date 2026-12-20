@@ -425,27 +425,30 @@ export function createMoodService({ config, log, dir }) {
   }
 
 
-    /** 读取待配对的用户消息（重载后可继续配对）。 */
-  function getPending(sessionId) {
+  /** 读取该角色待配对的用户消息（重载后可继续配对；v3.9.0 按首次接收角色分槽）。 */
+  function getPending(sessionId, characterId = 'self') {
     const row = handle
-      .prepare("SELECT user_text, seq FROM collector_pending WHERE session_id = ? AND layer = 'mood'")
-      .get(sessionId)
+      .prepare("SELECT user_text, seq FROM collector_pending WHERE session_id = ? AND layer = 'mood' AND character_id = ?")
+      .get(sessionId, String(characterId ?? 'self'))
     return row === undefined ? undefined : { text: row.user_text, seq: Number(row.seq) }
   }
 
   /** 持久化待配对的用户消息。 */
   function setPending(sessionId, pending) {
+    const owner = typeof pending?.characterId === 'string' && pending.characterId.length < 200 ? pending.characterId : 'self'
     handle
       .prepare(
-        "INSERT INTO collector_pending(session_id, layer, user_text, seq, at) VALUES(?, 'mood', ?, ?, ?) " +
-          "ON CONFLICT(session_id, layer) DO UPDATE SET user_text = excluded.user_text, seq = excluded.seq, at = excluded.at",
+        "INSERT INTO collector_pending(session_id, layer, character_id, user_text, seq, at) VALUES(?, 'mood', ?, ?, ?, ?) " +
+          "ON CONFLICT(session_id, layer, character_id) DO UPDATE SET user_text = excluded.user_text, seq = excluded.seq, at = excluded.at",
       )
-      .run(sessionId, pending.text, pending.seq, pending.at ?? new Date().toISOString())
+      .run(sessionId, owner, pending.text, pending.seq, pending.at ?? new Date().toISOString())
   }
 
   /** 清除待配对的用户消息。 */
-  function clearPending(sessionId) {
-    handle.prepare("DELETE FROM collector_pending WHERE session_id = ? AND layer = 'mood'").run(sessionId)
+  function clearPending(sessionId, characterId = 'self') {
+    handle
+      .prepare("DELETE FROM collector_pending WHERE session_id = ? AND layer = 'mood' AND character_id = ?")
+      .run(sessionId, String(characterId ?? 'self'))
   }
 
   /** 采集器序号持久化写。 */

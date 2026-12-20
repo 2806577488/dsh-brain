@@ -1076,7 +1076,7 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
     insert.run(id, 'case', cleanAnchor, '', JSON.stringify({ sessionId: key }), 'case', key, scoped, at, at)
     log?.('case-created', { id, anchor: cleanAnchor, sessionId: key, characterId: scoped })
     // 建出来就记为「眼下在说谁」，这样下一轮「他/这个」能接回本病例。
-    rememberFocus(key, [id])
+    rememberFocus(key, [id], scoped)
     return get(id)
   }
 
@@ -1137,7 +1137,7 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
       deleteEntityById.run(caseId)
       touch.run(now(), entityId)
       // 知道了名字：焦点改指具名对象（旧病例不再是「当前对象」）。
-      if (caseEntity.sessionId) rememberFocus(caseEntity.sessionId, [entityId])
+      if (caseEntity.sessionId) rememberFocus(caseEntity.sessionId, [entityId], scoped)
       if (ownsTx) db.exec('COMMIT')
     } catch (error) {
       if (ownsTx) {
@@ -1293,20 +1293,21 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
       }))
   }
 
-  const selectFocus = db.prepare("SELECT * FROM wm_state WHERE session_id = ? AND kind = 'entity'")
+  const selectFocus = db.prepare("SELECT * FROM wm_state WHERE session_id = ? AND kind = 'entity' AND character_id = ?")
   const upsertFocus = db.prepare(
-    `INSERT INTO wm_state(session_id, kind, data, updated_at) VALUES(?, 'entity', ?, ?)
-     ON CONFLICT(session_id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at`,
+    `INSERT INTO wm_state(session_id, kind, character_id, data, updated_at) VALUES(?, 'entity', ?, ?, ?)
+     ON CONFLICT(session_id, kind, character_id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at`,
   )
 
-  /** 记下"眼下在说谁"（最多 3 个，最近优先）。 */
-  function rememberFocus(sessionId, ids) {
+  /** 记下"眼下在说谁"（最多 3 个，最近优先；v3.9.0 按角色独立一行）。 */
+  function rememberFocus(sessionId, ids, characterId) {
     const key = String(sessionId ?? '').trim()
     if (key.length === 0) return
+    const scoped = characterIdOf({ characterId })
     const clean = (Array.isArray(ids) ? ids : [])
       .filter((id) => typeof id === 'string' && id.length > 0)
       .slice(0, 3)
-    upsertFocus.run(key, JSON.stringify({ ids: clean, at: now() }), now())
+    upsertFocus.run(key, scoped, JSON.stringify({ ids: clean, at: now() }), now())
   }
 
   /** 取回焦点（有 TTL：隔太久再提「他」，不该还接回上一个患者；v2.3.5 按角色过滤）。 */
@@ -1314,7 +1315,7 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
     const key = String(sessionId ?? '').trim()
     if (key.length === 0) return []
     const scoped = characterIdOf({ characterId })
-    const row = selectFocus.get(key)
+    const row = selectFocus.get(key, scoped)
     if (!row) return []
     let data
     try {
@@ -1387,7 +1388,7 @@ export function createEntityStore({ db, log, now = () => new Date().toISOString(
     let viaFocus = false
     let entities = mentioned
     if (entities.length > 0) {
-      rememberFocus(sessionId, entities.map((entity) => entity.id))
+      rememberFocus(sessionId, entities.map((entity) => entity.id), scoped)
       // 本会话已有匿名病例、本轮却点名了：把病例并进具名对象。
       const existingCase = sessionCase(sessionId, { characterId: scoped })
       const named = entities.find((item) => item.kind !== 'case')

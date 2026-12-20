@@ -127,21 +127,36 @@ function createRateLimiter() {
  * @param {object} options.config 本层采集配置。
  * @param {(event: string, data?: Record<string, unknown>) => void} options.log 日志。
  * @param {(turn: {user: string, assistant: string, sessionId: string, at: string, seq: number}) => void} options.onTurn 一轮完成后的回调。
+ * @param {(sessionId: string, characterId?: string) => string | null} [options.resolveCharacter]
+ *   在用户消息首次接收时解析并固定角色；null = 无法确认归属（不配对任何角色）。
  * @param {(sessionId: string) => number | undefined} [options.getLastSeq] 读取已处理的最后序号。
  * @param {(sessionId: string, seq: number) => void} [options.setLastSeq] 记录已处理的最后序号。
- * @param {(sessionId: string) => {text: string, seq: number} | undefined} [options.getPending] 读取待配对的用户消息。
- * @param {(sessionId: string, pending: {text: string, seq: number, at: string}) => void} [options.setPending] 持久化待配对用户消息。
- * @param {(sessionId: string) => void} [options.clearPending] 清除待配对用户消息。
+ * @param {(sessionId: string, characterId: string) => {text: string, seq: number} | undefined} [options.getPending] 读取该角色待配对的用户消息。
+ * @param {(sessionId: string, pending: {text: string, seq: number, at: string, characterId?: string}) => void} [options.setPending] 持久化待配对用户消息（含首次接收时的角色）。
+ * @param {(sessionId: string, characterId: string) => void} [options.clearPending] 清除该角色的待配对用户消息。
  * @param {(event: {sessionId: string, seq: number, at: string, kind: string, text: string, meta?: object}) => void} [options.onSystemEvent] 系统/工具事件回调（只在 includeSystemEvents 时调用）。
  */
-export function createCollector({ ctx, config, log, onTurn, onSystemEvent, getLastSeq, setLastSeq, getPending, setPending, clearPending }) {
-  /** 每个会话的内存待配对用户消息（DB 为持久化兜底）。 */
+export function createCollector({ ctx, config, log, onTurn, onSystemEvent, resolveCharacter, getLastSeq, setLastSeq, getPending, setPending, clearPending }) {
+  /** 每个 (会话, 角色) 的内存待配对用户消息（DB 为持久化兜底）。 */
   const pending = new Map()
   /** 每个会话已处理到的事件序号（内存高水位）。 */
   const highWater = new Map()
   const limiter = createRateLimiter()
   let disposed = false
   const stats = { collected: 0, events: 0, filtered: 0, skipped: 0, skippedByReason: {}, filteredByReason: {} }
+  /** Pending 的 Map 键：同一会话的角色互不覆盖（A→B→A 可恢复 A 的 Pending）。 */
+  const pendingKey = (sessionId, characterId) => `${sessionId}\u0000${characterId}`
+  /** 首次接收/配对时解析角色；旧调用方未提供回调时保持单角色 self 语义。 */
+  function ownerOf(sessionId) {
+    if (typeof resolveCharacter !== 'function') return 'self'
+    try {
+      const owner = resolveCharacter(sessionId)
+      return typeof owner === 'string' && owner.length > 0 ? owner : null
+    } catch (error) {
+      log('collect-character-failed', { sessionId, message: error?.message ?? String(error) })
+      return null
+    }
+  }
 
   /** 跳过日志（默认开启；不落消息内容，只落原因与长度）。 */
   function logSkip(sessionId, event, reason, extra = {}) {
@@ -178,12 +193,14 @@ export function createCollector({ ctx, config, log, onTurn, onSystemEvent, getLa
   }
 
   /** 读待配对用户消息：内存优先，其次 DB（重载/重启后可续）。 */
-  function pendingOf(sessionId) {
-    if (pending.has(sessionId)) return pending.get(sessionId)
-    const stored = typeof getPending === 'function' ? getPending(sessionId) : undefined
+  function pendingOf(sessionId, characterId) {
+    if (characterId === null || characterId === undefined || characterId === '') return undefined
+    const key = pendingKey(sessionId, characterId)
+    if (pending.has(key)) return pending.get(key)
+    const stored = typeof getPending === 'function' ? getPending(sessionId, characterId) : undefined
     if (stored !== undefined && stored !== null && typeof stored.text === 'string' && stored.text.length > 0) {
-      const value = { text: stored.text, seq: Number(stored.seq) }
-      pending.set(sessionId, value)
+      const value = { text: stored.text, seq: Number(stored.seq), characterId }
+      pending.set(key, value)
       return value
     }
     return undefined
@@ -196,8 +213,18 @@ export function createCollector({ ctx, config, log, onTurn, onSystemEvent, getLa
    * 前一条人类消息会静默丢失。合并后的总长受 `maxTextChars` 限制，
    * 超限时从头部截掉旧内容（最新一句优先），并落一条 `pending-appended` 诊断日志。
    */
-  function rememberPending(sessionId, event, text, seq) {
-    const existing = pendingOf(sessionId)
+  function rememberPending(sessionId, event, text, seq, characterId) {
+    const key = pendingKey(sessionId, characterId)
+    const existing = pending.has(key)
+      ? pending.get(key)
+      : typeof getPending === 'function'
+        ? (() => {
+            const stored = getPending(sessionId, characterId)
+            return stored !== undefined && stored !== null && typeof stored.text === 'string'
+              ? { text: stored.text, seq: Number(stored.seq), characterId }
+              : undefined
+          })()
+        : undefined
     let merged = text
     if (existing !== undefined && typeof existing.text === 'string' && existing.text.length > 0) {
       const limit = Number(config?.maxTextChars) > 0 ? Number(config.maxTextChars) : 0
@@ -209,10 +236,10 @@ export function createCollector({ ctx, config, log, onTurn, onSystemEvent, getLa
         dropped: joined.length - merged.length,
       })
     }
-    pending.set(sessionId, { text: merged, seq })
+    pending.set(key, { text: merged, seq, characterId })
     let persisted = true
     try {
-      setPending?.(sessionId, { text: merged, seq, at: new Date().toISOString() })
+      setPending?.(sessionId, { text: merged, seq, at: new Date().toISOString(), characterId })
     } catch (error) {
       persisted = false
       log('collect-pending-failed', { sessionId, message: error?.message ?? String(error) })
@@ -221,13 +248,17 @@ export function createCollector({ ctx, config, log, onTurn, onSystemEvent, getLa
   }
 
   /** 清掉待配对用户消息。 */
-  function dropPending(sessionId) {
-    pending.delete(sessionId)
+  function dropPending(sessionId, characterId) {
+    const key = pendingKey(sessionId, characterId)
     try {
-      clearPending?.(sessionId)
-    } catch {
-      /* 清理失败不影响主流程 */
+      clearPending?.(sessionId, characterId)
+    } catch (error) {
+      // v3.9.0（P0-01）：清理失败不吞——保留内存 Pending 与水位，下一条事件可重放。
+      log('collect-pending-clear-failed', { sessionId, characterId, message: error?.message ?? String(error) })
+      return false
     }
+    pending.delete(key)
+    return true
   }
 
   /** 处理一条事件（同步；绝不抛出）。 */
@@ -285,8 +316,13 @@ export function createCollector({ ctx, config, log, onTurn, onSystemEvent, getLa
           logSkip(sessionId, event, 'text-too-short-or-empty', { length })
           return
         }
-        // 人类消息：无条件记为待配对并推进水位（即使这一轮助手回复迟/丢失，也不丢用户消息）。
-        const persisted = rememberPending(sessionId, event, text, event.seq)
+        // v3.9.0（任务书 P0-01）：在**首次接收**时解析并固化角色，之后切角色不改变 Pending 所有权。
+        const owner = ownerOf(sessionId)
+        // 无法确认归属：不并入任何角色；原文保留在未认领槽位（character_id=''），永不被配对。
+        const pendingOwner = owner === null ? '' : owner
+        if (owner === null) log('collect-pending-unowned', { sessionId, seq: event.seq })
+        // 人类消息：记为待配对并推进水位（即使这一轮助手回复迟/丢失，也不丢用户消息）。
+        const persisted = rememberPending(sessionId, event, text, event.seq, pendingOwner)
         // v2.5.0（Phase 1 / P1-2）：pending 没落库就不推进水位，宁可重放也不丢用户原话。
         if (!persisted) {
           log('collect-pending-not-persisted', { sessionId, seq: event.seq })
@@ -304,7 +340,13 @@ export function createCollector({ ctx, config, log, onTurn, onSystemEvent, getLa
       if (event.type === 'assistant/message') {
         const rawText = extractMessageText(event.data?.message)
         const text = admitText(rawText, config)
-        const queued = pendingOf(sessionId)
+        // 助手回复按**当前角色**取 Pending，并校验 Pending 的首次归属与当前角色一致。
+        const owner = ownerOf(sessionId)
+        if (owner === null) {
+          logSkip(sessionId, event, 'assistant-no-character', { length: rawText.length })
+          return
+        }
+        const queued = pendingOf(sessionId, owner)
         if (queued === undefined) {
           highWater.set(sessionId, event.seq)
           try {
@@ -316,12 +358,7 @@ export function createCollector({ ctx, config, log, onTurn, onSystemEvent, getLa
           return
         }
         if (text === undefined) {
-          highWater.set(sessionId, event.seq)
-          try {
-            setLastSeq?.(sessionId, event.seq)
-          } catch {
-            /* 空助手文本同样不阻塞 */
-          }
+          // 空助手文本没有落库：不删 Pending、不推进水位（等待下一次有效回复/重放）。
           logSkip(sessionId, event, 'assistant-text-empty', { length: rawText.length })
           return
         }
@@ -329,6 +366,9 @@ export function createCollector({ ctx, config, log, onTurn, onSystemEvent, getLa
           user: queued.text,
           assistant: text,
           sessionId,
+          // v3.9.0（P0-01）：turn 的所有者来自 Pending 的首次接收角色，不再取写入时的当前绑定。
+          characterId: owner,
+          sourceUserSeq: queued.seq,
           at: new Date(Number.isFinite(event.time) ? event.time : Date.now()).toISOString(),
           seq: event.seq,
           // v2.0.0：记下会话内的 turn 号，召回时可按「turn #12」标注来源。
@@ -338,13 +378,22 @@ export function createCollector({ ctx, config, log, onTurn, onSystemEvent, getLa
         }
         // v2.5.0（Phase 1 / P1-2）：**先落库，成功后才删 pending、推进水位**。
         // 旧实现顺序相反：落库抛错时用户原话已丢且水位已过，重启也不会重放。
+        let outcome
         try {
-          onTurn(turn)
+          outcome = onTurn(turn)
         } catch (error) {
           log('collect-turn-failed', { sessionId, seq: event.seq, message: error?.message ?? String(error) })
           return
         }
-        dropPending(sessionId)
+        // v3.9.0（P0-01）：回调显式返回 {ok:false} 或 false 表示未成功落库 → 保留 Pending 与水位。
+        // 旧回调（只 push 数组等）没有返回约定，仍按 undefined/其它值视为成功。
+        const ok = outcome === false || outcome?.ok === false ? false : true
+        if (!ok) {
+          log('collect-turn-not-persisted', { sessionId, seq: event.seq, characterId: owner })
+          return
+        }
+        // 先确认持久化（onTurn 成功）再删 Pending；清理失败也不推进水位，重放由层内幂等兜底。
+        if (!dropPending(sessionId, owner)) return
         highWater.set(sessionId, event.seq)
         try {
           setLastSeq?.(sessionId, event.seq)

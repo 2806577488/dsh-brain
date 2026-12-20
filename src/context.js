@@ -1739,8 +1739,16 @@ export function createContextService({ ctx, config, log }) {
             const text = extractMessageText(event.data?.message)
             // pending 按「会话+角色」存；这里按会话前缀匹配到当前角色的那条。
             if (text.length > 0) {
+              // v3.9.0（P1-01）：助手回复只更新当前角色的归因槽——旧实现按会话前缀
+              // 广播给所有角色，B 的回复会污染 A 的 used/ignored 学习归因。
+              const memoryForRole = layer(ctx, 'brainMemory')
+              const activeCharacter =
+                memoryForRole && typeof memoryForRole.characterForSession === 'function'
+                  ? memoryForRole.characterForSession(sessionId) ?? ''
+                  : ''
+              const activeKey = `${sessionId}\u0000${activeCharacter}`
               for (const [key, pending] of pendingInjections) {
-                if (key.startsWith(`${sessionId}\u0000`)) pending.assistantText = text
+                if (activeCharacter.length > 0 && key === activeKey) pending.assistantText = text
               }
             }
             return

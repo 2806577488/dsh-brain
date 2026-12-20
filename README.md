@@ -20,6 +20,17 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v3.9.0：任务书第一阶段（P0-01/P0-02/P1-01 + 长期记忆无损）
+
+- Pending 按首次接收角色固化；角色切换 / 重启后不会把 A 的消息配对给 B。
+  `collector_pending` / `wm_state` 主键含 `character_id`，旧库自动重建，归属不明数据保留在未认领槽位或隔离区。
+- Consolidator 按轮次行内 `character_id` 拆单角色批次，固定 owner 贯穿 facts / episode / summary / 认知；
+  facts 与标记同事务，失败整批回滚可重试。
+- `maxTurns` / `maxFactsPerSide` 不再删除长期记忆；事实合并不再覆盖原文。
+- 一批只有 ID / 错误上下文的内存接口已强制角色过滤；`handle()/entities()/boundaryFor()` 等低层直通
+  与 Host 调用者身份仍是已知缺口（详见 `docs/REMAINING-WORK.md`）。
+- 全量 40 个入口通过（原 38 + 2 个任务书回归文件）。
+
 ## v3.8.8：残余语义边界收口（S5/S9/S10、P2-12）
 
 - **S5**：公共知识写入票据绑定正文 SHA-256；换正文不能复用旧票据。

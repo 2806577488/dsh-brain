@@ -20,7 +20,7 @@
 import { completeText } from './llm.js'
 import { runCharacterStep } from './character.js'
 import { buildEntityExtractMessages, parseEntityExtraction } from './entities.js'
-import { isNoiseTurn, detectFactFeedback } from './memory.js'
+import { internalOwnerScope, isNoiseTurn, detectFactFeedback } from './memory.js'
 import { feltForTurn, feltSnapshot, normalizeFeltThresholds } from './felt.js'
 import { CONSOLIDATE_SYSTEM_PROMPT } from './prompts.js'
 import { clamp01, oneLine } from './store.js'
@@ -321,19 +321,19 @@ export function createConsolidator({ ctx, config, log }) {
    * 同样**不 await**、同一时刻只跑一个、失败只写日志；只接受已知对象名，
    * 模型写出的不在名单里的对象一律丢弃。
    */
-  function maybeExtractEntityFacts(memory, turns, sessionId) {
+  function maybeExtractEntityFacts(memory, turns, sessionId, scope) {
     if (!entityLayerEnabled()) return
     if (String(config?.entityExtractMode ?? 'rule') !== 'llm') return
     if (entityExtractBusy) return
     if (!memory || typeof memory.entityList !== 'function' || typeof memory.entityResolve !== 'function') return
-    const roster = memory.entityList(50, { sessionId })
+    const roster = memory.entityList(50, scope)
     if (!Array.isArray(roster) || roster.length === 0) return
     const names = roster.map((entity) => entity.name).filter((name) => typeof name === 'string' && name.length > 0)
     if (names.length === 0) return
     const mentioned = new Set()
     for (const turn of Array.isArray(turns) ? turns : []) {
       const text = `${turn.user ?? ''}\n${turn.assistant ?? ''}`
-      for (const entity of memory.entityResolve(text, 5, { sessionId })) {
+      for (const entity of memory.entityResolve(text, 5, scope)) {
         if (names.includes(entity.name)) mentioned.add(entity.name)
       }
     }
@@ -363,7 +363,7 @@ export function createConsolidator({ ctx, config, log }) {
         let applied = 0
         for (const item of parsed) {
           if (!targets.includes(item.name)) continue
-          applied += Number(memory.entityApplyExtraction?.(item.name, item.facts, { sessionId })) || 0
+          applied += Number(memory.entityApplyExtraction?.(item.name, item.facts, scope)) || 0
         }
         log('entity-extract-done', { targets: targets.length, parsed: parsed.length, applied })
       })
@@ -374,11 +374,11 @@ export function createConsolidator({ ctx, config, log }) {
   }
 
   /** 取某一侧的当前情绪快照（失败就不带）。 */
-  function moodSnapshot() {
+  function moodSnapshot(characterId = 'self') {
     try {
       const mood = ctx.get('brainMood')
       if (!mood || typeof mood.current !== 'function') return null
-      const current = mood.current()
+      const current = mood.current(characterId)
       if (current === null || typeof current !== 'object') return null
       return {
         user: current.user ? { valence: current.user.valence, energy: current.user.energy } : undefined,
@@ -467,7 +467,210 @@ export function createConsolidator({ ctx, config, log }) {
   }
 
   /**
-   * 消化一个会话里未处理的轮次。
+   * v3.9.0（任务书 P0-02）：消化一个角色在一个会话里的未处理轮次。
+   * 批次创建时固定 characterId，LLM 返回后再次验证归属；下游全部显式传固定 owner 作用域，
+   * 不再在 await 之后按当前 session 绑定重推角色。
+   */
+  async function runOwner(memory, sessionId, characterId, reason, startedAt) {
+    const limit = Math.max(1, Number(settings.consolidateMaxTurns) || 12)
+    const scope = internalOwnerScope(characterId, { sessionId })
+    const turns = memory.unconsolidatedTurns(sessionId, limit, scope)
+    if (!turns.every((turn) => turn.characterId === characterId)) {
+      log('consolidate-owner-mismatch', { sessionId, characterId })
+      return { ok: false, reason: 'owner-mismatch', characterId }
+    }
+    const minTurns = Math.max(1, Number(settings.consolidateMinTurns) || 1)
+    if (turns.length === 0) return { ok: false, reason: 'nothing', characterId }
+    if (turns.length < minTurns) return { ok: false, reason: 'not-enough', characterId }
+    // 噪声轮次（时间戳/代理消息等）不做摘要与事实，但标记为已处理，避免反复重试。
+    const cleanTurns = turns.filter((turn) => !isNoiseTurn(turn))
+    if (cleanTurns.length === 0) {
+      if (typeof memory.markConsolidated === 'function') {
+        memory.markConsolidated(
+          turns.map((turn) => turn.id),
+          internalOwnerScope(characterId, { at: startedAt }),
+        )
+      }
+      log('consolidate-noise-skip', { sessionId, characterId, turns: turns.length })
+      return { ok: false, reason: 'noise-only', characterId }
+    }
+    if (settings.debugConsolidate) {
+      log('consolidate-debug', {
+        sessionId,
+        characterId,
+        reason,
+        turns: cleanTurns.length,
+        mode: settings.consolidateMode,
+        startedAt,
+      })
+    }
+
+    const llm = await askLlm(cleanTurns)
+    // v3.9.0（P0-02）：LLM 返回后再次校验——这批轮次仍属于固定角色且仍待巩固。
+    // 期间若角色切换，固定 owner 不变；若批次已被别处处理/改写，则放弃本批。
+    const refreshed = memory.unconsolidatedTurns(sessionId, turns.length + 100, scope)
+    const refreshedIds = new Set(refreshed.map((turn) => turn.id))
+    if (!cleanTurns.every((turn) => refreshedIds.has(turn.id))) {
+      log('consolidate-batch-changed', { sessionId, characterId, turns: cleanTurns.length })
+      return { ok: false, reason: 'batch-changed', characterId }
+    }
+    let facts = { user: { added: 0, merged: 0 }, self: { added: 0, merged: 0 } }
+    const rule = buildEpisode(cleanTurns, { maxChars: Number(settings.consolidateEpisodeMaxChars) || 160 })
+    const llmEpisode = llm?.episode ?? {}
+    const summary = llmEpisode.summary && llmEpisode.summary.length > 0
+      ? oneLine(llmEpisode.summary, Number(settings.consolidateEpisodeMaxChars) || 160)
+      : rule.summary
+    const salience = Number.isFinite(llmEpisode.salience)
+      ? Math.min(0.95, Math.max(0.05, llmEpisode.salience))
+      : rule.salience
+    const terms = Array.isArray(llmEpisode.terms) && llmEpisode.terms.length > 0
+      ? llmEpisode.terms.slice(0, 40).join(' ')
+      : rule.terms
+
+    // v2.3.1：episode id 用「首轮-末轮」稳定值，配合 INSERT OR IGNORE 实现幂等；
+    // 旧实现每次 random id，一旦「episode 已写、consolidated 未标」就重跑，同一条记忆双份入库。
+    const turnIds = turns.map((turn) => turn.id)
+    const episodeKey = `ep-${turns[0]?.id ?? 'unknown'}-${turns[turns.length - 1]?.id ?? 'unknown'}`
+    let episodeId = null
+    let summaryChars = 0
+    let changed = 0
+    /** 写 episode + 滚动摘要 + 标记已消化：放进同一事务，任一失败整批回滚。 */
+    const commit = () => {
+      // v3.9.0（P0-02 重试安全）：facts 写入也放进同一个事务；任何一步失败整批回滚，
+      // 重试不会出现「facts 已加权重/合并、轮次仍未巩固」的半成品。
+      if (typeof memory.applyFacts === 'function') {
+        // v2.3.2：传整批轮次（带 sessionId），让事实按来源会话分配作用域。
+        // v3.9.0：第三参是模块私有 WeakMap 登记的固定角色作用域。
+        facts = memory.applyFacts(cleanTurns, llm?.facts, scope)
+      }
+      if (typeof memory.rememberEpisode === 'function' && summary.length > 0) {
+        const at = turns[turns.length - 1]?.at ?? startedAt
+        // v2.3.7（P2）：episode 存 felt 快照（feltEnabled 时才写；关闭时保持旧行为）。
+        // v3.2.8：阈值来自 config.feltThresholds，快照里记 `felt_v` 版本串便于回放。
+        let felt = null
+        if (settings.feltEnabled === true) {
+          try {
+            const lastTurn = turns[turns.length - 1]
+            const feedback = detectFactFeedback(lastTurn?.user ?? '')
+            const snapshot = moodSnapshot(characterId)?.self
+            const feltThresholds = normalizeFeltThresholds(settings.feltThresholds)
+            felt = feltSnapshot(
+              feltForTurn({
+                mood: snapshot ? { valence: snapshot.valence, energy: snapshot.energy, affection: snapshot.affection } : undefined,
+                userText: lastTurn?.user ?? '',
+                feedback,
+                thresholds: feltThresholds,
+              }),
+              { thresholds: feltThresholds },
+            )
+          } catch {
+            felt = null
+          }
+        }
+        const episode = memory.rememberEpisode(
+          internalOwnerScope(characterId, {
+            id: episodeKey,
+            characterId,
+            sessionId,
+            at,
+            summary,
+            turnIds,
+            mood: moodSnapshot(characterId),
+            salience,
+            terms,
+            ...(felt === null ? {} : { felt }),
+          }),
+        )
+        episodeId = episode?.episodeId ?? null
+      }
+
+      // 滚动摘要：把这段对话的「小摘要」并进长期摘要（规则模式不调模型，失败静默）。
+      // v3.9.0（P0-02）：摘要写入固定角色作用域（旧实现用当前 session 绑定 → 角色切换后串写）。
+      if (typeof memory.appendSummary === 'function') {
+        const maxChars = Math.max(120, Number(settings.summaryAppendMaxChars) || 600)
+        const summaryScope = internalOwnerScope(characterId, { maxChars, sessionId })
+        try {
+          summaryChars += String(memory.appendSummary('user', summary, summaryScope) ?? '').length
+          if (rule.assistantHighlight) {
+            summaryChars += String(
+              memory.appendSummary('self', `你回应：${rule.assistantHighlight}`, summaryScope) ?? '',
+            ).length
+          }
+        } catch (error) {
+          log('consolidate-summary-failed', { sessionId, characterId, message: error?.message ?? String(error) })
+        }
+      }
+
+      changed = typeof memory.markConsolidated === 'function'
+        ? memory.markConsolidated(turnIds, internalOwnerScope(characterId, { at: startedAt }))
+        : 0
+    }
+    let handle
+    try {
+      handle = typeof memory.handle === 'function' ? memory.handle() : undefined
+    } catch {
+      handle = undefined
+    }
+    if (handle && typeof handle.transaction === 'function') {
+      handle.transaction(commit)
+    } else {
+      // 拿不到句柄时保持原有顺序（幂等 id 兜底重复写入）。
+      commit()
+    }
+    stats.runs += 1
+    stats.episodes += episodeId === null ? 0 : 1
+    stats.factsAdded += (Number(facts?.user?.added) || 0) + (Number(facts?.self?.added) || 0)
+    stats.turnsMarked += Number(changed) || 0
+    stats.lastAt = startedAt
+    stats.lastSessionId = sessionId
+    log('consolidate-done', {
+      sessionId,
+      characterId,
+      reason,
+      mode: settings.consolidateMode,
+      turns: turns.length,
+      episodeId,
+      salience,
+      summaryChars,
+      facts: { user: facts?.user?.added ?? 0, self: facts?.self?.added ?? 0 },
+      marked: changed,
+    })
+    // v2.3.0：实体层——把这批轮次挂到对象档案上（规则抽取、宁缺毋滥、纯 DB，快）。
+    try {
+      if (entityLayerEnabled() && typeof memory.entityIngest === 'function') {
+        memory.entityIngest(turns, scope)
+      }
+    } catch (error) {
+      log('entity-ingest-failed', { sessionId, characterId, message: error?.message ?? String(error) })
+    }
+    // v3.4.0（规范第七节/3.6）：睡眠期把本轮转成观察/观点/关系，再更新认知档案。
+    try {
+      if (typeof memory.cognitiveIngest === 'function') {
+        // v3.8.1（R-E1）：把本批整理出的 Episode 一并传给认知整合，观察自动挂到 Episode 上。
+        memory.cognitiveIngest({ turns, episodeId }, scope)
+      }
+    } catch (error) {
+      log('cognitive-ingest-failed', { sessionId, characterId, message: error?.message ?? String(error) })
+    }
+
+    // v2.2.0：睡眠期顺带维护「我是谁」（不 await：模型慢，不能拖住整理）。
+    maybeUpdateCharacter(memory, turns, sessionId)
+    // v2.3.0：睡眠期结构化巩固（把对话抽成对象字段；只受 entityExtractMode 控制）。
+    maybeExtractEntityFacts(memory, turns, sessionId, scope)
+
+    return {
+      ok: true,
+      characterId,
+      turns: turns.length,
+      factsAdded: stats.factsAdded,
+      episodeId,
+      summaryChars,
+      salience,
+    }
+  }
+
+  /**
+   * 消化一个会话里未处理的轮次（v3.9.0：先按行内 character_id 拆成单角色批次，再逐批处理）。
    * @param {string} sessionId 会话 id。
    * @param {'turns'|'idle'|'manual'} reason 触发原因（仅用于日志）。
    * @returns {Promise<{ok: boolean, reason?: string, turns?: number, factsAdded?: number, episodeId?: string|null, summaryChars?: number, error?: string}>}
@@ -492,167 +695,47 @@ export function createConsolidator({ ctx, config, log }) {
     clearTimer(sessionId)
     const startedAt = new Date().toISOString()
     try {
-      const limit = Math.max(1, Number(settings.consolidateMaxTurns) || 12)
-      const turns = memory.unconsolidatedTurns(sessionId, limit)
-      const minTurns = Math.max(1, Number(settings.consolidateMinTurns) || 1)
-      if (turns.length === 0) {
+      const owners =
+        typeof memory.unconsolidatedOwners === 'function' ? memory.unconsolidatedOwners(sessionId) : []
+      if (owners.length === 0) {
         state.pending = 0
         return { ok: false, reason: 'nothing' }
       }
-      if (turns.length < minTurns) return { ok: false, reason: 'not-enough' }
-      // 噪声轮次（时间戳/代理消息等）不做摘要与事实，但标记为已处理，避免反复重试。
-      const cleanTurns = turns.filter((turn) => !isNoiseTurn(turn))
-      if (cleanTurns.length === 0) {
-        if (typeof memory.markConsolidated === 'function') {
-          memory.markConsolidated(turns.map((turn) => turn.id), { at: startedAt })
+      const results = []
+      for (const item of owners) {
+        const characterId = typeof item === 'string' ? item : item?.characterId
+        if (typeof characterId !== 'string' || characterId.length === 0) continue
+        try {
+          results.push(await runOwner(memory, sessionId, characterId, reason, startedAt))
+        } catch (error) {
+          stats.failures += 1
+          log('consolidate-failed', { sessionId, characterId, reason, message: error?.message ?? String(error) })
+          results.push({ ok: false, reason: 'error', error: error?.message ?? String(error), characterId })
         }
+      }
+      if (results.length === 0) {
         state.pending = 0
-        log('consolidate-noise-skip', { sessionId, turns: turns.length })
-        return { ok: false, reason: 'noise-only' }
+        return { ok: false, reason: 'nothing' }
       }
-      if (settings.debugConsolidate) {
-        log('consolidate-debug', { sessionId, reason, turns: cleanTurns.length, mode: settings.consolidateMode, startedAt })
-      }
-
-      const llm = await askLlm(cleanTurns)
-      let facts = { user: { added: 0, merged: 0 }, self: { added: 0, merged: 0 } }
-      if (typeof memory.applyFacts === 'function') {
-        // v2.3.2：传整批轮次（带 sessionId），让事实按来源会话分配作用域。
-        facts = memory.applyFacts(cleanTurns, llm?.facts)
-      }
-
-      const rule = buildEpisode(cleanTurns, { maxChars: Number(settings.consolidateEpisodeMaxChars) || 160 })
-      const llmEpisode = llm?.episode ?? {}
-      const summary = llmEpisode.summary && llmEpisode.summary.length > 0
-        ? oneLine(llmEpisode.summary, Number(settings.consolidateEpisodeMaxChars) || 160)
-        : rule.summary
-      const salience = Number.isFinite(llmEpisode.salience)
-        ? Math.min(0.95, Math.max(0.05, llmEpisode.salience))
-        : rule.salience
-      const terms = Array.isArray(llmEpisode.terms) && llmEpisode.terms.length > 0
-        ? llmEpisode.terms.slice(0, 40).join(' ')
-        : rule.terms
-
-      // v2.3.1：episode id 用「首轮-末轮」稳定值，配合 INSERT OR IGNORE 实现幂等；
-      // 旧实现每次 random id，一旦「episode 已写、consolidated 未标」就重跑，同一条记忆双份入库。
-      const turnIds = turns.map((turn) => turn.id)
-      const episodeKey = `ep-${turns[0]?.id ?? 'unknown'}-${turns[turns.length - 1]?.id ?? 'unknown'}`
-      let episodeId = null
-      let summaryChars = 0
-      let changed = 0
-      /** 写 episode + 滚动摘要 + 标记已消化：放进同一事务，任一失败整批回滚。 */
-      const commit = () => {
-        if (typeof memory.rememberEpisode === 'function' && summary.length > 0) {
-          const at = turns[turns.length - 1]?.at ?? startedAt
-          // v2.3.7（P2）：episode 存 felt 快照（feltEnabled 时才写；关闭时保持旧行为）。
-          // v2.3.8：阈值来自 config.feltThresholds，快照里记 `felt_v` 版本串便于回放。
-          let felt = null
-          if (settings.feltEnabled === true) {
-            try {
-              const lastTurn = turns[turns.length - 1]
-              const feedback = detectFactFeedback(lastTurn?.user ?? '')
-              const snapshot = moodSnapshot()?.self
-              const feltThresholds = normalizeFeltThresholds(settings.feltThresholds)
-              felt = feltSnapshot(
-                feltForTurn({
-                  mood: snapshot ? { valence: snapshot.valence, energy: snapshot.energy, affection: snapshot.affection } : undefined,
-                  userText: lastTurn?.user ?? '',
-                  feedback,
-                  thresholds: feltThresholds,
-                }),
-                { thresholds: feltThresholds },
-              )
-            } catch {
-              felt = null
-            }
-          }
-          const episode = memory.rememberEpisode({
-            id: episodeKey,
-            sessionId,
-            at,
-            summary,
-            turnIds,
-            mood: moodSnapshot(),
-            salience,
-            terms,
-            ...(felt === null ? {} : { felt }),
-          })
-          episodeId = episode?.episodeId ?? null
-        }
-
-        // 滚动摘要：把这段对话的「小摘要」并进长期摘要（规则模式不调模型，失败静默）。
-        if (typeof memory.appendSummary === 'function') {
-          const maxChars = Math.max(120, Number(settings.summaryAppendMaxChars) || 600)
-          try {
-            summaryChars += String(memory.appendSummary('user', summary, { maxChars, sessionId }) ?? '').length
-            if (rule.assistantHighlight) {
-              summaryChars += String(
-                memory.appendSummary('self', `你回应：${rule.assistantHighlight}`, { maxChars, sessionId }) ?? '',
-              ).length
-            }
-          } catch (error) {
-            log('consolidate-summary-failed', { sessionId, message: error?.message ?? String(error) })
-          }
-        }
-
-        changed = typeof memory.markConsolidated === 'function'
-          ? memory.markConsolidated(turnIds, { at: startedAt })
-          : 0
-      }
-      let handle
-      try {
-        handle = typeof memory.handle === 'function' ? memory.handle() : undefined
-      } catch {
-        handle = undefined
-      }
-      if (handle && typeof handle.transaction === 'function') {
-        handle.transaction(commit)
-      } else {
-        // 拿不到句柄时保持原有顺序（幂等 id 兜底重复写入）。
-        commit()
+      const succeeded = results.filter((result) => result.ok === true)
+      if (succeeded.length === 0) {
+        state.pending = 1
+        return results[0]
       }
       state.pending = 0
-      stats.runs += 1
-      stats.episodes += episodeId === null ? 0 : 1
-      stats.factsAdded += (Number(facts?.user?.added) || 0) + (Number(facts?.self?.added) || 0)
-      stats.turnsMarked += Number(changed) || 0
-      stats.lastAt = startedAt
-      stats.lastSessionId = sessionId
-      log('consolidate-done', {
-        sessionId,
-        reason,
-        mode: settings.consolidateMode,
-        turns: turns.length,
-        episodeId,
-        salience,
-        summaryChars,
-        facts: { user: facts?.user?.added ?? 0, self: facts?.self?.added ?? 0 },
-        marked: changed,
-      })
-      // v2.3.0：实体层——把这批轮次挂到患者/客户/项目档案上（规则抽取、宁缺毋滥、
-      // 纯 DB，快；失败不影响整理）。v2.3.1：受 entityEnabled/entityExtractMode 门禁，
-      // 配置关掉时不再往实体表写任何东西。
-      try {
-        if (entityLayerEnabled() && typeof memory.entityIngest === 'function') memory.entityIngest(turns)
-      } catch (error) {
-        log('entity-ingest-failed', { sessionId, message: error?.message ?? String(error) })
+      if (results.length === 1) return results[0]
+      return {
+        ok: true,
+        turns: succeeded.reduce((sum, result) => sum + (Number(result.turns) || 0), 0),
+        factsAdded: succeeded.reduce((sum, result) => sum + (Number(result.factsAdded) || 0), 0),
+        episodeId: succeeded[succeeded.length - 1]?.episodeId ?? null,
+        summaryChars: succeeded.reduce((sum, result) => sum + (Number(result.summaryChars) || 0), 0),
+        characters: results.map((result) => ({
+          characterId: result.characterId ?? null,
+          ok: result.ok === true,
+          reason: result.reason ?? null,
+        })),
       }
-      // v3.4.0（规范第七节/3.6）：睡眠期把本轮转成观察/观点/关系，再更新认知档案。
-      try {
-        if (typeof memory.cognitiveIngest === 'function') {
-          // v3.8.1（R-E1）：把本批整理出的 Episode 一并传给认知整合，观察自动挂到 Episode 上。
-          memory.cognitiveIngest({ turns, episodeId }, { sessionId })
-        }
-      } catch (error) {
-        log('cognitive-ingest-failed', { sessionId, message: error?.message ?? String(error) })
-      }
-
-      // v2.2.0：睡眠期顺带维护「我是谁」（不 await：模型慢，不能拖住整理）。
-      maybeUpdateCharacter(memory, turns, sessionId)
-      // v2.3.0：睡眠期结构化巩固（把对话抽成对象字段；只受 entityExtractMode 控制）。
-      maybeExtractEntityFacts(memory, turns, sessionId)
-
-      return { ok: true, turns: turns.length, factsAdded: stats.factsAdded, episodeId, summaryChars, salience }
     } catch (error) {
       stats.failures += 1
       log('consolidate-failed', { sessionId, reason, message: error?.message ?? String(error) })
@@ -662,7 +745,6 @@ export function createConsolidator({ ctx, config, log }) {
       state.lastRunAt = Date.now()
     }
   }
-
   /** 处理一条会话事件（同步、绝不抛出、不做任何会话写操作）。 */
   function handleEvent(session, event) {
     if (disposed) return
