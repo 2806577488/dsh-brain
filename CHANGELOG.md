@@ -1,5 +1,14 @@
 # 变更记录
 
+## v3.9.4 — 事实删除与共享合并的不可变审计副本（P1-03）
+
+- `removeFact` 删除事实前先把整行写入 `memory_quarantine`（reason=`fact-removed`，payload=完整行）；
+  审计写入失败则不删除（fail-closed）。
+- S9 旧库合并重复 `shared_knowledge` 快照时，先把被合并行写入隔离区
+  （reason=`shared-knowledge-merged`，payload=完整旧行）再删除/迁移引用；旧内容可审计恢复。
+- 测试：`v390-ownership` 校验 removeFact 审计副本；`followup-v382` 校验被合并快照副本（22 项）。
+- 全量 40 入口通过（`docs/evidence/full-suite-v394.txt`）。
+
 ## v3.9.3 — 摘要不可变版本历史（P1-02）
 
 - 新增 `memory_summary_versions` 表：每次 `setSummaryForCharacter` 写入一条不可变历史

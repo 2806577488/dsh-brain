@@ -606,6 +606,11 @@ try {
     assert.deepEqual(JSON.parse(change.evidence_refs), ['shared-old-b'])
     const assessment = h2.db.prepare("SELECT * FROM shared_knowledge_assessments WHERE assessment_id = 'assess-old-a'").get()
     assert.equal(assessment.shared_knowledge_id, 'shared-old-b', '评估未迁移到保留行')
+    const archived = h2.db
+      .prepare("SELECT payload FROM memory_quarantine WHERE source_table = 'shared_knowledge' AND source_id = 'shared-old-a' AND reason = 'shared-knowledge-merged'")
+      .get()
+    assert.ok(archived !== undefined, '被合并的旧共享快照没有保留审计副本')
+    assert.ok(JSON.parse(archived.payload).content.includes('旧快照'))
     const indexes = h2.db
       .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'shared_knowledge'")
       .all()

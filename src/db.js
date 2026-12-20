@@ -795,6 +795,11 @@ function ensureSharedKnowledgeUnique(db, log) {
       const selectBeliefChanges = db.prepare('SELECT id, evidence_refs FROM belief_changes WHERE evidence_refs LIKE ?')
       const updateBeliefChange = db.prepare('UPDATE belief_changes SET evidence_refs = ? WHERE id = ?')
       const deleteShared = db.prepare('DELETE FROM shared_knowledge WHERE shared_knowledge_id = ?')
+      // v3.9.4（P1-03）：合并前的旧重复快照保留到隔离区（不可变审计副本，不静默删除）。
+      const archiveShared = db.prepare(
+        `INSERT OR IGNORE INTO memory_quarantine(id, source_table, source_id, payload, reason, schema_from, created_at)
+         VALUES(?, 'shared_knowledge', ?, ?, 'shared-knowledge-merged', ?, ?)`,
+      )
       db.exec('BEGIN IMMEDIATE')
       try {
         for (const group of duplicates) {
@@ -840,6 +845,13 @@ function ensureSharedKnowledgeUnique(db, log) {
             for (const change of selectBeliefChanges.all(`%${loserId}%`)) {
               updateBeliefChange.run(replaceRef(change.evidence_refs, loserId, keeperId), change.id)
             }
+            archiveShared.run(
+              `q-shared-merge-${loserId}`,
+              loserId,
+              JSON.stringify(loser),
+              SCHEMA_VERSION,
+              new Date().toISOString(),
+            )
             deleteShared.run(loserId)
           }
         }

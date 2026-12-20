@@ -233,6 +233,12 @@ try {
     assert.equal(memory2.removeFact(factA.id, { sessionId: 's-ownerB' }), false)
     assert.ok(memory2.confidenceOf(factA.id, { sessionId: 's-ownerA' }) !== null, '事实被跨角色删除了')
     assert.equal(memory2.removeFact(factA.id, { sessionId: 's-ownerA' }), true)
+    const removedAudit = memory2
+      .handle()
+      .db.prepare("SELECT payload FROM memory_quarantine WHERE source_table = 'memory_facts' AND source_id = ? AND reason = 'fact-removed'")
+      .get(factA.id)
+    assert.ok(removedAudit !== undefined, 'removeFact 没有留审计副本')
+    assert.ok(JSON.parse(removedAudit.payload).text.includes('私密事实'))
     // 归档标记也只作用到自己的轮次。
     assert.equal(memory2.markArchived([turnA.id], 'arc-forged', { sessionId: 's-ownerB' }), 0)
     assert.equal(

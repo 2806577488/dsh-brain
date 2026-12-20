@@ -2703,10 +2703,17 @@ export function createMemoryService({ ctx, config, log, dir }) {
     const characterId = scopeFromOptions(options)
     if (characterId === null) return false
     for (const side of FACT_SIDES) {
-      const result =
+      const row =
         characterId === undefined
-          ? handle.prepare('DELETE FROM memory_facts WHERE id = ? AND side = ?').run(id, side)
-          : handle.prepare('DELETE FROM memory_facts WHERE id = ? AND side = ? AND character_id = ?').run(id, side, characterId)
+          ? handle.prepare('SELECT * FROM memory_facts WHERE id = ? AND side = ?').get(id, side)
+          : handle.prepare('SELECT * FROM memory_facts WHERE id = ? AND side = ? AND character_id = ?').get(id, side, characterId)
+      if (row === undefined) continue
+      // v3.9.4（P1-03）：删除前先写不可变审计副本到隔离区；审计失败则不删（fail-closed）。
+      if (!quarantineRow('memory_facts', row.id, row, 'fact-removed')) {
+        log('fact-remove-audit-failed', { id, side })
+        return false
+      }
+      const result = handle.prepare('DELETE FROM memory_facts WHERE id = ? AND side = ?').run(id, side)
       if ((Number(result.changes) || 0) > 0) {
         writeMarkdown(true)
         log('fact-remove', { side, id })
