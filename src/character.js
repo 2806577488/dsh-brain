@@ -161,8 +161,8 @@ export function createCharacterStore({ db, log, now = () => new Date().toISOStri
        version = ?, source = ?, updated_at = ? WHERE id = ?`,
   )
   const insertVersion = db.prepare(
-    `INSERT OR REPLACE INTO character_versions(character_id, version, definition, reason, evidence_turns, created_at)
-     VALUES(?, ?, ?, ?, ?, ?)`,
+    `INSERT OR REPLACE INTO character_versions(character_id, version, definition, reason, evidence_turns, created_at, evidence_turn_ids, source_algorithm)
+     VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
   )
   const selectVersions = db.prepare(
     'SELECT * FROM character_versions WHERE character_id = ? ORDER BY version DESC LIMIT ?',
@@ -200,7 +200,20 @@ export function createCharacterStore({ db, log, now = () => new Date().toISOStri
     db.exec('BEGIN IMMEDIATE')
     try {
       update.run(name, emoji, definition, evidenceTurns, lastEvidenceSeq, version, input.source ?? 'bootstrap', at, DEFAULT_CHARACTER_ID)
-      insertVersion.run(DEFAULT_CHARACTER_ID, version, definition, input.reason ?? 'revise', evidenceTurns, at)
+      insertVersion.run(
+        DEFAULT_CHARACTER_ID,
+        version,
+        definition,
+        input.reason ?? 'revise',
+        evidenceTurns,
+        at,
+        JSON.stringify(
+          Array.isArray(input.evidenceTurnIds)
+            ? input.evidenceTurnIds.filter((id) => typeof id === 'string' && id.length > 0).slice(0, 500)
+            : [],
+        ),
+        typeof input.sourceAlgorithm === 'string' && input.sourceAlgorithm.length > 0 ? input.sourceAlgorithm : null,
+      )
       db.exec('COMMIT')
     } catch (error) {
       try {
@@ -238,6 +251,15 @@ export function createCharacterStore({ db, log, now = () => new Date().toISOStri
       definition: row.definition,
       reason: row.reason,
       evidenceTurns: Number(row.evidence_turns) || 0,
+      evidenceTurnIds: (() => {
+        try {
+          const parsed = JSON.parse(row.evidence_turn_ids ?? '[]')
+          return Array.isArray(parsed) ? parsed : []
+        } catch {
+          return []
+        }
+      })(),
+      sourceAlgorithm: typeof row.source_algorithm === 'string' ? row.source_algorithm : null,
       createdAt: row.created_at,
     }))
   }
@@ -315,6 +337,8 @@ export async function runCharacterStep({ ctx, config = {}, memory, log, mode, pa
     evidenceTurns: turns,
     lastEvidenceSeq: Number(payload?.lastEvidenceSeq) || 0,
     source,
+    evidenceTurnIds: Array.isArray(payload?.evidenceTurnIds) ? payload.evidenceTurnIds : [],
+    sourceAlgorithm: source,
   })
   if (!saved.ok) return { ok: false, reason: saved.reason }
   log?.('character-step', { mode, source, version: saved.version })

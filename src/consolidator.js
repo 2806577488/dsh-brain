@@ -284,9 +284,10 @@ export function createConsolidator({ ctx, config, log }) {
     }
     if (!decision?.needed) return
     characterBusy = true
-    const evidenceTexts = (Array.isArray(turns) ? turns : [])
-      .slice(-8)
+    const evidenceTurns = (Array.isArray(turns) ? turns : []).slice(-8)
+    const evidenceTexts = evidenceTurns
       .map((turn) => `用户：${oneLine(turn.user, 120)}\n助手：${oneLine(turn.assistant, 120)}`)
+    const evidenceTurnIds = evidenceTurns.map((turn) => turn?.id).filter((id) => typeof id === 'string' && id.length > 0)
     const lastEvidenceSeq = (Array.isArray(turns) ? turns : []).reduce(
       (max, turn) => (Number.isFinite(Number(turn.seq)) ? Math.max(max, Number(turn.seq)) : max),
       0,
@@ -304,6 +305,7 @@ export function createConsolidator({ ctx, config, log }) {
             name: typeof memory.characterRow === 'function' ? memory.characterRow()?.name ?? '' : '',
             evidenceTurns: totalTurns,
             evidenceTexts,
+            evidenceTurnIds,
             lastEvidenceSeq,
           },
         }),

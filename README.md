@@ -20,6 +20,11 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v3.9.21：角色版本带来源轮次与算法
+
+- `character_versions.evidence_turn_ids/source_algorithm` 记录角色定义来源轮次与算法（llm/fallback）。
+  全量 41 入口通过。
+
 ## v3.9.20：人格历史记录来源序号
 
 - `persona_changes.source_session_id/source_seq` 记录自动人格变化的来源会话/事件序号。

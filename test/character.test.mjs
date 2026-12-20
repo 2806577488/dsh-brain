@@ -89,7 +89,14 @@ check('ensure 幂等创建 pending 角色（v0）', () => {
 })
 
 check('save 产生新版本并留历史', () => {
-  const saved = store.save({ definition: '我是用户的长期助手，说话直接。', reason: 'bootstrap', evidenceTurns: 3, source: 'llm' })
+  const saved = store.save({
+    definition: '我是用户的长期助手，说话直接。',
+    reason: 'bootstrap',
+    evidenceTurns: 3,
+    evidenceTurnIds: ['turn-1', 'turn-2'],
+    source: 'llm',
+    sourceAlgorithm: 'llm',
+  })
   assert.equal(saved.ok, true)
   assert.equal(saved.version, 1)
   assert.equal(store.get().definition.includes('说话直接'), true)
@@ -97,6 +104,8 @@ check('save 产生新版本并留历史', () => {
   assert.equal(versions.length, 1)
   assert.equal(versions[0].reason, 'bootstrap')
   assert.equal(versions[0].evidenceTurns, 3)
+  assert.deepEqual(versions[0].evidenceTurnIds, ['turn-1', 'turn-2'])
+  assert.equal(versions[0].sourceAlgorithm, 'llm')
 })
 
 check('攒不够证据不修订，攒够了才修订', () => {

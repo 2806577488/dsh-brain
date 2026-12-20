@@ -3061,6 +3061,7 @@ async function whoView({ ctx, memory, config, log, args }) {
         name: current?.name ?? '',
         evidenceTurns: counts.turns,
         evidenceTexts,
+        evidenceTurnIds: turns.map((turn) => turn?.id).filter((id) => typeof id === 'string' && id.length > 0),
         lastEvidenceSeq: 0,
       },
     })

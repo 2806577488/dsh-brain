@@ -1,5 +1,13 @@
 # 变更记录
 
+## v3.9.21 — 角色版本记录来源轮次与生成算法（P1-02）
+
+- `character_versions` 增加 `evidence_turn_ids` / `source_algorithm`（旧库幂等补列）；
+  `character.save` 接收 `evidenceTurnIds`/`sourceAlgorithm` 并落库，`versions()` 输出这两个字段。
+  consolidator 的角色步骤传入最后 8 轮证据 turn id；`/brain who revise` 同样传入。
+- `character.test` 断言版本记录保留 `evidenceTurnIds` 与 `sourceAlgorithm='llm'`；
+  全量 41 个入口通过（`docs/evidence/full-suite-v3921.txt`）。
+
 ## v3.9.20 — 人格自动变化记录来源会话/事件序号（P1-02）
 
 - `persona_changes` 增加 `source_session_id` / `source_seq`（旧库幂等补列）；
