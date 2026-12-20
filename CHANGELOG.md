@@ -1,5 +1,18 @@
 # 变更记录
 
+## v3.11.3 — 阶段 B（P1）：access 自适应状态按角色隔离 + 安全边界文档
+
+- `context.js`：access shadow 统计由单一 `meta` key/缓存改为按角色作用域：
+  self 沿用 `access.shadow.stats` 兼容 key，其他角色使用 `access.shadow.stats:<characterId>`；
+  `accessAuto.stats` 改为 Map，`sessions` 键包含 `(characterId, sessionId)`；
+  `effectiveAccessMode`/`noteAccessShadowStats`/`noteAccessShadowError`/`accessAutoStatus`/
+  `clearAccessAuto` 都接受 characterId；assemble/preview/日志把 characterCtx.characterId 贯穿。
+- `/brain access` 接收当前会话绑定的 characterId；`resetAccessAuto(characterId)` 只清该角色状态。
+- 新增 `docs/SECURITY-BOUNDARY.md`：明确五插件内部应用层认证 vs 外部第三方插件/Host 级隔离边界、
+  `setCharacter` owner 校验的限制、外部取用 `ctx.get('brain*')` 的范围，不再宣称 Host 级完整隔离。
+- 新增 `test/v3113-access-role-scope.test.mjs`（4 项：独立 key、auto 只切 c-A、不影响 c-B、按角色 reset）；
+  全量 **47 个入口**通过（`docs/evidence/full-suite-v3113.txt`）。
+
 ## v3.11.2 — 阶段 B（P1）：setCharacter 所有权与安全拒绝
 
 - `setCharacterChecked(sessionId, characterId, {ownerId})` 返回 `{ok, reason, …}`：

@@ -20,6 +20,11 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v3.11.3：access 自适应状态按角色隔离与安全边界文档
+
+- access shadow 统计/auto 切换态按角色隔离，reset 仅清当前角色；新增 `docs/SECURITY-BOUNDARY.md`
+  说明五插件认证、外部插件/Host 边界与 setCharacter 限制。全量 47 入口通过。
+
 ## v3.11.2：setCharacter 所有权与安全拒绝
 
 - 新增 `setCharacterChecked`；绑定登记 ownerId 后只有同一 owner 可改绑；多角色无绑定/空角色安全拒绝，
