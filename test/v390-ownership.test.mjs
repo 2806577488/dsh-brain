@@ -263,6 +263,18 @@ try {
     assert.equal(memory2.events(10).some((item) => item.id === 'evt-ownerA'), false)
     assert.equal(memory2.events(10, { sessionId: 's-ownerB' }).some((item) => item.id === 'evt-ownerA'), false)
     assert.ok(memory2.events(10, { sessionId: 's-ownerA' }).some((item) => item.id === 'evt-ownerA'))
+    // v3.9.6（P0-03）：归档记录按被归档轮次归属角色，archives() 只返回本角色记录。
+    memory2.recordArchive({
+      id: 'arc-ownerA',
+      sessionId: 's-ownerA',
+      turnIds: [turnA.id],
+      turnCount: 1,
+      startSeq: 30,
+      endSeq: 31,
+    })
+    assert.equal(memory2.archives(10).some((item) => item.id === 'arc-ownerA'), false)
+    assert.equal(memory2.archives(10, { sessionId: 's-ownerB' }).some((item) => item.id === 'arc-ownerA'), false)
+    assert.ok(memory2.archives(10, { sessionId: 's-ownerA' }).some((item) => item.id === 'arc-ownerA'))
   })
 
   // ── 6. P1-03：连发用户消息合并不得头截断；reset 备份失败必须中止 ───────────

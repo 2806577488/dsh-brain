@@ -2925,10 +2925,34 @@ export function createMemoryService({ ctx, config, log, dir }) {
       turnIds: Array.isArray(input?.turnIds) ? input.turnIds.filter((id) => typeof id === 'string') : [],
       status: typeof input?.status === 'string' ? input.status : 'done',
     }
+    // v3.9.6（P0-03）：归档记录归属由被归档轮次的 character_id 推导（不凭调用方裸传）；
+    // 没有轮次时才退回 session 边界；无法确定则 character_id=NULL，不被任何角色读到。
+    let archiveOwner = null
+    if (entry.turnIds.length > 0) {
+      const placeholders = entry.turnIds.map(() => '?').join(',')
+      try {
+        const owners = handle
+          .prepare(`SELECT DISTINCT character_id FROM memory_turns WHERE id IN (${placeholders})`)
+          .all(...entry.turnIds)
+          .map((row) => row.character_id)
+          .filter((id) => typeof id === 'string' && id.length > 0)
+        if (owners.length === 1) archiveOwner = owners[0]
+      } catch {
+        archiveOwner = null
+      }
+    }
+    if (archiveOwner === null) {
+      try {
+        const scoped = scopeFromOptions({ sessionId: entry.sessionId })
+        if (typeof scoped === 'string' && scoped.length > 0) archiveOwner = scoped
+      } catch {
+        /* 无边界→保持 NULL */
+      }
+    }
     const result = handle
       .prepare(
-        `INSERT OR IGNORE INTO memory_archives(id, session_id, at, start_seq, end_seq, turn_count, tokens_before, tokens_after, marker_seq, marker_message_id, turn_ids, status, created_at)
-         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT OR IGNORE INTO memory_archives(id, session_id, at, start_seq, end_seq, turn_count, tokens_before, tokens_after, marker_seq, marker_message_id, turn_ids, status, created_at, character_id)
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         entry.id,
@@ -2944,6 +2968,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
         JSON.stringify(entry.turnIds),
         entry.status,
         new Date().toISOString(),
+        archiveOwner,
       )
     if ((Number(result.changes) || 0) > 0) writeMarkdown()
     return { inserted: Number(result.changes) || 0, archiveId: entry.id }
@@ -2970,13 +2995,18 @@ export function createMemoryService({ ctx, config, log, dir }) {
   }
 
   /** 最近的归档记录（新→旧）。 */
-  function archives(limit = 20) {
+  function archives(limit = 20, options = {}) {
     if (limit <= 0) return []
+    const characterId = scopeFromOptions(options)
+    if (characterId === null) return []
     return handle
-      .prepare('SELECT * FROM memory_archives ORDER BY at DESC, rowid DESC LIMIT ?')
-      .all(limit)
+      .prepare(
+        `SELECT * FROM memory_archives ${characterId === undefined ? '' : 'WHERE character_id = ?'} ORDER BY at DESC, rowid DESC LIMIT ?`,
+      )
+      .all(...(characterId === undefined ? [limit] : [characterId, limit]))
       .map((row) => ({
         id: row.id,
+        characterId: typeof row.character_id === 'string' ? row.character_id : null,
         sessionId: row.session_id,
         at: row.at,
         startSeq: row.start_seq,

@@ -968,6 +968,8 @@ function ensureSchema(db, meta) {
   ensureColumn(db, 'memory_facts', 'source_algorithm', 'source_algorithm TEXT')
   // v3.9.5（任务书 P0-03）：系统/工具事件也按角色归属，events() 不再全角色返回。
   ensureColumn(db, 'memory_events', 'character_id', 'character_id TEXT')
+  // v3.9.6（任务书 P0-03）：归档记录归属角色（从被归档轮次推导；无轮次时用 session 边界）。
+  ensureColumn(db, 'memory_archives', 'character_id', 'character_id TEXT')
   ensureColumn(db, 'memory_episodes', 'character_id', "character_id TEXT NOT NULL DEFAULT 'self'")
   ensureColumn(db, 'entities', 'character_id', "character_id TEXT NOT NULL DEFAULT 'self'")
   // v2.3.7（schema 12）：删除 v2.3.5 的中性 narrative 标记列（语义归 App 文游插件，brain 不再保留）。

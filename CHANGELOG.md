@@ -1,5 +1,12 @@
 # 变更记录
 
+## v3.9.6 — 归档记录按角色归属，archives() 不再全角色返回（P0-03）
+
+- `memory_archives` 增加 `character_id`（旧库幂等补列，旧行 NULL 不归属任何角色）；
+  `recordArchive` 从被归档轮次的 `character_id` 推导归属（无轮次才退回 session 边界）。
+- `archives(limit, options)` 只返回当前作用域角色的归档记录；无上下文多角色返回空。
+- 测试：`v390-ownership` 增加归档记录过滤断言；全量 40 入口通过（`docs/evidence/full-suite-v396.txt`）。
+
 ## v3.9.5 — 系统/工具事件按角色归属，events 不再全角色返回（P0-03）
 
 - `memory_events` 增加 `character_id`（旧库幂等补列；旧行 NULL 视为不可归属，不归入任何角色）；
