@@ -281,6 +281,15 @@
 - 仍未达标：P1-02 精确模型名/版本、LLM 事实精确轮次；P1-03 剩余共享内容变更后不自动重新评估、
   真实崩溃注入测试等。
 
+## 27. v3.9.22 补丁（`b71725e`，tag `v3.9.22`，package 3.9.22）
+
+- **P1-02（部分）**：LLM 事实抽取批次只有一个来源轮次时，LLM user/self 事实的
+  `source_turn_id` 指向该轮（多轮批次仍为 NULL，避免错误归因）；`source_algorithm='llm'` 不变。
+  `smoke` 新增 `facts.llm-single-turn-source` 断言（150 项通过）。
+- 全量 41 个入口 `TOTAL=41 FAIL=0`（`docs/evidence/full-suite-v3922.txt`）。
+- 仍未达标：P1-02 精确模型名/版本、多轮批次 LLM 事实精确来源；P1-03 剩余共享内容变更后不自动重新评估、
+  真实崩溃注入测试等。
+
 ## 19. v3.9.14 补丁（`b72d396`，tag `v3.9.14`，package 3.9.14）
 
 - **P1-02（部分）**：`mood.history()` 返回的轨迹增加 `sourceSessionId` / `sourceSeq` 字段，可回溯到
