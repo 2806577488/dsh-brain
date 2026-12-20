@@ -216,6 +216,16 @@
 - 仍未达标：P0-03 剩余低层直通与 Host 身份边界；P1-02 主体（证据表/模型版本/summary 模型版本/persona/character 来源 refs）；
   P1-03 剩余旧评估取舍、真实崩溃注入测试。
 
+## 21. v3.9.16 补丁（`de8fdad`，tag `v3.9.16`，package 3.9.16）
+
+- **P1-02（部分）**：新增 `memory_fact_evidence` 事实多来源证据表（fact_id、character_id、turn_id、
+  session_id、source_kind、algorithm、created_at；UNIQUE(fact_id,turn_id) 幂等）；
+  合并/新增/UNIQUE 忽略路径都追加证据，不覆盖旧证据；`reset` 一并清理；
+  `v390-consolidate` 校验规则事实带证据行。
+- 全量 40 入口 `TOTAL=40 FAIL=0`（`docs/evidence/full-suite-v3160.txt`）。
+- 仍未达标：P0-03 剩余低层直通与 Host 身份边界；P1-02 剩余模型/算法版本、LLM 事实精确轮次、
+  summary 模型版本、persona/character 来源 refs；P1-03 剩余旧评估取舍、真实崩溃注入测试。
+
 ## 19. v3.9.14 补丁（`b72d396`，tag `v3.9.14`，package 3.9.14）
 
 - **P1-02（部分）**：`mood.history()` 返回的轨迹增加 `sourceSessionId` / `sourceSeq` 字段，可回溯到
