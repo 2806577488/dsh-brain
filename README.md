@@ -20,6 +20,13 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v3.10.0：阶段 A（P0）人格自动演化角色隔离
+
+- 人格自动演化链路 `Consolidator Batch → maybeUpdateCharacter → characterNeedsRevision → characterRow
+  → runCharacterStep → characterStore.get/save/versions` 全程固定 characterId；多角色未给角色时安全拒绝。
+  Character Store 支持显式 characterId，版本记录 `previous_version`/`evidence_episode_ids`。
+  新增 `v3100-character-isolation.test.mjs`（6 项）；全量 44 入口通过。
+
 ## v3.9.30：认知档案事件带来源
 
 - `cognitive_profile_events.source_episode_id/source_turn_ids` 记录来源 episode/轮次。

@@ -144,6 +144,7 @@ await checkAsync('模型不可用 → 写规则兜底定义并标记 fallback', 
     },
     log,
     mode: 'revise',
+    characterId: 'self',
     payload: { evidenceTurns: 12, evidenceTexts: ['用户：今天开了 12 味药'] },
   })
   assert.equal(result.ok, true)

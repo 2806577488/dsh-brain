@@ -161,34 +161,47 @@ export function createCharacterStore({ db, log, now = () => new Date().toISOStri
        version = ?, source = ?, updated_at = ? WHERE id = ?`,
   )
   const insertVersion = db.prepare(
-    `INSERT OR REPLACE INTO character_versions(character_id, version, definition, reason, evidence_turns, created_at, evidence_turn_ids, source_algorithm, source_model)
-     VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT OR REPLACE INTO character_versions(character_id, version, definition, reason, evidence_turns, created_at, evidence_turn_ids, source_algorithm, source_model, previous_version, evidence_episode_ids)
+     VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   )
   const selectVersions = db.prepare(
     'SELECT * FROM character_versions WHERE character_id = ? ORDER BY version DESC LIMIT ?',
   )
 
+  /** 缺省只用于**单角色 store 直调**兼容；多角色服务面必须显式给 characterId（见 memory.js 包装）。 */
+  function normalizeCharacterId(characterId) {
+    return typeof characterId === 'string' && characterId.trim().length > 0 ? characterId.trim() : DEFAULT_CHARACTER_ID
+  }
+
   /** 确保默认角色存在（幂等；definition 为空表示还没 bootstrap）。 */
-  function ensure({ name = '' } = {}) {
-    const existing = rowToCharacter(selectOne.get(DEFAULT_CHARACTER_ID))
+  function ensure({ name = '', characterId = DEFAULT_CHARACTER_ID } = {}) {
+    const id = normalizeCharacterId(characterId)
+    const existing = rowToCharacter(selectOne.get(id))
     if (existing) return existing
     const at = now()
     const cleanName = String(name ?? '').trim()
-    insert.run(DEFAULT_CHARACTER_ID, cleanName, '', '', 0, 0, 0, 'pending', at, at)
-    log?.('character-created', { id: DEFAULT_CHARACTER_ID, name: cleanName })
-    return rowToCharacter(selectOne.get(DEFAULT_CHARACTER_ID))
+    insert.run(id, cleanName, '', '', 0, 0, 0, 'pending', at, at)
+    log?.('character-created', { id, name: cleanName })
+    return rowToCharacter(selectOne.get(id))
   }
 
-  function get() {
-    return rowToCharacter(selectOne.get(DEFAULT_CHARACTER_ID))
+  function get(characterId = DEFAULT_CHARACTER_ID) {
+    return rowToCharacter(selectOne.get(normalizeCharacterId(characterId)))
   }
 
   /**
    * 保存一版定义（version+1 并写历史）。
    * @param {{definition: string, reason?: string, evidenceTurns?: number, lastEvidenceSeq?: number, name?: string, emoji?: string, source?: string}} input
    */
-  function save(input = {}) {
-    const current = get() ?? ensure()
+  function save(input = {}, characterId = DEFAULT_CHARACTER_ID) {
+    // 支持显式 (characterId, input) 与向后兼容 (input, characterId) 两种调用。
+    if (typeof input === 'string') {
+      const swapped = characterId
+      characterId = input
+      input = swapped !== null && typeof swapped === 'object' ? swapped : {}
+    }
+    const id = normalizeCharacterId(characterId)
+    const current = get(id) ?? ensure({ characterId: id, name: typeof input?.name === 'string' ? input.name : '' })
     const definition = normalizeDefinition(input.definition ?? '')
     if (definition.length === 0) return { ok: false, reason: 'empty-definition', character: current }
     const version = current.version + 1
@@ -199,9 +212,9 @@ export function createCharacterStore({ db, log, now = () => new Date().toISOStri
     const lastEvidenceSeq = Number.isFinite(input.lastEvidenceSeq) ? Number(input.lastEvidenceSeq) : current.lastEvidenceSeq
     db.exec('BEGIN IMMEDIATE')
     try {
-      update.run(name, emoji, definition, evidenceTurns, lastEvidenceSeq, version, input.source ?? 'bootstrap', at, DEFAULT_CHARACTER_ID)
+      update.run(name, emoji, definition, evidenceTurns, lastEvidenceSeq, version, input.source ?? 'bootstrap', at, id)
       insertVersion.run(
-        DEFAULT_CHARACTER_ID,
+        id,
         version,
         definition,
         input.reason ?? 'revise',
@@ -214,6 +227,12 @@ export function createCharacterStore({ db, log, now = () => new Date().toISOStri
         ),
         typeof input.sourceAlgorithm === 'string' && input.sourceAlgorithm.length > 0 ? input.sourceAlgorithm : null,
         typeof input.sourceModel === 'string' && input.sourceModel.length > 0 ? input.sourceModel : null,
+        Number.isFinite(Number(input.previousVersion)) ? Number(input.previousVersion) : null,
+        JSON.stringify(
+          Array.isArray(input.evidenceEpisodeIds)
+            ? input.evidenceEpisodeIds.filter((id) => typeof id === 'string' && id.length > 0).slice(0, 500)
+            : [],
+        ),
       )
       db.exec('COMMIT')
     } catch (error) {
@@ -224,13 +243,14 @@ export function createCharacterStore({ db, log, now = () => new Date().toISOStri
       }
       throw error
     }
-    log?.('character-saved', { version, reason: input.reason ?? 'revise', chars: definition.length, evidenceTurns })
-    return { ok: true, character: get(), version }
+    log?.('character-saved', { characterId: id, version, reason: input.reason ?? 'revise', chars: definition.length, evidenceTurns })
+    return { ok: true, character: get(id), version }
   }
 
   /** 改名字/头像（不产生新版本）。 */
-  function setMeta({ name, emoji } = {}) {
-    const current = get() ?? ensure()
+  function setMeta({ name, emoji } = {}, characterId = DEFAULT_CHARACTER_ID) {
+    const id = normalizeCharacterId(characterId)
+    const current = get(id) ?? ensure({ characterId: id })
     const at = now()
     update.run(
       typeof name === 'string' && name.trim().length > 0 ? name.trim() : current.name,
@@ -241,13 +261,21 @@ export function createCharacterStore({ db, log, now = () => new Date().toISOStri
       current.version,
       current.source,
       at,
-      DEFAULT_CHARACTER_ID,
+      id,
     )
-    return get()
+    return get(id)
   }
 
-  function versions(limit = 10) {
-    return selectVersions.all(DEFAULT_CHARACTER_ID, Math.max(1, Number(limit) || 10)).map((row) => ({
+  function versions(limit = 10, characterId = DEFAULT_CHARACTER_ID) {
+    let id = DEFAULT_CHARACTER_ID
+    let max = limit
+    if (typeof limit === 'string') {
+      id = normalizeCharacterId(limit)
+      max = characterId
+    } else {
+      id = normalizeCharacterId(characterId)
+    }
+    return selectVersions.all(id, Math.max(1, Number(max) || 10)).map((row) => ({
       version: Number(row.version),
       definition: row.definition,
       reason: row.reason,
@@ -262,13 +290,22 @@ export function createCharacterStore({ db, log, now = () => new Date().toISOStri
       })(),
       sourceAlgorithm: typeof row.source_algorithm === 'string' ? row.source_algorithm : null,
       sourceModel: typeof row.source_model === 'string' ? row.source_model : null,
+      previousVersion: row.previous_version === null || row.previous_version === undefined ? null : Number(row.previous_version),
+      evidenceEpisodeIds: (() => {
+        try {
+          const parsed = JSON.parse(row.evidence_episode_ids ?? '[]')
+          return Array.isArray(parsed) ? parsed : []
+        } catch {
+          return []
+        }
+      })(),
       createdAt: row.created_at,
     }))
   }
 
   /** 是否该修订：攒够新证据才动，避免每轮翻烧饼。 */
-  function needsRevision({ evidenceTurns, everyTurns = 6 }) {
-    const current = get()
+  function needsRevision({ evidenceTurns, everyTurns = 6 } = {}, characterId = DEFAULT_CHARACTER_ID) {
+    const current = get(characterId)
     if (!current) return { needed: true, bootstrap: true }
     if (current.version === 0 || current.definition.trim().length === 0) {
       return { needed: true, bootstrap: true }
@@ -292,13 +329,16 @@ export function createCharacterStore({ db, log, now = () => new Date().toISOStri
  * @param {{name?: string, evidenceTurns: number, evidenceTexts: string[]}} input.payload
  * @returns {Promise<{ok: boolean, reason?: string, character?: object}>}
  */
-export async function runCharacterStep({ ctx, config = {}, memory, log, mode, payload, sessionId }) {
+export async function runCharacterStep({ ctx, config = {}, memory, log, mode, payload, sessionId, characterId }) {
+  const scope = typeof characterId === 'string' && characterId.trim().length > 0 ? characterId.trim() : ''
+  // P0：自动人格演化绝不再回退默认 self；没有显式角色作用域就安全拒绝。
+  if (scope.length === 0) return { ok: false, reason: 'character-required' }
   const store = memory?.characters?.()
   if (!store) return { ok: false, reason: 'no-store' }
-  const name = String(payload?.name ?? '').trim() || store.get()?.name || ''
+  const name = String(payload?.name ?? '').trim() || store.get(scope)?.name || ''
   const turns = Number(payload?.evidenceTurns) || 0
   const evidenceTexts = Array.isArray(payload?.evidenceTexts) ? payload.evidenceTexts : []
-  const character = store.ensure({ name })
+  const character = store.ensure({ name, characterId: scope })
 
   const request = mode === 'revise'
     ? buildReviseMessages({ name, current: character.definition, turns, newEvidence: evidenceTexts })
@@ -335,17 +375,22 @@ export async function runCharacterStep({ ctx, config = {}, memory, log, mode, pa
     source = 'fallback'
   }
 
-  const saved = store.save({
-    definition,
-    reason: mode,
-    evidenceTurns: turns,
-    lastEvidenceSeq: Number(payload?.lastEvidenceSeq) || 0,
-    source,
-    evidenceTurnIds: Array.isArray(payload?.evidenceTurnIds) ? payload.evidenceTurnIds : [],
-    sourceAlgorithm: source,
-    sourceModel,
-  })
+  const saved = store.save(
+    {
+      definition,
+      reason: mode,
+      evidenceTurns: turns,
+      lastEvidenceSeq: Number(payload?.lastEvidenceSeq) || 0,
+      source,
+      evidenceTurnIds: Array.isArray(payload?.evidenceTurnIds) ? payload.evidenceTurnIds : [],
+      evidenceEpisodeIds: Array.isArray(payload?.evidenceEpisodeIds) ? payload.evidenceEpisodeIds : [],
+      previousVersion: character.version,
+      sourceAlgorithm: source,
+      sourceModel,
+    },
+    scope,
+  )
   if (!saved.ok) return { ok: false, reason: saved.reason }
-  log?.('character-step', { mode, source, version: saved.version })
+  log?.('character-step', { characterId: scope, mode, source, version: saved.version })
   return { ok: true, character: saved.character, source }
 }

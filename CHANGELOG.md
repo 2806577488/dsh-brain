@@ -1,5 +1,25 @@
 # 变更记录
 
+## v3.10.0 — 阶段 A（P0）：人格自动演化完整角色隔离
+
+- `src/character.js`：Character Store 的 `get/ensure/save/setMeta/versions/needsRevision` 全部接受显式
+  `characterId`；`save` 同时支持 `(characterId, input)`；`runCharacterStep` 必须收到 `characterId`，
+  缺失时返回 `{ok:false, reason:'character-required'}`，不再回退默认 `self`。
+- `src/consolidator.js`：`maybeUpdateCharacter` 传入批次固定的 `characterId`；用
+  `characterTurnCount(characterId)` 代替全局 `counts()`；`characterNeedsRevision(characterId, …)`、
+  `characterRow(characterId)`、`runCharacterStep({characterId})` 全链路固定角色；人格更新占用改为
+  按角色的 Set，不同角色互不阻塞。
+- `src/memory.js`：新增 `characterScopeOrNull`；多角色且未显式给角色时
+  `characterRow()/characterVersions()/saveCharacter()/renameCharacter()/characterNeedsRevision()` 安全拒绝/返回空，
+  不再静默回退 `self`；新增 `characterTurnCount(characterId)`。
+- `src/context.js`：角色注入段按会话绑定角色读取；`/brain who` 传入 sessionId 并固定角色，
+  使用角色轮数统计与角色版本；`/brain character` 未绑定角色时显示明确错误。
+- `src/db.js`：`character_versions` 幂等补列 `previous_version` / `evidence_episode_ids`；
+  角色版本现在同时保存来源轮次、来源 episode、来源模型/算法、更新前版本。
+- 新增 `test/v3100-character-isolation.test.mjs`（6 项：A/B 独立人格、A/B 版本来源隔离、
+  异步切换后仍写 A、多角色缺显式角色安全拒绝、Store 显式角色重载）；全量 **44 个入口**
+  通过（`docs/evidence/full-suite-v3100.txt`）。
+
 ## v3.9.30 — 认知档案事件记录来源 episode 与轮次（P1-02）
 
 - `cognitive_profile_events` 增加 `source_episode_id` / `source_turn_ids`（旧库幂等补列）；

@@ -2264,11 +2264,22 @@ export function createContextService({ ctx, config, log }) {
    * 内容来自 DB 里模型写出的自我定义（不是配置里的人设）；还没 bootstrap 时返回空串。
    * 定义变化很慢（攒够证据才修订），所以放在静态规范之后、动态上下文之前。
    */
-  function characterSectionText() {
+  function characterSectionText(scope) {
     try {
       if (!config.characterEnabled) return ''
       const memory = layer(ctx, 'brainMemory')
-      const character = memory && typeof memory.characterRow === 'function' ? memory.characterRow() : null
+      if (!memory) return ''
+      // P0：角色段必须按当前会话绑定的角色读取；切换到 B 后不能继续注入 A 的“我是谁”。
+      const sessionId = typeof scope?.session?.id === 'string' ? scope.session.id : typeof scope?.sessionId === 'string' ? scope.sessionId : ''
+      let characterId =
+        sessionId.length > 0 && typeof memory.characterForSession === 'function'
+          ? memory.characterForSession(sessionId) ?? ''
+          : ''
+      if (!characterId && typeof memory.identityPolicyNow === 'function' && memory.identityPolicyNow() === 'self-fallback') {
+        characterId = 'self'
+      }
+      if (!characterId) return ''
+      const character = typeof memory.characterRow === 'function' ? memory.characterRow(characterId) : null
       if (!character) return ''
       return renderCharacterSection(character, { maxChars: config.characterMaxChars })
     } catch (error) {
@@ -2319,7 +2330,7 @@ export function createContextService({ ctx, config, log }) {
             systemPrompt.section({
               name: CHARACTER_SECTION_NAME,
               order: config.characterSectionOrder,
-              text: () => characterSectionText(),
+              text: (scope) => characterSectionText(scope),
             }),
           )
           characterRegistered = true
@@ -2563,7 +2574,7 @@ export function buildCommandDefinition({ ctx, config, log }) {
       if (command === 'persona') return personaView({ persona, memory, sessionId })
       if (command === 'profile' || command === '角色') return profileView({ config })
       if (command === 'who' || command === '我') {
-        return whoView({ ctx, memory, config, log, args: args.slice(1) })
+        return whoView({ ctx, memory, config, log, args: args.slice(1), sessionId })
       }
       // v3.7.2（Phase 2 目录级迁移）：拆分医疗语义入口与通用实体入口。
       // `/brain patient` 只属于 medical 领域扩展：域关闭时明确拒绝，**不**退回
@@ -3033,23 +3044,35 @@ function moodView({ mood, memory, sessionId = '' }) {
  * - `/brain who revise`     立刻让模型按对话重写一版（bootstrap 或 revise 自判）
  * - `/brain who name 名字`   改角色名（不产生新版本）
  */
-async function whoView({ ctx, memory, config, log, args }) {
+async function whoView({ ctx, memory, config, log, args, sessionId = '' }) {
   const store = memory && typeof memory.characters === 'function' ? memory.characters() : null
   if (!store) return { kind: 'error', text: missing('记忆') }
   const sub = String(args?.[0] ?? '').toLowerCase()
+  // P0：角色人格命令也必须绑定当前会话的角色；多角色未绑定不得回退 self。
+  let characterId =
+    typeof sessionId === 'string' && sessionId.length > 0 && typeof memory.characterForSession === 'function'
+      ? memory.characterForSession(sessionId) ?? ''
+      : ''
+  if (!characterId && typeof memory.identityPolicyNow === 'function' && memory.identityPolicyNow() === 'self-fallback') {
+    characterId = 'self'
+  }
+  if (!characterId) {
+    return { kind: 'error', text: '无法确定当前会话的角色（多角色部署请先执行 /brain character set <角色 id>）。' }
+  }
 
   if (sub === 'name' || sub === '改名' || sub === 'rename') {
     const name = String(args.slice(1).join(' ') ?? '').trim()
     if (name.length === 0) return { kind: 'error', text: '用法：/brain who name <角色名>' }
-    memory.renameCharacter({ name })
+    memory.renameCharacter({ name }, characterId)
     return { kind: 'success', text: `角色名已改为「${name}」（定义不变）。` }
   }
 
   if (sub === 'revise' || sub === '重写') {
-    const counts = memory.counts()
-    const turns = memory.recentOriginal(8)
+    const totalTurns =
+      typeof memory.characterTurnCount === 'function' ? Number(memory.characterTurnCount(characterId)) || 0 : 0
+    const turns = memory.recentOriginal(8, { sessionId })
     const evidenceTexts = turns.map((turn) => `用户：${oneLine(turn.user ?? '', 120)}\n助手：${oneLine(turn.assistant ?? '', 120)}`)
-    const current = memory.characterRow()
+    const current = memory.characterRow(characterId)
     const mode = current && current.version > 0 ? 'revise' : 'bootstrap'
     const result = await runCharacterStep({
       ctx,
@@ -3057,9 +3080,10 @@ async function whoView({ ctx, memory, config, log, args }) {
       memory,
       log,
       mode,
+      characterId,
       payload: {
         name: current?.name ?? '',
-        evidenceTurns: counts.turns,
+        evidenceTurns: totalTurns,
         evidenceTexts,
         evidenceTurnIds: turns.map((turn) => turn?.id).filter((id) => typeof id === 'string' && id.length > 0),
         lastEvidenceSeq: 0,
@@ -3068,15 +3092,15 @@ async function whoView({ ctx, memory, config, log, args }) {
     if (!result.ok) return { kind: 'error', text: `重写失败：${result.reason ?? '未知原因'}` }
     return {
       kind: 'success',
-      text: [
-        `已按 ${counts.turns} 轮对话${mode === 'bootstrap' ? '写出第一版' : '重写一版'}（来源：${result.source === 'llm' ? '模型' : '规则兜底'}，v${result.character.version}）。`,
+        text: [
+          `已按 ${totalTurns} 轮对话${mode === 'bootstrap' ? '写出第一版' : '重写一版'}（来源：${result.source === 'llm' ? '模型' : '规则兜底'}，v${result.character.version}）。`,
         '',
         result.character.definition,
       ].join('\n'),
     }
   }
 
-  const character = memory.characterRow()
+  const character = memory.characterRow(characterId)
   if (!character || character.version === 0 || character.definition.trim().length === 0) {
     return {
       kind: 'info',
@@ -3092,7 +3116,7 @@ async function whoView({ ctx, memory, config, log, args }) {
     '',
     character.definition,
   ]
-  const versions = memory.characterVersions(3)
+  const versions = memory.characterVersions(characterId, 3)
   if (versions.length > 1) {
     lines.push('', `历史版本：${versions.filter((item) => item.version !== character.version).map((item) => `v${item.version}(${item.reason})`).join(' · ')}`)
   }
@@ -3122,7 +3146,10 @@ function characterView({ memory, sessionId, args, rawArgs }) {
     }
   }
   if (!hasSession) return { kind: 'error', text: '拿不到当前会话 id，看不到绑定的角色。' }
-  const characterId = memory.characterOf(sessionId) || 'self'
+  const characterId = typeof memory.characterForSession === 'function' ? memory.characterForSession(sessionId) : null
+  if (!characterId) {
+    return { kind: 'error', text: '当前会话未绑定角色（多角色部署请先执行 /brain character set <角色 id>）。' }
+  }
   const lines = [
     `当前角色：${characterId}`,
     '',

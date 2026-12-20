@@ -240,7 +240,8 @@ export function createConsolidator({ ctx, config, log }) {
   let disposed = false
   let memoryMissingLogged = false
   /** 角色修订同一时刻只跑一个（模型调用慢，避免攒一堆排队）。 */
-  let characterBusy = false
+  /** v3.10.0（P0）：按角色粒度的异步人格更新占用集合（不同角色互不阻塞，同角色不并发）。 */
+  const characterBusy = new Set()
   /** 实体结构化抽取同一时刻只跑一个。 */
   let entityExtractBusy = false
 
@@ -271,19 +272,24 @@ export function createConsolidator({ ctx, config, log }) {
    * 轮再让模型改写一版。这里**不 await**（模型慢，不能拖住整理），失败只写日志；
    * 同一时刻只跑一个，避免堆积。
    */
-  function maybeUpdateCharacter(memory, turns, sessionId) {
-    if (config?.characterEnabled === false || characterBusy) return
+  function maybeUpdateCharacter(memory, turns, sessionId, characterId) {
+    if (config?.characterEnabled === false) return
+    if (typeof characterId !== 'string' || characterId.trim().length === 0) return
+    const scope = characterId.trim()
+    if (characterBusy.has(scope)) return
     if (!memory || typeof memory.characterNeedsRevision !== 'function') return
-    const totalTurns = typeof memory.counts === 'function' ? Number(memory.counts().turns) || 0 : 0
+    // P0：不得用全库 counts() 决定某个角色是否该修订；只统计该角色的原始轮次。
+    const totalTurns =
+      typeof memory.characterTurnCount === 'function' ? Number(memory.characterTurnCount(scope)) || 0 : 0
     const everyTurns = Math.max(1, Number(config?.characterReviseEveryTurns) || 6)
     let decision
     try {
-      decision = memory.characterNeedsRevision(totalTurns, everyTurns)
+      decision = memory.characterNeedsRevision(scope, totalTurns, everyTurns)
     } catch {
       return
     }
     if (!decision?.needed) return
-    characterBusy = true
+    characterBusy.add(scope)
     const evidenceTurns = (Array.isArray(turns) ? turns : []).slice(-8)
     const evidenceTexts = evidenceTurns
       .map((turn) => `用户：${oneLine(turn.user, 120)}\n助手：${oneLine(turn.assistant, 120)}`)
@@ -300,9 +306,10 @@ export function createConsolidator({ ctx, config, log }) {
           memory,
           log,
           sessionId,
+          characterId: scope,
           mode: decision.bootstrap ? 'bootstrap' : 'revise',
           payload: {
-            name: typeof memory.characterRow === 'function' ? memory.characterRow()?.name ?? '' : '',
+            name: typeof memory.characterRow === 'function' ? memory.characterRow(scope)?.name ?? '' : '',
             evidenceTurns: totalTurns,
             evidenceTexts,
             evidenceTurnIds,
@@ -312,7 +319,7 @@ export function createConsolidator({ ctx, config, log }) {
       )
       .catch((error) => log('character-step-failed', { message: error?.message ?? String(error) }))
       .finally(() => {
-        characterBusy = false
+        characterBusy.delete(scope)
       })
   }
 
@@ -671,7 +678,7 @@ export function createConsolidator({ ctx, config, log }) {
     }
 
     // v2.2.0：睡眠期顺带维护「我是谁」（不 await：模型慢，不能拖住整理）。
-    maybeUpdateCharacter(memory, turns, sessionId)
+    maybeUpdateCharacter(memory, turns, sessionId, characterId)
     // v2.3.0：睡眠期结构化巩固（把对话抽成对象字段；只受 entityExtractMode 控制）。
     maybeExtractEntityFacts(memory, turns, sessionId, scope, characterId)
 

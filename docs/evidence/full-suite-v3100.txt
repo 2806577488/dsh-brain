@@ -38,4 +38,8 @@ PASS test\smoke.mjs
 PASS test\e2e.mjs
 PASS test\v390-ownership.test.mjs
 PASS test\v390-consolidate.test.mjs
-TOTAL=40 FAIL=0
+PASS test\v3917-bundle-auth.test.mjs
+PASS test\v3924-crash-recovery.test.mjs
+PASS test\v3926-assessment-staleness.test.mjs
+PASS test\v3100-character-isolation.test.mjs
+TOTAL=44 FAIL=0

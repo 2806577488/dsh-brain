@@ -4193,6 +4193,15 @@ export function createMemoryService({ ctx, config, log, dir }) {
     }
   }
 
+  /**
+   * v3.10.0（P0）：角色档案接口的作用域解析。显式 characterId 优先；
+   * 未给时仅在**单角色 self-fallback 策略**下回落 self；多角色部署返回 null（安全拒绝）。
+   */
+  function characterScopeOrNull(characterId) {
+    if (typeof characterId === 'string' && characterId.trim().length > 0) return characterId.trim()
+    return identityPolicyNow() === 'self-fallback' ? DEFAULT_CHARACTER_ID : null
+  }
+
   const service = {
     name: 'dsh-memory',
     config,
@@ -4329,29 +4338,80 @@ export function createMemoryService({ ctx, config, log, dir }) {
       }
       return characters
     },
-    character() {
+    character(characterId) {
       const store = service.characters()
-      return store ? store.get() : null
+      const scope = characterScopeOrNull(characterId)
+      return store && scope !== null ? store.get(scope) : null
     },
-    characterVersions(limit = 10) {
+    characterVersions(characterIdOrLimit = 10, maybeLimit = 10) {
+      let requested
+      let limit = 10
+      if (typeof characterIdOrLimit === 'string') {
+        requested = characterIdOrLimit
+        limit = Number(maybeLimit) || 10
+      } else {
+        limit = Number(characterIdOrLimit) || 10
+        if (typeof maybeLimit === 'string') requested = maybeLimit
+      }
+      const scope = characterScopeOrNull(requested)
       const store = service.characters()
-      return store ? store.versions(limit) : []
+      return store && scope !== null ? store.versions(limit, scope) : []
     },
-    saveCharacter(input) {
+    saveCharacter(inputOrCharacterId, maybeInput) {
+      let requested
+      let input
+      if (typeof inputOrCharacterId === 'string') {
+        requested = inputOrCharacterId
+        input = maybeInput !== null && typeof maybeInput === 'object' ? maybeInput : {}
+      } else {
+        input = inputOrCharacterId !== null && typeof inputOrCharacterId === 'object' ? inputOrCharacterId : {}
+        if (typeof maybeInput === 'string') requested = maybeInput
+      }
+      const scope = characterScopeOrNull(requested)
       const store = service.characters()
-      return store ? store.save(input) : { ok: false, reason: 'no-store' }
+      if (!store) return { ok: false, reason: 'no-store' }
+      if (scope === null) return { ok: false, reason: 'character-required' }
+      return store.save(input, scope)
     },
-    renameCharacter({ name, emoji } = {}) {
+    renameCharacter(input = {}, characterId) {
+      const scope = characterScopeOrNull(characterId)
       const store = service.characters()
-      return store ? store.setMeta({ name, emoji }) : null
+      if (!store) return null
+      if (scope === null) return null
+      return store.setMeta(input, scope)
     },
-    characterNeedsRevision(evidenceTurns, everyTurns = 6) {
+    characterNeedsRevision(evidenceTurnsOrCharacterId, everyTurns = 6, maybeCharacterId) {
+      let characterId
+      let evidenceTurns
+      let every = 6
+      if (typeof evidenceTurnsOrCharacterId === 'string') {
+        characterId = evidenceTurnsOrCharacterId
+        evidenceTurns = everyTurns
+        every = Number.isFinite(Number(maybeCharacterId)) ? Number(maybeCharacterId) : 6
+      } else {
+        evidenceTurns = evidenceTurnsOrCharacterId
+        every = Number.isFinite(Number(everyTurns)) ? Number(everyTurns) : 6
+        if (typeof maybeCharacterId === 'string') characterId = maybeCharacterId
+      }
+      const scope = characterScopeOrNull(characterId)
       const store = service.characters()
-      return store ? store.needsRevision({ evidenceTurns, everyTurns }) : { needed: false }
+      if (!store) return { needed: false, reason: 'no-store' }
+      if (scope === null) return { needed: false, reason: 'character-required' }
+      return store.needsRevision({ evidenceTurns, everyTurns: every }, scope)
+    },
+    /** P0：按角色统计原始轮数（人格自动演化不得使用全库 counts()）。 */
+    characterTurnCount(characterId) {
+      const scope = characterScopeOrNull(characterId)
+      if (!handle || scope === null) return null
+      try {
+        return Number(handle.prepare('SELECT COUNT(*) AS c FROM memory_turns WHERE character_id = ?').get(scope)?.c) || 0
+      } catch {
+        return null
+      }
     },
     /** 角色定义（给 context 层渲染注入段用）。 */
-    characterRow() {
-      return service.character()
+    characterRow(characterId) {
+      return service.character(characterId)
     },
     // v2.3.5（P0.5）：会话 → 角色绑定。
     characterOf,
