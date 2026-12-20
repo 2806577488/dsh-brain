@@ -224,6 +224,46 @@ try {
     assert.equal(bad.ok, false)
     assert.equal(bad.reason, 'unsupported-expand-kind')
   })
+
+  check('召回缓存按角色复用且返回副本：调用方修改结果不污染缓存，另一角色不复用', () => {
+    const before = memory.recallIndexStats('c-B').cacheHits
+    const first = memory.recallSearch({ sessionId: 's-Bperf', query: '性能测试主题', limit: 5 })
+    const second = memory.recallSearch({ sessionId: 's-Bperf', query: '性能测试主题', limit: 5 })
+    const after = memory.recallIndexStats('c-B').cacheHits
+    assert.equal(first.ok, true)
+    assert.equal(second.ok, true)
+    assert.ok(after > before, '第二次同角色同查询应命中角色作用域缓存')
+    second.evidence[0].user = 'CALLER-MUTATED'
+    const third = memory.recallSearch({ sessionId: 's-Bperf', query: '性能测试主题', limit: 5 })
+    assert.notEqual(third.evidence[0].user, 'CALLER-MUTATED')
+    // 另一角色即使同 query 也不能命中 c-B 的缓存（A 数据无该主题）。
+    const otherRole = memory.recallSearch({ sessionId: 's-A1', query: '性能测试主题', limit: 5 })
+    if (otherRole.ok) {
+      assert.ok(otherRole.evidence.every((item) => item.characterId === 'c-A'))
+      assert.ok(!otherRole.evidence.some((item) => item.id.startsWith('turn-perf-')))
+    } else {
+      assert.equal(otherRole.reason, 'no-evidence')
+    }
+  })
+
+  check('索引整表损坏：搜索明确报错，recallRebuildIndex 仅重建索引后原文不变且恢复可查', () => {
+    const before = db
+      .prepare("SELECT COUNT(*) AS c, COALESCE(SUM(LENGTH(user_text)),0) AS len FROM memory_turns WHERE character_id = 'c-B'")
+      .get()
+    db.exec('DROP TABLE memory_search_terms')
+    const broken = memory.recallSearch({ sessionId: 's-Bperf', query: 'perf1998', limit: 5 })
+    assert.equal(broken.ok, false)
+    assert.equal(broken.reason, 'index-or-query-failed')
+    const rebuilt = memory.recallRebuildIndex('c-B')
+    assert.ok(rebuilt >= LARGE)
+    const after = db
+      .prepare("SELECT COUNT(*) AS c, COALESCE(SUM(LENGTH(user_text)),0) AS len FROM memory_turns WHERE character_id = 'c-B'")
+      .get()
+    assert.deepEqual(after, before)
+    const restored = memory.recallSearch({ sessionId: 's-Bperf', query: 'perf1998', limit: 5 })
+    assert.equal(restored.ok, true)
+    assert.equal(restored.evidence.some((item) => item.id === 'turn-perf-1998'), true)
+  })
 } finally {
   try {
     closeAllDatabases()

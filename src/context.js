@@ -2464,7 +2464,21 @@ export function createContextService({ ctx, config, log }) {
           : null
       if (!characterId) return { ok: false, reason: 'character-required', evidence: [], text: '' }
       const mode = options.mode === 'original' ? 'original' : 'search'
-      const query = String(options.query ?? options.text ?? '').trim()
+      let query = String(options.query ?? options.text ?? '').trim()
+      // v3.12.6：任务变化/未显式给 query 时，可从当前工作记忆锚点重建检索线索。
+      if (query.length === 0 && options.useAnchors !== false && typeof memory.recallAnchors === 'function') {
+        try {
+          const anchors = memory.recallAnchors({ sessionId })
+          const parts = []
+          for (const anchor of anchors) {
+            if (anchor.kind === 'task') parts.push(typeof anchor.value === 'string' ? anchor.value : anchor.key)
+            else if (anchor.kind === 'topic' || anchor.kind === 'question' || anchor.kind === 'clue') parts.push(anchor.key)
+          }
+          query = parts.join(' ').trim()
+        } catch {
+          query = ''
+        }
+      }
       const limit = Math.max(1, Math.min(20, Number(options.limit) || 5))
       const result = Array.isArray(options.evidence)
         ? { ok: true, evidence: options.evidence, total: options.evidence.length }
@@ -2529,6 +2543,7 @@ export function createContextService({ ctx, config, log }) {
         ok: true,
         mode,
         characterId,
+        query,
         evidence,
         text: lines.join('\n'),
         total: result.total ?? evidence.length,

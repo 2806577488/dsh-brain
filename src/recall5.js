@@ -10,6 +10,10 @@ import { createHash } from 'node:crypto'
 
 const SEARCH_SOURCES = ['turn']
 const ANCHOR_KINDS = ['task', 'topic', 'entity', 'episode', 'question', 'recalled_ref', 'inference', 'clue']
+const SEARCH_SCHEMA_SQL =
+  "CREATE TABLE IF NOT EXISTS memory_search_terms (character_id TEXT NOT NULL, source_type TEXT NOT NULL DEFAULT 'turn', source_id TEXT NOT NULL, term TEXT NOT NULL, weight REAL NOT NULL DEFAULT 1, updated_at TEXT NOT NULL, PRIMARY KEY(character_id, source_type, source_id, term))"
+const SEARCH_INDEX_SQL =
+  'CREATE INDEX IF NOT EXISTS idx_memory_search_terms_lookup ON memory_search_terms(character_id, source_type, term)'
 
 function parseCursor(value) {
   const number = Number.isFinite(Number(value)) ? Math.floor(Number(value)) : 0
@@ -40,6 +44,20 @@ function turnRowToEvidence(row, { score = 0, matchedTerms = [] } = {}) {
 
 export function createRecall5Store({ handle, log = () => {}, now = () => new Date().toISOString() }) {
   const db = handle.db
+  // v3.12.6（P1/Phase 5 性能）：召回结果缓存必须按角色作用域；缓存丢失/失效不影响长期记忆。
+  const searchCache = new Map()
+  const cacheStats = { hits: 0, misses: 0 }
+  const cloneResult = (value) => JSON.parse(JSON.stringify(value))
+  const clearSearchCache = () => searchCache.clear()
+  function ensureSearchSchema() {
+    try {
+      db.exec(SEARCH_SCHEMA_SQL)
+      db.exec(SEARCH_INDEX_SQL)
+    } catch (error) {
+      log('recall5-index-schema-ensure-failed', { message: error?.message ?? String(error) })
+    }
+  }
+  ensureSearchSchema()
   const insertTerm = db.prepare(
     `INSERT OR REPLACE INTO memory_search_terms(character_id, source_type, source_id, term, weight, updated_at)
      VALUES(?, 'turn', ?, ?, ?, ?)`,
@@ -71,6 +89,7 @@ export function createRecall5Store({ handle, log = () => {}, now = () => new Dat
         const at = now()
         for (const term of terms) insertTerm.run(characterId, id, term, 1, at)
       })
+      clearSearchCache()
       return terms.length
     } catch (error) {
       log('recall5-index-failed', { characterId, turnId: id, message: error?.message ?? String(error) })
@@ -127,6 +146,7 @@ export function createRecall5Store({ handle, log = () => {}, now = () => new Dat
     const role = typeof characterId === 'string' && characterId.length > 0 ? characterId : null
     let indexed = 0
     try {
+      ensureSearchSchema()
       handle.transaction(() => {
         if (role === null) db.prepare("DELETE FROM memory_search_terms WHERE source_type = 'turn'").run()
         else db.prepare("DELETE FROM memory_search_terms WHERE character_id = ? AND source_type = 'turn'").run(role)
@@ -139,6 +159,7 @@ export function createRecall5Store({ handle, log = () => {}, now = () => new Dat
         }
       })
       log('recall5-index-rebuilt', { characterId: role, turns: indexed })
+      clearSearchCache()
       return indexed
     } catch (error) {
       log('recall5-index-rebuild-failed', { characterId: role, message: error?.message ?? String(error) })
@@ -158,7 +179,13 @@ export function createRecall5Store({ handle, log = () => {}, now = () => new Dat
             WHERE (? IS NULL OR t.character_id = ?)`,
         )
         .get(characterId ?? null, characterId ?? null).c
-      return { terms: Number(terms) || 0, indexedTurns: Number(turns) || 0 }
+      return {
+        terms: Number(terms) || 0,
+        indexedTurns: Number(turns) || 0,
+        cacheEntries: searchCache.size,
+        cacheHits: cacheStats.hits,
+        cacheMisses: cacheStats.misses,
+      }
     } catch {
       return { terms: 0, indexedTurns: 0 }
     }
@@ -180,6 +207,12 @@ export function createRecall5Store({ handle, log = () => {}, now = () => new Dat
     if (q.length === 0) return { ok: false, reason: 'query-required', evidence: [], total: 0 }
     const max = Math.min(100, Math.max(1, Number(limit) || 10))
     const offset = parseCursor(cursor)
+    const cacheKey = `${role}\u0000${q}\u0000${max}\u0000${offset}\u0000${exactOnly ? 1 : 0}`
+    if (searchCache.has(cacheKey)) {
+      cacheStats.hits += 1
+      return cloneResult(searchCache.get(cacheKey))
+    }
+    cacheStats.misses += 1
     try {
       ensureTurnIndex(role)
       const terms = queryTerms(q)
@@ -212,7 +245,10 @@ export function createRecall5Store({ handle, log = () => {}, now = () => new Dat
         }
       }
       if (hits.size === 0) {
-        return { ok: false, reason: 'no-evidence', query: q, evidence: [], total: 0, nextCursor: null, hasMore: false, terms }
+        const result = { ok: false, reason: 'no-evidence', query: q, evidence: [], total: 0, nextCursor: null, hasMore: false, terms }
+        if (searchCache.size >= 256) searchCache.delete(searchCache.keys().next().value)
+        searchCache.set(cacheKey, cloneResult(result))
+        return result
       }
       // 批量取原文（避免对每个候选反复 prepare/execute；候选数可能上千）。
       const rowsById = new Map()
@@ -269,7 +305,7 @@ export function createRecall5Store({ handle, log = () => {}, now = () => new Dat
         turnRowToEvidence(item.row, { score: item.score, matchedTerms: matchedBySource.get(item.row.id) ?? [] }),
       )
       const nextCursor = offset + max < total ? String(offset + max) : null
-      return {
+      const result = {
         ok: true,
         query: q,
         terms,
@@ -278,6 +314,9 @@ export function createRecall5Store({ handle, log = () => {}, now = () => new Dat
         nextCursor,
         hasMore: nextCursor !== null,
       }
+      if (searchCache.size >= 256) searchCache.delete(searchCache.keys().next().value)
+      searchCache.set(cacheKey, cloneResult(result))
+      return cloneResult(result)
     } catch (error) {
       log('recall5-search-failed', { characterId: role, message: error?.message ?? String(error) })
       return { ok: false, reason: 'index-or-query-failed', error: error?.message ?? String(error), evidence: [], total: 0 }

@@ -1,5 +1,17 @@
 # 变更记录
 
+## v3.12.6 — Phase 5：角色作用域召回缓存、索引整表损坏重建、锚点驱动追加召回
+
+- `recall5.js`：`searchTurns` 增加角色作用域结果缓存（key 含 characterId/query/limit/cursor/exactOnly，
+  返回深拷贝防调用方污染；新索引/重建时失效；上限 256；`recallIndexStats` 暴露 cacheEntries/cacheHits/
+  cacheMisses）；缓存失效不影响长期原文。
+- `recallRebuildIndex` 可用内置 DDL 重新创建被破坏/缺失的 `memory_search_terms` 及索引；整表删除后
+  未缓存查询明确返回 `index-or-query-failed`，重建后恢复可查（`v3123` 第 8 项验证）。
+- `context.recallEvidence` 未显式提供 query 时可从当前锚点的 task/topic/question/clue 组合检索线索；
+  `recallAnchorRebuild` 改变任务后可重新组织上下文（`v3124` 第 4 项验证）。
+- `v3123` 8 项、`v3124` 4 项；全量 **53 个入口**通过（`docs/evidence/full-suite-v3126.txt`）；
+  基准见 `docs/evidence/phase5-benchmark-v3126.txt`。
+
 ## v3.12.5 — Phase 5 修复：turn 展开分页
 
 - `recallExpand({kind:'turn'})` 由固定截断改为使用统一 `pageEvidence`：返回 `total/nextCursor/hasMore`，

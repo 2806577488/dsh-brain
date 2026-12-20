@@ -104,6 +104,24 @@ try {
     const after = tables.map((table) => db.prepare(`SELECT COUNT(*) AS c FROM ${table}`).get().c)
     assert.deepEqual(after, before)
   })
+
+  check('任务变化时 context.recallEvidence 可从重建锚点（task/topic）生成检索线索并追加召回', () => {
+    const context = createContextService({
+      ctx: { get: (name) => (name === 'brainMemory' ? memory : undefined) },
+      config: normalizeContextConfig({ ...DEFAULT_CONTEXT_CONFIG, commandEnabled: false }).config,
+      log: () => {},
+    })
+    memory.recallAnchorRebuild({ sessionId: 's-A', task: '找回第二种设计不采用的理由' })
+    const tables = ['memory_turns', 'memory_episodes', 'entities', 'beliefs']
+    const before = tables.map((table) => db.prepare(`SELECT COUNT(*) AS c FROM ${table}`).get().c)
+    const result = context.recallEvidence({ sessionId: 's-A', limit: 5 })
+    assert.equal(result.ok, true, JSON.stringify(result))
+    assert.ok(typeof result.query === 'string' && result.query.length > 0)
+    assert.ok(result.query.includes('第二种设计'))
+    assert.ok(result.evidence.some((item) => item.id === turn.id && item.trust === 'verified-original'))
+    const after = tables.map((table) => db.prepare(`SELECT COUNT(*) AS c FROM ${table}`).get().c)
+    assert.deepEqual(after, before)
+  })
 } finally {
   try {
     closeAllDatabases()
