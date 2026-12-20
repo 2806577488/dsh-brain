@@ -20,6 +20,11 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v3.9.16：事实多来源证据
+
+- 新增 `memory_fact_evidence`（同一事实可有多轮/多算法证据）；`reset` 一并清理。
+  全量 40 入口通过。
+
 ## v3.9.15：摘要版本带来源轮次
 
 - `memory_summary_versions.source_turn_ids` 记录本版摘要来源轮次；consolidator/runSummary 传入。

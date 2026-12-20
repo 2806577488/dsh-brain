@@ -153,6 +153,11 @@ try {
       assert.ok(fact.source_turn_id && fact.source_turn_id.startsWith('turn-s-mix-'), JSON.stringify(fact))
       assert.equal(fact.source_algorithm, 'rule')
     }
+    const evidence = db
+      .prepare("SELECT fact_id, turn_id, algorithm FROM memory_fact_evidence WHERE turn_id LIKE 'turn-s-mix-%'")
+      .all()
+    assert.ok(evidence.length >= sourced.length, '事实没有追加多来源证据')
+    assert.ok(evidence.every((item) => item.algorithm === 'rule'))
   })
 
   // ── 2. 下游写入期间发生角色切换：仍归批次固定角色 ─────────────────────────

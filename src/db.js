@@ -127,6 +127,18 @@ const SCHEMA_SQL = [
      meta TEXT
    )`,
   MEMORY_FACTS_SQL,
+  // v3.9.16（任务书 P1-02）：事实的多来源证据（同一事实可被多轮/多次抽取支持）。
+  `CREATE TABLE IF NOT EXISTS memory_fact_evidence (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     fact_id TEXT NOT NULL,
+     character_id TEXT NOT NULL,
+     turn_id TEXT,
+     session_id TEXT,
+     source_kind TEXT,
+     algorithm TEXT,
+     created_at TEXT NOT NULL,
+     UNIQUE(fact_id, turn_id)
+   )`,
   `CREATE TABLE IF NOT EXISTS memory_summaries (
      character_id TEXT NOT NULL,
      side TEXT NOT NULL CHECK(side IN ('user','self')),

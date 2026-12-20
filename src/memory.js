@@ -2398,6 +2398,34 @@ export function createMemoryService({ ctx, config, log, dir }) {
     let added = 0
     let merged = 0
     let evicted = 0
+    // v3.9.16（P1-02）：每次事实被某轮/某算法支持时追加证据行（不覆盖旧证据）。
+    let evidenceStmt = null
+    try {
+      evidenceStmt = handle.prepare(
+        `INSERT OR IGNORE INTO memory_fact_evidence(fact_id, character_id, turn_id, session_id, source_kind, algorithm, created_at)
+         VALUES(?, ?, ?, ?, ?, ?, ?)`,
+      )
+    } catch {
+      evidenceStmt = null
+    }
+    const recordEvidence = (factId, characterId, item, at) => {
+      if (evidenceStmt === null) return
+      const turnId = typeof item?.sourceTurnId === 'string' && item.sourceTurnId.length > 0 ? item.sourceTurnId : null
+      if (turnId === null) return
+      try {
+        evidenceStmt.run(
+          factId,
+          characterId,
+          turnId,
+          typeof item?.sourceSession === 'string' ? item.sourceSession : null,
+          normalizeFactSource(item?.sourceKind),
+          typeof item?.sourceAlgorithm === 'string' ? item.sourceAlgorithm : null,
+          at,
+        )
+      } catch (error) {
+        log('fact-evidence-failed', { factId, message: error?.message ?? String(error) })
+      }
+    }
     // v2.5.0（Phase 1）：**按角色**加载事实池；淘汰也只能发生在当前角色的池子里。
     // 旧实现 `facts(side)` 是"所有角色一个池"，A 写满会把 B 的事实淘汰掉（P1-1）。
     const rowsByCharacter = new Map()
@@ -2462,6 +2490,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
           )
           .run(nextWeight, nextHits, now, sourceTurnId, sourceAlgorithm, match.id)
         Object.assign(match, { weight: nextWeight, hits: nextHits })
+        recordEvidence(match.id, characterId, item, now)
         merged += 1
         continue
       }
@@ -2507,10 +2536,12 @@ export function createMemoryService({ ctx, config, log, dir }) {
             .prepare('UPDATE memory_facts SET hits = hits + 1, weight = ?, last_seen_at = ? WHERE id = ?')
             .run(Math.min(1, (Number(existing.weight) || 0.5) + 0.04), now, existing.id)
           merged += 1
+          recordEvidence(existing.id, characterId, item, now)
         }
         continue
       }
       rows.push(fact)
+      recordEvidence(fact.id, characterId, item, now)
       added += 1
     }
     // v3.9.0（任务书 P1-03）：不再因 maxFactsPerSide 删除事实。上限只影响注入/召回配额，
@@ -3972,6 +4003,7 @@ export function createMemoryService({ ctx, config, log, dir }) {
     handle.transaction(() => {
       handle.db.exec('DELETE FROM memory_turns')
       handle.db.exec('DELETE FROM memory_facts')
+      handle.db.exec('DELETE FROM memory_fact_evidence')
       handle.db.exec('DELETE FROM memory_summaries')
       handle.db.exec('DELETE FROM memory_summary_versions')
       handle.db.exec('DELETE FROM memory_episodes')

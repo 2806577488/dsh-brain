@@ -1,5 +1,14 @@
 # 变更记录
 
+## v3.9.16 — 事实多来源证据表（P1-02）
+
+- 新增 `memory_fact_evidence`：事实每次被某轮/某算法支持时追加一行
+  （fact_id、character_id、turn_id、session_id、source_kind、algorithm、created_at），
+  同一事实可被多轮证据支持且不覆盖旧证据；UNIQUE(fact_id,turn_id) 幂等。
+- 合并/新增/UNIQUE 忽略的写入路径都会追加证据；`reset` 一并清理；`v390-consolidate`
+  校验规则事实带证据行。
+- 全量 40 入口通过（`docs/evidence/full-suite-v3160.txt`）。
+
 ## v3.9.15 — 摘要版本记录来源轮次（P1-02）
 
 - `memory_summary_versions` 增加 `source_turn_ids`（旧库幂等补列）；`setSummaryForCharacter`
