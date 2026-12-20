@@ -1,5 +1,12 @@
 # 变更记录
 
+## v3.9.29 — Pending 先落库成功再进内存，消除“内存有待配对、DB 没有”的窗口（P1-03）
+
+- `collect.rememberPending` 改为先调用 `setPending`（同步 SQLite 写入）；只有写库成功
+  才更新内存 Pending Map；写库失败不置内存、水位不推进（collect 根据 persisted 返回，等待重放）。
+- 旧注释里“超长从头部截掉”已清理（v3.9.1 起已不截断）。
+- 全量 43 个入口通过（`docs/evidence/full-suite-v3929.txt`）。
+
 ## v3.9.28 — LLM 实体事实单轮批次挂来源轮次/会话（P1-02）
 
 - `entityApplyExtraction` 透传 `turnId` / `sessionId` 到 `entities.applyExtraction` / `addFact`；

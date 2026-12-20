@@ -1,9 +1,9 @@
-# 未完成项与风险报告（v3.9.28）
+# 未完成项与风险报告（v3.9.29）
 
-**版本：** v3.9.28
-**代码提交：** `0574efb`（tag `v3.9.28`）
+**版本：** v3.9.29
+**代码提交：** 以 tag `v3.9.29` 为准（见文末证据）
 **Schema 版本：** `SCHEMA_VERSION = 14`（全部变更为幂等 additive migration，未整体升级）
-**测试基线：** 43 个入口全过（原 38 + 5 个任务书回归文件，`docs/evidence/full-suite-v3928.txt`）
+**测试基线：** 43 个入口全过（原 38 + 5 个任务书回归文件，`docs/evidence/full-suite-v3929.txt`）
 **依据：** 用户《dsh-brain：Phase 1–4 跨阶段完整性修复与长期记忆架构升级任务书》及
 `docs/reports/taskbook-v390-audit.md`（独立审计摘要）。
 
@@ -64,8 +64,9 @@
 - `removeFact` 已有隔离区审计副本（v3.9.4）；S9 旧库合并前已保存旧重复行副本（v3.9.4），
   被淘汰的旧评估也已留隔离区审计副本（v3.9.18）；共享快照重交付/撤销前已保留不可变历史（v3.9.7），
   共享评估带正文哈希，内容变更后旧评估保留但 `stale=true`（v3.9.26）；仍不自动重新评估（需显式重新评估）。
-- 采集 `pending` 原文未入库前的内存 Pending 状态（进程崩溃窗口）仍仅内存 Map；
-  已补真实进程崩溃注入测试（v3.9.24，事务中途 exit(9) 后回滚验证）。
+- 采集 `pending` 改为先写 DB 成功再更新内存 Map（v3.9.29），写库失败不置内存、不推进水位；
+  仍无法覆盖 SQLite COMMIT 与 DSH 事件重放之间极短的 Host 窗口（需 Host 支持）；已补真实进程崩溃注入测试
+  （v3.9.24，事务中途 exit(9) 后回滚验证）。
 
 ### 部署 / 设计占位
 - 必须配置审批密钥（`approvalKey` / `DSH_BRAIN_APPROVAL_KEY` / `DSH_BRAIN_APPROVAL_KEY_FILE`），
@@ -74,7 +75,7 @@
 
 ## 4. 验证与证据
 
-- 全量：`docs/evidence/full-suite-v3928.txt`（43 个入口全过）
+- 全量：`docs/evidence/full-suite-v3929.txt`（43 个入口全过）
 - 任务书回归：`test/v390-ownership.test.mjs`（12 项：Pending 归属、未认领、重启恢复、wm 焦点隔离、P0-03 裸 ID 拒绝、Pending 合并完整、reset 备份失败中止、摘要不截断、摘要版本历史）、
   `test/v390-consolidate.test.mjs`（3 项：混合角色拆批、处理中切换绑定仍归原角色、失败整批回滚重试）、
   `test/v3917-bundle-auth.test.mjs`（8 项：五插件身份/门面/隔离/真实插件与 UI）、

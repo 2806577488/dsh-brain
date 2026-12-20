@@ -209,9 +209,9 @@ export function createCollector({ ctx, config, log, onTurn, onSystemEvent, resol
   /**
    * 记住待配对用户消息并落库。
    *
-   * 连发两条用户消息（助手还没回复）时**追加**而不是覆盖：旧实现直接覆盖，
-   * 前一条人类消息会静默丢失。合并后的总长受 `maxTextChars` 限制，
-   * 超限时从头部截掉旧内容（最新一句优先），并落一条 `pending-appended` 诊断日志。
+     * 连发两条用户消息（助手还没回复）时**追加**而不是覆盖；旧实现直接覆盖会让
+     * 前一条人类消息静默丢失。v3.9.1 起不再截掉旧内容（全部保留）。
+     * v3.9.29 起先落 DB 成功后才写内存 Map：DB 写入失败不留下“只在内存”的 Pending。
    */
   function rememberPending(sessionId, event, text, seq, characterId) {
     const key = pendingKey(sessionId, characterId)
@@ -238,7 +238,6 @@ export function createCollector({ ctx, config, log, onTurn, onSystemEvent, resol
         dropped: 0,
       })
     }
-    pending.set(key, { text: merged, seq, characterId })
     let persisted = true
     try {
       setPending?.(sessionId, { text: merged, seq, at: new Date().toISOString(), characterId })
@@ -246,6 +245,9 @@ export function createCollector({ ctx, config, log, onTurn, onSystemEvent, resol
       persisted = false
       log('collect-pending-failed', { sessionId, message: error?.message ?? String(error) })
     }
+    // v3.9.29（P1-03）：只有 DB 持久化成功才进内存 Pending；
+    // 写库失败时保持原状态，水位不推进（collect 检查 persisted），不会造成“内存有、库里没有”。
+    if (persisted) pending.set(key, { text: merged, seq, characterId })
     return persisted
   }
 

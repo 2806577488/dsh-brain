@@ -20,6 +20,10 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v3.9.29：Pending 先落库后进内存
+
+- `rememberPending` DB 写入成功后才更新内存 Pending；写库失败不推进水位。全量 43 入口通过。
+
 ## v3.9.28：实体事实记录单轮来源
 
 - 单轮 LLM 结构化实体抽取的 `entity_facts.turn_id/session_id` 写入该轮/会话；多轮保持 NULL。
