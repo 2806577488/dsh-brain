@@ -1,5 +1,13 @@
 # 变更记录
 
+## v3.9.18 — 共享合并淘汰的旧评估保留审计副本（P1-03）
+
+- S9 旧库合并重复共享快照时，被淘汰的旧 `shared_knowledge_assessments` 评估在删除前
+  写入 `memory_quarantine`（reason=`shared-assessment-superseded`，payload=完整旧评估行）；
+  仍保留的评估照常迁移到保留快照。
+- 测试：`followup-v382` 新增「保留行上更旧评估被淘汰但保留审计副本」断言；全量 41 入口通过
+  （`docs/evidence/full-suite-v3918.txt`）。
+
 ## v3.9.17 — 五插件内部认证（P0-03，按用户限定的五插件范围）
 
 - 新增 `src/bundle-auth.js`：每个插件在 apply 时认领本 `ctx` 内唯一的不可伪造身份令牌，

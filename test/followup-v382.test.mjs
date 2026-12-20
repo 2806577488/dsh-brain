@@ -603,6 +603,12 @@ try {
          assessment_id, shared_knowledge_id, recipient_character_id, assessment, confidence, note, created_at, updated_at)
        VALUES('assess-old-a', 'shared-old-a', 'c-B', 'accepted', 0.7, '旧评估', '2026-01-02T00:00:00.000Z', '2026-01-02T00:00:00.000Z')`,
     ).run()
+    // v3.9.18（P1-03）：保留行上更旧的评估会在合并时被淘汰，必须先留审计副本。
+    h1.db.prepare(
+      `INSERT INTO shared_knowledge_assessments(
+         assessment_id, shared_knowledge_id, recipient_character_id, assessment, confidence, note, created_at, updated_at)
+       VALUES('assess-keep-b', 'shared-old-b', 'c-B', 'uncertain', 0.4, '更旧评估', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`,
+    ).run()
     h1.db.prepare(
       `INSERT INTO beliefs(
          id, character_id, subject_type, subject_id, proposition, confidence, status, evidence_refs,
@@ -632,6 +638,13 @@ try {
     assert.deepEqual(JSON.parse(change.evidence_refs), ['shared-old-b'])
     const assessment = h2.db.prepare("SELECT * FROM shared_knowledge_assessments WHERE assessment_id = 'assess-old-a'").get()
     assert.equal(assessment.shared_knowledge_id, 'shared-old-b', '评估未迁移到保留行')
+    const droppedAssessment = h2.db
+      .prepare(
+        "SELECT payload FROM memory_quarantine WHERE source_table = 'shared_knowledge_assessments' AND source_id = 'assess-keep-b' AND reason = 'shared-assessment-superseded'",
+      )
+      .get()
+    assert.ok(droppedAssessment !== undefined, '被淘汰的旧评估没有保留审计副本')
+    assert.equal(JSON.parse(droppedAssessment.payload).note, '更旧评估')
     const archived = h2.db
       .prepare("SELECT payload FROM memory_quarantine WHERE source_table = 'shared_knowledge' AND source_id = 'shared-old-a' AND reason = 'shared-knowledge-merged'")
       .get()

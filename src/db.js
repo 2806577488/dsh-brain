@@ -821,6 +821,11 @@ function ensureSharedKnowledgeUnique(db, log) {
         `INSERT OR IGNORE INTO memory_quarantine(id, source_table, source_id, payload, reason, schema_from, created_at)
          VALUES(?, 'shared_knowledge', ?, ?, 'shared-knowledge-merged', ?, ?)`,
       )
+      // v3.9.18（P1-03）：被合并评估淘汰掉的旧评估也保留审计副本，不静默删除。
+      const archiveAssessment = db.prepare(
+        `INSERT OR IGNORE INTO memory_quarantine(id, source_table, source_id, payload, reason, schema_from, created_at)
+         VALUES(?, 'shared_knowledge_assessments', ?, ?, 'shared-assessment-superseded', ?, ?)`,
+      )
       db.exec('BEGIN IMMEDIATE')
       try {
         for (const group of duplicates) {
@@ -849,9 +854,23 @@ function ensureSharedKnowledgeUnique(db, log) {
               if (keeperAssessment === undefined) {
                 moveAssessment.run(keeperId, loserAssessment.assessment_id)
               } else if (String(loserAssessment.updated_at ?? '') > String(keeperAssessment.updated_at ?? '')) {
+                archiveAssessment.run(
+                  `q-shared-assess-${keeperAssessment.assessment_id}`,
+                  keeperAssessment.assessment_id,
+                  JSON.stringify(keeperAssessment),
+                  SCHEMA_VERSION,
+                  new Date().toISOString(),
+                )
                 deleteAssessment.run(keeperAssessment.assessment_id)
                 moveAssessment.run(keeperId, loserAssessment.assessment_id)
               } else {
+                archiveAssessment.run(
+                  `q-shared-assess-${loserAssessment.assessment_id}`,
+                  loserAssessment.assessment_id,
+                  JSON.stringify(loserAssessment),
+                  SCHEMA_VERSION,
+                  new Date().toISOString(),
+                )
                 deleteAssessment.run(loserAssessment.assessment_id)
               }
             }
