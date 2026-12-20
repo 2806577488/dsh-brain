@@ -243,6 +243,15 @@
 - 仍未达标：P1-02 主体剩余项（模型/算法版本、LLM 精确轮次、persona/character refs）；P1-03 剩余旧评估取舍、
   真实崩溃注入测试。P0-03 在用户新限定的“五插件内部认证”范围内已实现；原“系统级 Host 身份”不再作为本目标验收项。
 
+## 23. v3.9.18 补丁（`df6eb43`，tag `v3.9.18`，package 3.9.18）
+
+- **P1-03（部分）**：S9 旧库合并重复共享快照时，被淘汰的旧 `shared_knowledge_assessments`
+  评估在删除前写入 `memory_quarantine`（reason=`shared-assessment-superseded`，payload=完整旧评估行）；
+  保留的评估仍迁移到保留快照。`followup-v382` 新增断言验证被淘汰评估可从隔离区追溯旧 note。
+- 全量 41 个入口 `TOTAL=41 FAIL=0`（`docs/evidence/full-suite-v3918.txt`）。
+- 仍未达标：P1-02 主体剩余项（模型/算法版本、LLM 精确轮次、persona/character refs）；P1-03 剩余
+  共享内容变更后不自动重新评估、真实崩溃注入测试等。
+
 ## 19. v3.9.14 补丁（`b72d396`，tag `v3.9.14`，package 3.9.14）
 
 - **P1-02（部分）**：`mood.history()` 返回的轨迹增加 `sourceSessionId` / `sourceSeq` 字段，可回溯到
