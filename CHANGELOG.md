@@ -1,5 +1,13 @@
 # 变更记录
 
+## v3.9.19 — 摘要版本记录生成算法（P1-02）
+
+- `memory_summary_versions` 增加 `source_algorithm`（旧库幂等补列）；`setSummaryForCharacter`
+  记录生成算法，`appendSummary` 透传 `options.sourceAlgorithm`；consolidator 的摘要作用域传入
+  `settings.consolidateMode`（当前测试基线为 rule）。
+- `v390-consolidate` 断言每个摘要版本带 `source_algorithm='rule'` 与非空 `source_turn_ids`。
+- 全量 41 个入口通过（`docs/evidence/full-suite-v3919.txt`）。
+
 ## v3.9.18 — 共享合并淘汰的旧评估保留审计副本（P1-03）
 
 - S9 旧库合并重复共享快照时，被淘汰的旧 `shared_knowledge_assessments` 评估在删除前

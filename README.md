@@ -20,6 +20,11 @@
 DSH 的 `ctx.llm`（请求走你自己的模型路由）。（归档**默认关闭**，打开后默认 `archiveDryRun: true`
 先演练，确认日志里的"本应归档哪几轮"没问题再关掉 dryRun。）
 
+## v3.9.19：摘要版本记录生成算法
+
+- `memory_summary_versions.source_algorithm` 记录摘要生成模式（consolidator 为 rule/llm）。
+  全量 41 入口通过。
+
 ## v3.9.18：被淘汰的旧共享评估留审计副本
 
 - S9 合并重复共享快照时被淘汰的旧评估先写入 `memory_quarantine`（完整旧行），再删除。

@@ -136,6 +136,14 @@ try {
     const sB = summaries.find((row) => row.character_id === 'c-B' && row.side === 'user')
     assert.ok(sA && sA.summary.includes('北极') && !sA.summary.includes('南极'), JSON.stringify(sA))
     assert.ok(sB && sB.summary.includes('南极') && !sB.summary.includes('北极'), JSON.stringify(sB))
+    const summaryVersions = db
+      .prepare('SELECT character_id, source_turn_ids, source_algorithm FROM memory_summary_versions')
+      .all()
+    assert.ok(summaryVersions.length >= 2, '摘要版本缺失')
+    for (const version of summaryVersions) {
+      assert.equal(version.source_algorithm, 'rule', '摘要版本未记录生成算法')
+      assert.ok(JSON.parse(version.source_turn_ids).length > 0, '摘要版本缺少来源轮次')
+    }
     const obs = db.prepare("SELECT character_id, content FROM observations WHERE source_turn_id LIKE 'turn-s-mix-%'").all()
     for (const item of obs) {
       if (item.character_id === 'c-A') assert.ok(!item.content.includes('南极'), JSON.stringify(item))
