@@ -262,6 +262,15 @@
 - 仍未达标：P1-02 精确模型名/版本、LLM 事实精确轮次、persona/character refs；
   P1-03 剩余共享内容变更后不自动重新评估、真实崩溃注入测试等。
 
+## 25. v3.9.20 补丁（`7df37d9`，tag `v3.9.20`，package 3.9.20）
+
+- **P1-02（部分）**：`persona_changes` 增加 `source_session_id` / `source_seq`（旧库幂等补列）；
+  `writeTraits` 接收来源并写入自动人格变化历史；`collect` 从采集回调接收来源；persona 插件 onTurn
+  传递 `turn.sessionId` / `turn.seq`；人工/基线变化保持 NULL。
+- 全量 41 个入口 `TOTAL=41 FAIL=0`（`docs/evidence/full-suite-v3920.txt`）。
+- 仍未达标：P1-02 精确模型名/版本、LLM 事实精确轮次、character 来源 refs；
+  P1-03 剩余共享内容变更后不自动重新评估、真实崩溃注入测试等。
+
 ## 19. v3.9.14 补丁（`b72d396`，tag `v3.9.14`，package 3.9.14）
 
 - **P1-02（部分）**：`mood.history()` 返回的轨迹增加 `sourceSessionId` / `sourceSeq` 字段，可回溯到
